@@ -20,6 +20,7 @@ limitations under the License.
 #include "xla/service/gpu/llvm_gpu_backend/amdgpu_backend.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -53,7 +54,6 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "xla/tsl/platform/rocm_rocdl_path.h"
-#include "xla/tsl/platform/status_macros.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
@@ -729,6 +729,27 @@ std::string StripInlineComments(std::string ir) {
   return out;
 }
 
+// Deletes the temporary files it owns on every exit path.
+class ScopedTempFileRemover {
+ public:
+  explicit ScopedTempFileRemover(std::vector<std::string> paths)
+      : paths_(std::move(paths)) {}
+
+  ScopedTempFileRemover(const ScopedTempFileRemover&) = delete;
+  ScopedTempFileRemover& operator=(const ScopedTempFileRemover&) = delete;
+
+  void Release() { paths_.clear(); }
+
+  ~ScopedTempFileRemover() {
+    for (const std::string& path : paths_) {
+      std::remove(path.c_str());
+    }
+  }
+
+ private:
+  std::vector<std::string> paths_;
+};
+
 absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
     llvm::Module* module, absl::string_view gfx_version,
     int32_t optimization_level) {
@@ -744,6 +765,14 @@ absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
   const std::string ir_path = prefix + ".ll";
   const std::string asm_path = prefix + ".asm";
   const std::string hsaco_path = prefix + ".hsaco";
+
+  // Clean up intermediate files and transfer ownership of successful output.
+  std::optional<ScopedTempFileRemover> remove_temp_files;
+  std::optional<ScopedTempFileRemover> remove_hsaco;
+  if (!HsacoCache::i().KeepTempFiles()) {
+    remove_temp_files.emplace(std::vector<std::string>{ir_path, asm_path});
+    remove_hsaco.emplace(std::vector<std::string>{hsaco_path});
+  }
 
   // HCU clang is based on LLVM 18, so it cannot parse attributes that newer LLVM releases emit in xla 0.11.0.
   static constexpr llvm::Attribute::AttrKind kUnsupportedParamAttributes[] = {
@@ -844,9 +873,8 @@ absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
       hsaco_path};
   ABSL_RETURN_IF_ERROR(ExecuteHcuClang(clang_program, hsaco_args));
 
-  if (!HsacoCache::i().KeepTempFiles()) {
-    std::remove(ir_path.c_str());
-    std::remove(asm_path.c_str());
+  if (remove_hsaco) {
+    remove_hsaco->Release();
   }
   return hsaco_path;
 }
@@ -991,11 +1019,11 @@ absl::StatusOr<amdgpu::HsacoResult> CompileToHsacoInternal(
           << module->getModuleIdentifier();
 
   std::vector<uint8_t> hsaco;
+  if (hsaco_temp_path) {
+    *hsaco_temp_path = hsaco_path;
+  }
   if (!HsacoCache::i().ReadFromFile(hsaco_path, &hsaco)) {
     return xla::Internal("Unable to read hsaco output file");
-  }
-  if (hsaco_temp_path) {
-    *hsaco_temp_path = std::move(hsaco_path);
   }
 
   RegisterSpillInfo spill_info = ExtractRegisterSpillingFromHsaco(hsaco);
