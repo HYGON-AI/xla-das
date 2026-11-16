@@ -704,10 +704,7 @@ class GemmRewriterVisitor : public DfsHloRewriteVisitor {
         instr->GetModule()->config().debug_options();
 
     int64_t gemm_rewrite_size_threshold =
-        instr->GetModule()
-            ->config()
-            .debug_options()
-            .xla_gpu_gemm_rewrite_size_threshold();
+        debug_options.xla_gpu_gemm_rewrite_size_threshold();
     ABSL_ASSIGN_OR_RETURN(bool is_matmul_tiny,
                      IsMatrixMultiplicationTooSmallForRewriting(
                          *instr, gemm_rewrite_size_threshold));
