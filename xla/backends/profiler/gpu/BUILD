@@ -80,6 +80,7 @@ cc_library(
         "gpu",
         "manual",
         "rocm-only",
+        "skip_rocprofiler_sdk",
     ],
     deps = [
         ":rocm_collector",
@@ -533,6 +534,7 @@ cc_library(
     tags = [
         "gpu",
         "rocm-only",
+        "skip_rocprofiler_sdk",
     ] + if_google([
         # TODO(b/360374983): Remove this tag once the target can be built without --config=rocm.
         "manual",
@@ -569,6 +571,7 @@ cc_library(
     tags = [
         "gpu",
         "rocm-only",
+        "skip_rocprofiler_sdk",
     ],
     deps = [
         ":rocm_collector",
@@ -599,7 +602,10 @@ xla_test(
     size = "small",
     srcs = ["rocm_tracer_test.cc"],
     backends = ["gpu"],
-    tags = ["rocm-only"],
+    tags = [
+        "rocm-only",
+        "skip_rocprofiler_sdk",
+    ],
     deps = [
         ":rocm_collector",
         ":rocm_tracer",
@@ -623,6 +629,7 @@ xla_cc_test(
     tags = [
         "gpu",
         "rocm-only",
+        "skip_rocprofiler_sdk",
     ] + if_google([
         "manual",
     ]),
