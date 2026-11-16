@@ -30,5 +30,6 @@ Modified by Hygon Information Technology Co., Ltd., 2026.
 common_patch_list = [
     "//third_party/triton:common/hcu-adaptation-part1.patch",
     "//third_party/triton:common/hcu-adaptation-part2.patch",
+    "//third_party/triton:common/llvm_cl943393061.patch",
     # Add new patches just above this line
 ]
