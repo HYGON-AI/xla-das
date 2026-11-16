@@ -1,5 +1,6 @@
 # Modified by Hygon Information Technology Co., Ltd., 2026.
 
+load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_is_configured")
 load("@local_config_sycl//sycl:build_defs.bzl", "if_sycl_is_configured")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_test")
@@ -220,10 +221,13 @@ cc_library(
 xla_cc_test(
     name = "compilation_pipeline_test",
     srcs = ["compilation_pipeline_test.cc"],
-    tags = ["gpu"],
+    tags = ["gpu"] + if_rocm_is_configured(["requires-gpu-rocm"]),
     deps = [
         ":compilation_pipeline",
         "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:IR",
