@@ -1,8 +1,75 @@
+diff --git a/llvm/include/llvm/IR/Intrinsics.td b/llvm/include/llvm/IR/Intrinsics.td
+--- a/llvm/include/llvm/IR/Intrinsics.td
++++ b/llvm/include/llvm/IR/Intrinsics.td
+@@ -3216,6 +3216,7 @@
+ include "llvm/IR/IntrinsicsMips.td"
+ include "llvm/IR/IntrinsicsAVR.td"
+ include "llvm/IR/IntrinsicsAMDGPU.td"
++include "llvm/IR/IntrinsicsHCU.td"
+ include "llvm/IR/IntrinsicsBPF.td"
+ include "llvm/IR/IntrinsicsSystemZ.td"
+ include "llvm/IR/IntrinsicsWebAssembly.td"
+diff --git a/llvm/lib/IR/Intrinsics.cpp b/llvm/lib/IR/Intrinsics.cpp
+--- a/llvm/lib/IR/Intrinsics.cpp
++++ b/llvm/lib/IR/Intrinsics.cpp
+@@ -17,6 +17,7 @@
+ #include "llvm/IR/Function.h"
+ #include "llvm/IR/IntrinsicsAArch64.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
++#include "llvm/IR/IntrinsicsHCU.h"
+ #include "llvm/IR/IntrinsicsARM.h"
+ #include "llvm/IR/IntrinsicsBPF.h"
+ #include "llvm/IR/IntrinsicsHexagon.h"
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+--- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+@@ -3279,4 +3279,6 @@
+     }
+   }];
+ }
++
++include "mlir/Dialect/LLVMIR/ROCDLHCUOps.td"
+ #endif // ROCDLIR_OPS
+diff --git a/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp b/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
+--- a/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
++++ b/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include "llvm/IR/IRBuilder.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
++#include "llvm/IR/IntrinsicsHCU.h"
+ #include "llvm/Support/raw_ostream.h"
+ #include <cstdint>
+ 
+diff --git a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
+--- a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
+@@ -1031,6 +1031,10 @@
+     {
+         "name": "AMDGPU",
+         "intrinsic_prefix": "amdgcn",
++    },
++    {
++        "name": "HCU",
++        "intrinsic_prefix": "hcu",
+     },
+     {
+         "name": "ARM",
+diff --git a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel b/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
+--- a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
+@@ -6709,6 +6709,7 @@
+         "include/mlir/Dialect/LLVMIR/ROCDLAttrs.td",
+         "include/mlir/Dialect/LLVMIR/ROCDLDialect.td",
+         "include/mlir/Dialect/LLVMIR/ROCDLEnums.td",
++        "include/mlir/Dialect/LLVMIR/ROCDLHCUOps.td",
+         "include/mlir/Dialect/LLVMIR/ROCDLOps.td",
+     ],
+     includes = ["include"],
 diff --git a/llvm/include/llvm/BinaryFormat/ELF.h b/llvm/include/llvm/BinaryFormat/ELF.h
-index 3f1889f..cd223e4 100644
 --- a/llvm/include/llvm/BinaryFormat/ELF.h
 +++ b/llvm/include/llvm/BinaryFormat/ELF.h
-@@ -842,7 +842,15 @@ enum {
+@@ -842,7 +842,15 @@
    X(0x5e, EF_AMDGPU_MACH_AMDGCN_GFX1171, "gfx1171")                            \
    X(0x5f, EF_AMDGPU_MACH_AMDGCN_GFX9_4_GENERIC, "gfx9-4-generic")              \
    X(0x62, EF_AMDGPU_MACH_AMDGCN_GFX11_7_GENERIC, "gfx11-7-generic")            \
@@ -19,7 +86,7 @@ index 3f1889f..cd223e4 100644
  
  enum : unsigned {
    // clang-format off
-@@ -877,6 +885,10 @@ enum : unsigned {
+@@ -877,6 +885,10 @@
    EF_AMDGPU_MACH_AMDGCN_FIRST = EF_AMDGPU_MACH_AMDGCN_GFX600,
    EF_AMDGPU_MACH_AMDGCN_LAST = EF_AMDGPU_MACH_AMDGCN_GFX13_GENERIC,
  
@@ -30,121 +97,76 @@ index 3f1889f..cd223e4 100644
    // Indicates if the "xnack" target feature is enabled for all code contained
    // in the object.
    //
-diff --git a/llvm/include/llvm/IR/Intrinsics.td b/llvm/include/llvm/IR/Intrinsics.td
-index 37c9c78..a9f0c3b 100644
---- a/llvm/include/llvm/IR/Intrinsics.td
-+++ b/llvm/include/llvm/IR/Intrinsics.td
-@@ -3216,6 +3216,7 @@ include "llvm/IR/IntrinsicsNVVM.td"
- include "llvm/IR/IntrinsicsMips.td"
- include "llvm/IR/IntrinsicsAVR.td"
- include "llvm/IR/IntrinsicsAMDGPU.td"
-+include "llvm/IR/IntrinsicsHCU.td"
- include "llvm/IR/IntrinsicsBPF.td"
- include "llvm/IR/IntrinsicsSystemZ.td"
- include "llvm/IR/IntrinsicsWebAssembly.td"
 diff --git a/llvm/include/llvm/Object/ELFObjectFile.h b/llvm/include/llvm/Object/ELFObjectFile.h
-index 6d72741..537b776 100644
 --- a/llvm/include/llvm/Object/ELFObjectFile.h
 +++ b/llvm/include/llvm/Object/ELFObjectFile.h
-@@ -1422,8 +1422,10 @@ template <class ELFT> Triple::ArchType ELFObjectFile<ELFT>::getArch() const {
-     if (MACH >= ELF::EF_AMDGPU_MACH_R600_FIRST &&
-         MACH <= ELF::EF_AMDGPU_MACH_R600_LAST)
-       return Triple::r600;
--    if (MACH >= ELF::EF_AMDGPU_MACH_AMDGCN_FIRST &&
--        MACH <= ELF::EF_AMDGPU_MACH_AMDGCN_LAST)
-+    if ((MACH >= ELF::EF_AMDGPU_MACH_AMDGCN_FIRST &&
-+         MACH <= ELF::EF_AMDGPU_MACH_AMDGCN_LAST) ||
-+        (MACH >= ELF::EF_HCU_MACH_AMDGCN_FIRST &&
-+         MACH <= ELF::EF_HCU_MACH_AMDGCN_LAST))
+@@ -1425,6 +1425,9 @@
+     if (MACH >= ELF::EF_AMDGPU_MACH_AMDGCN_FIRST &&
+         MACH <= ELF::EF_AMDGPU_MACH_AMDGCN_LAST)
        return Triple::amdgpu;
++    if (MACH >= ELF::EF_HCU_MACH_AMDGCN_FIRST &&
++        MACH <= ELF::EF_HCU_MACH_AMDGCN_LAST)
++      return Triple::amdgpu;
  
      return Triple::UnknownArch;
-diff --git a/llvm/include/llvm/TargetParser/AMDGPUTargetParser.def b/llvm/include/llvm/TargetParser/AMDGPUTargetParser.def
-index 4b240a5..6ad0e43 100644
---- a/llvm/include/llvm/TargetParser/AMDGPUTargetParser.def
-+++ b/llvm/include/llvm/TargetParser/AMDGPUTargetParser.def
-@@ -99,6 +99,12 @@ AMDGCN_GPU      ("gfx90a",    GK_GFX90A, Triple::AMDGPUSubArch90A,  ( 9, 0, 10),
- AMDGCN_GPU      ("gfx90c",    GK_GFX90C, Triple::AMDGPUSubArch90C,  ( 9, 0, 12), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES)
- AMDGCN_GPU      ("gfx942",    GK_GFX942, Triple::AMDGPUSubArch942, ( 9, 4,  2), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
- AMDGCN_GPU      ("gfx950",    GK_GFX950, Triple::AMDGPUSubArch950, ( 9, 5,  0), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
-+AMDGCN_GPU      ("gfx926",    GK_GFX926, Triple::AMDGPUSubArch942, ( 9, 2,  6), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
-+AMDGCN_GPU      ("gfx928",    GK_GFX928, Triple::AMDGPUSubArch942, ( 9, 2,  8), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
-+AMDGCN_GPU      ("gfx92a",    GK_GFX92A, Triple::AMDGPUSubArch942, ( 9, 2, 10), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
-+AMDGCN_GPU      ("gfx936",    GK_GFX936, Triple::AMDGPUSubArch942, ( 9, 3,  6), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
-+AMDGCN_GPU      ("gfx938",    GK_GFX938, Triple::AMDGPUSubArch942, ( 9, 3,  8), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
-+AMDGCN_GPU      ("gfx946",    GK_GFX946, Triple::AMDGPUSubArch950, ( 9, 4,  6), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_SRAMECC)
- AMDGCN_GPU      ("gfx1010",   GK_GFX1010, Triple::AMDGPUSubArch1010, (10, 1,  0), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_WAVE32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_WGP)
- AMDGCN_GPU      ("gfx1011",   GK_GFX1011, Triple::AMDGPUSubArch1011, (10, 1,  1), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_WAVE32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_WGP)
- AMDGCN_GPU      ("gfx1012",   GK_GFX1012, Triple::AMDGPUSubArch1012, (10, 1,  2), FEATURE_FAST_FMA_F32|FEATURE_FAST_DENORMAL_F32|FEATURE_WAVE32|FEATURE_XNACK|FEATURE_XNACK_ON_OFF_MODES|FEATURE_WGP)
-diff --git a/llvm/lib/IR/Intrinsics.cpp b/llvm/lib/IR/Intrinsics.cpp
-index 266af8e..0cf552e 100644
---- a/llvm/lib/IR/Intrinsics.cpp
-+++ b/llvm/lib/IR/Intrinsics.cpp
-@@ -17,6 +17,7 @@
- #include "llvm/IR/Function.h"
- #include "llvm/IR/IntrinsicsAArch64.h"
- #include "llvm/IR/IntrinsicsAMDGPU.h"
-+#include "llvm/IR/IntrinsicsHCU.h"
- #include "llvm/IR/IntrinsicsARM.h"
- #include "llvm/IR/IntrinsicsBPF.h"
- #include "llvm/IR/IntrinsicsHexagon.h"
+   }
 diff --git a/llvm/lib/Target/AMDGPU/GCNProcessors.td b/llvm/lib/Target/AMDGPU/GCNProcessors.td
-index 2edd835..d5a72dc 100644
 --- a/llvm/lib/Target/AMDGPU/GCNProcessors.td
 +++ b/llvm/lib/Target/AMDGPU/GCNProcessors.td
-@@ -192,10 +192,34 @@ def : ProcessorModel<"gfx90c", SIQuarterSpeedModel,
-   FeatureISAVersion9_0_C.Features
- >;
+@@ -188,6 +188,36 @@
+   let ArchFeatures = ArchFeaturesW64XnackSramEcc;
+ }
  
-+def : ProcessorModel<"gfx926", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features
-+>;
++def GFX926 : AMDGPUProcessorModel<"gfx926", SIDPGFX942FullSpeedModel,
++  FeatureISAVersion9_4_2.Features, [9, 2, 6]> {
++  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++}
 +
-+def : ProcessorModel<"gfx928", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features
-+>;
++def GFX928 : AMDGPUProcessorModel<"gfx928", SIDPGFX942FullSpeedModel,
++  FeatureISAVersion9_4_2.Features, [9, 2, 8]> {
++  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++}
 +
-+def : ProcessorModel<"gfx92a", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features
-+>;
++def GFX92A : AMDGPUProcessorModel<"gfx92a", SIDPGFX942FullSpeedModel,
++  FeatureISAVersion9_4_2.Features, [9, 2, 10]> {
++  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++}
 +
-+def : ProcessorModel<"gfx936", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features
-+>;
++def GFX936 : AMDGPUProcessorModel<"gfx936", SIDPGFX942FullSpeedModel,
++  FeatureISAVersion9_4_2.Features, [9, 3, 6]> {
++  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++}
 +
-+def : ProcessorModel<"gfx938", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features
-+>;
++def GFX938 : AMDGPUProcessorModel<"gfx938", SIDPGFX942FullSpeedModel,
++  FeatureISAVersion9_4_2.Features, [9, 3, 8]> {
++  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++}
 +
- def : ProcessorModel<"gfx942", SIDPGFX942FullSpeedModel,
-   FeatureISAVersion9_4_2.Features
- >;
- 
-+def : ProcessorModel<"gfx946", SIDPGFX950FullSpeedModel,
-+  FeatureISAVersion9_5_0.Features
-+>;
++def GFX946 : AMDGPUProcessorModel<"gfx946", SIDPGFX950FullSpeedModel,
++  FeatureISAVersion9_5_0.Features, [9, 4, 6]> {
++  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++}
 +
- def : ProcessorModel<"gfx950", SIDPGFX950FullSpeedModel,
-   FeatureISAVersion9_5_0.Features
- >;
+ def GFX9_GENERIC : AMDGPUProcessorModel<"gfx9-generic", SIQuarterSpeedModel,
+   FeatureISAVersion9_Generic.Features, [9, 0, 0]> {
+   let ArchFeatures = ArchFeaturesW64Xnack;
 diff --git a/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp b/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp
-index d70ad37..499de86 100644
 --- a/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp
 +++ b/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp
-@@ -98,6 +98,12 @@ StringRef AMDGPUTargetStreamer::getArchNameFromElfMach(unsigned ElfMach) {
+@@ -107,6 +107,12 @@
    case ELF::EF_AMDGPU_MACH_AMDGCN_GFX90C:  AK = GK_GFX90C;  break;
    case ELF::EF_AMDGPU_MACH_AMDGCN_GFX942:  AK = GK_GFX942;  break;
    case ELF::EF_AMDGPU_MACH_AMDGCN_GFX950:  AK = GK_GFX950;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX926: AK = GK_GFX926; break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX928: AK = GK_GFX928; break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX92A: AK = GK_GFX92A; break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX936: AK = GK_GFX936; break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX938: AK = GK_GFX938; break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX946: AK = GK_GFX946; break;
++  case ELF::EF_HCU_MACH_AMDGCN_GFX926:     AK = GK_GFX926;  break;
++  case ELF::EF_HCU_MACH_AMDGCN_GFX928:     AK = GK_GFX928;  break;
++  case ELF::EF_HCU_MACH_AMDGCN_GFX92A:     AK = GK_GFX92A;  break;
++  case ELF::EF_HCU_MACH_AMDGCN_GFX936:     AK = GK_GFX936;  break;
++  case ELF::EF_HCU_MACH_AMDGCN_GFX938:     AK = GK_GFX938;  break;
++  case ELF::EF_HCU_MACH_AMDGCN_GFX946:     AK = GK_GFX946;  break;
    case ELF::EF_AMDGPU_MACH_AMDGCN_GFX1010: AK = GK_GFX1010; break;
    case ELF::EF_AMDGPU_MACH_AMDGCN_GFX1011: AK = GK_GFX1011; break;
    case ELF::EF_AMDGPU_MACH_AMDGCN_GFX1012: AK = GK_GFX1012; break;
-@@ -193,6 +199,12 @@ unsigned AMDGPUTargetStreamer::getElfMach(StringRef GPU) {
+@@ -202,6 +208,12 @@
    case GK_GFX90C:  return ELF::EF_AMDGPU_MACH_AMDGCN_GFX90C;
    case GK_GFX942:  return ELF::EF_AMDGPU_MACH_AMDGCN_GFX942;
    case GK_GFX950:  return ELF::EF_AMDGPU_MACH_AMDGCN_GFX950;
@@ -157,122 +179,20 @@ index d70ad37..499de86 100644
    case GK_GFX1010: return ELF::EF_AMDGPU_MACH_AMDGCN_GFX1010;
    case GK_GFX1011: return ELF::EF_AMDGPU_MACH_AMDGCN_GFX1011;
    case GK_GFX1012: return ELF::EF_AMDGPU_MACH_AMDGCN_GFX1012;
-diff --git a/llvm/lib/TargetParser/AMDGPUTargetParser.cpp b/llvm/lib/TargetParser/AMDGPUTargetParser.cpp
-index c5f4247..8f18728 100644
---- a/llvm/lib/TargetParser/AMDGPUTargetParser.cpp
-+++ b/llvm/lib/TargetParser/AMDGPUTargetParser.cpp
-@@ -46,14 +46,12 @@ Triple::SubArchType llvm::AMDGPU::getSubArch(GPUKind AK) {
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -232,6 +232,13 @@
+     AMDGPUSubArch942,
+     AMDGPUSubArch950,
  
- AMDGPU::GPUKind
- llvm::AMDGPU::getGPUKindFromSubArch(Triple::SubArchType SubArch) {
--  switch (SubArch) {
-+  GPUKind Kind = GK_NONE;
- #define AMDGCN_GPU(NAME, ENUM, SUBARCH, ISAVERSION, FEATURES)                  \
--  case SUBARCH:                                                                \
--    return ENUM;
-+  if (Kind == GK_NONE && SubArch == SUBARCH)                                   \
-+    Kind = ENUM;
- #include "llvm/TargetParser/AMDGPUTargetParser.def"
--  default:
--    return GK_NONE;
--  }
-+  return Kind;
- }
- 
- static const Triple::SubArchType
-@@ -280,14 +278,15 @@ unsigned AMDGPU::getArchAttrAMDGCN(GPUKind AK) {
- }
- 
- unsigned AMDGPU::getArchAttrAMDGCN(Triple::SubArchType SubArch) {
--  switch (SubArch) {
-+  unsigned Attr = FEATURE_NONE;
-+  bool Found = false;
- #define AMDGCN_GPU(NAME, ENUM, SUBARCH, ISAVERSION, FEATURES)                  \
--  case SUBARCH:                                                                \
--    return FEATURES;
--#include "llvm/TargetParser/AMDGPUTargetParser.def"
--  default:
--    return FEATURE_NONE;
-+  if (!Found && SubArch == SUBARCH) {                                          \
-+    Attr = FEATURES;                                                           \
-+    Found = true;                                                              \
-   }
-+#include "llvm/TargetParser/AMDGPUTargetParser.def"
-+  return Attr;
- }
- 
- unsigned AMDGPU::getArchAttrR600(GPUKind AK) {
-@@ -345,16 +344,17 @@ AMDGPU::IsaVersion AMDGPU::getIsaVersion(StringRef GPU) {
- }
- 
- AMDGPU::IsaVersion AMDGPU::getIsaVersion(Triple::SubArchType SubArch) {
--  switch (SubArch) {
-+  IsaVersion Version = {0, 0, 0};
-+  bool Found = false;
- #define MAKE_ISAVERSION(A, B, C) {A, B, C}
- #define AMDGCN_GPU(NAME, ENUM, SUBARCH, ISAVERSION, FEATURES)                  \
--  case SUBARCH:                                                                \
--    return MAKE_ISAVERSION ISAVERSION;
-+  if (!Found && SubArch == SUBARCH) {                                          \
-+    Version = MAKE_ISAVERSION ISAVERSION;                                      \
-+    Found = true;                                                              \
-+  }
- #include "llvm/TargetParser/AMDGPUTargetParser.def"
- #undef MAKE_ISAVERSION
--  default:
--    return {0, 0, 0};
--  }
-+  return Version;
- }
- 
- StringRef AMDGPU::getCanonicalArchName(const Triple &T, StringRef Arch) {
-diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
-index ba185dc..8aa7f47 100644
---- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
-+++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
-@@ -3261,4 +3261,6 @@ def ROCDL_TargetAttr :
-     }
-   }];
- }
++    AMDGPUSubArch926,
++    AMDGPUSubArch928,
++    AMDGPUSubArch92A,
++    AMDGPUSubArch936,
++    AMDGPUSubArch938,
++    AMDGPUSubArch946,
 +
-+include "mlir/Dialect/LLVMIR/ROCDLHCUOps.td"
- #endif // ROCDLIR_OPS
-diff --git a/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp b/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
-index 4239321..ab2f9a5 100644
---- a/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
-+++ b/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
-@@ -18,6 +18,7 @@
- #include "mlir/Target/LLVMIR/ModuleTranslation.h"
- 
- #include "llvm/IR/IRBuilder.h"
-+#include "llvm/IR/IntrinsicsHCU.h"
- #include "llvm/IR/IntrinsicsAMDGPU.h"
- #include "llvm/Support/raw_ostream.h"
- #include <cstdint>
-diff --git a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
-index c693169..f4ad2e3 100644
---- a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
-+++ b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
-@@ -1001,6 +1001,10 @@ llvm_target_intrinsics_list = [
-         "name": "AMDGPU",
-         "intrinsic_prefix": "amdgcn",
-     },
-+    {
-+        "name": "HCU",
-+        "intrinsic_prefix": "hcu",
-+    },
-     {
-         "name": "ARM",
-         "intrinsic_prefix": "arm",
-diff --git a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel b/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
-index 7ec5ddc..4af1606 100644
---- a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
-+++ b/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
-@@ -6691,6 +6691,7 @@ td_library(
-         "include/mlir/Dialect/LLVMIR/ROCDLAttrs.td",
-         "include/mlir/Dialect/LLVMIR/ROCDLDialect.td",
-         "include/mlir/Dialect/LLVMIR/ROCDLEnums.td",
-+        "include/mlir/Dialect/LLVMIR/ROCDLHCUOps.td",
-         "include/mlir/Dialect/LLVMIR/ROCDLOps.td",
-     ],
-     includes = ["include"],
+     AMDGPUSubArch10_1,
+     AMDGPUSubArch1010,
+     AMDGPUSubArch1011,
