@@ -79,7 +79,6 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -183,7 +182,6 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}

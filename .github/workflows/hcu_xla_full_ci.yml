@@ -24,7 +24,13 @@ on:
       - "BUILD.bazel"
       - "MODULE.bazel"
       - "WORKSPACE"
+      - "workspace*.bzl"
       - ".bazelrc"
+      - ".bazelversion"
+      - "tensorflow.bazelrc"
+      - "warnings.bazelrc"
+      - "bazel_downloader.cfg"
+      - "requirements_lock_*.txt"
       - ".github/workflows/hcu_xla_full_ci.yml"
   workflow_call:
     inputs:
