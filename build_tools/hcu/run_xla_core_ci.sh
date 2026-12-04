@@ -68,7 +68,7 @@ TIER_THUNK=(
     //xla/backends/gpu/runtime:command_buffer_conversion_pass_test_amdgpu_any
     //xla/backends/gpu/runtime:command_buffer_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:custom_call_thunk_test_amdgpu_any
-    //xla/backends/gpu/runtime:dynamic_slice_thunk_test_amdgpu_any
+    //xla/backends/gpu/runtime:dynamic_slice_fusion_v2_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:gpublas_lt_matmul_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:host_execute_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:kernel_thunk_test_amdgpu_any
