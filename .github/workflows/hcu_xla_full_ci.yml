@@ -93,7 +93,7 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ inputs.expected_sha != '' }}
+        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -103,8 +103,12 @@ jobs:
             rm -rf xla-das
             exit 1
           fi
-          actual="$(git -C xla-das rev-parse HEAD)"
-          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+          if ! actual="$(git -C xla-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf xla-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
             echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
             rm -rf xla-das
             exit 1
@@ -180,7 +184,7 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ inputs.expected_sha != '' }}
+        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -190,8 +194,12 @@ jobs:
             rm -rf xla-das
             exit 1
           fi
-          actual="$(git -C xla-das rev-parse HEAD)"
-          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+          if ! actual="$(git -C xla-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf xla-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
             echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
             rm -rf xla-das
             exit 1

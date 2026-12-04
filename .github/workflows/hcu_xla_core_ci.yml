@@ -66,7 +66,7 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ inputs.expected_sha != '' }}
+        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -76,8 +76,12 @@ jobs:
             rm -rf xla-das
             exit 1
           fi
-          actual="$(git -C xla-das rev-parse HEAD)"
-          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+          if ! actual="$(git -C xla-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf xla-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
             echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
             rm -rf xla-das
             exit 1
@@ -139,7 +143,7 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ inputs.expected_sha != '' }}
+        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -149,8 +153,12 @@ jobs:
             rm -rf xla-das
             exit 1
           fi
-          actual="$(git -C xla-das rev-parse HEAD)"
-          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+          if ! actual="$(git -C xla-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf xla-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
             echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
             rm -rf xla-das
             exit 1
@@ -173,7 +181,7 @@ jobs:
           bash build_tools/hcu/run_xla_core_ci.sh --test
 
       - name: Upload XLA test artifacts
-        if: ${{ !cancelled() && steps.checkout_xla.outcome == 'success' && (github.event_name == 'push' || steps.verify_checkout.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.checkout_xla.outcome == 'success' && steps.verify_checkout.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

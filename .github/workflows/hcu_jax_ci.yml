@@ -79,7 +79,7 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ inputs.expected_sha != '' }}
+        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -89,8 +89,12 @@ jobs:
             rm -rf xla-das
             exit 1
           fi
-          actual="$(git -C xla-das rev-parse HEAD)"
-          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+          if ! actual="$(git -C xla-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf xla-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
             echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
             rm -rf xla-das
             exit 1
@@ -163,7 +167,6 @@ jobs:
     env:
       DTK_VERSION: ${{ vars.HCU_DTK_VERSION || '26.10' }}
       RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
-      HCU_JAX_DAS_BRANCH: ${{ inputs.jax_ref || vars.HCU_JAX_DAS_REF || (inputs.effective_base == 'main' && 'main' || 'dev') }}
     container:
       image: ${{ vars.HCU_IMAGE_REGISTRY }}/hcu/base/dtk:${{ vars.HCU_DTK_VERSION || '26.10' }}-rockylinux8.6-py3.12
     defaults:
@@ -180,7 +183,7 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ inputs.expected_sha != '' }}
+        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -190,8 +193,12 @@ jobs:
             rm -rf xla-das
             exit 1
           fi
-          actual="$(git -C xla-das rev-parse HEAD)"
-          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+          if ! actual="$(git -C xla-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf xla-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
             echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
             rm -rf xla-das
             exit 1
@@ -222,7 +229,11 @@ jobs:
         env:
           EXPECTED_JAX_SHA: ${{ needs.build.outputs.jax_sha }}
         run: |
-          actual="$(git -C jax-das rev-parse HEAD)"
+          if ! actual="$(git -C jax-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out jax-das commit SHA." >&2
+            rm -rf jax-das
+            exit 1
+          fi
           if [[ ! "${EXPECTED_JAX_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_JAX_SHA}" ]]; then
             echo "ERROR: checked out jax-das ${actual}, expected ${EXPECTED_JAX_SHA}" >&2
             rm -rf jax-das

@@ -4,7 +4,7 @@
 /WORKSPACE* @HYGON-AI/xla-maintainers
 /workspace*.bzl @HYGON-AI/xla-maintainers
 /MODULE.bazel* @HYGON-AI/xla-maintainers
-/.bazelrc @HYGON-AI/xla-maintainers
+/.bazelrc* @HYGON-AI/xla-maintainers
 /*.bazelrc @HYGON-AI/xla-maintainers
 /.bazelversion @HYGON-AI/xla-maintainers
 /BUILD.bazel @HYGON-AI/xla-maintainers
