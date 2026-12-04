@@ -1,0 +1,7 @@
+/.github/CODEOWNERS @HYGON-AI/xla-maintainers
+/.github/workflows/ @HYGON-AI/xla-maintainers
+/build_tools/hcu/ @HYGON-AI/xla-maintainers
+/WORKSPACE* @HYGON-AI/xla-maintainers
+/MODULE.bazel* @HYGON-AI/xla-maintainers
+/.bazelrc @HYGON-AI/xla-maintainers
+/BUILD.bazel @HYGON-AI/xla-maintainers

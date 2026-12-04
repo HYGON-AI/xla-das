@@ -26,11 +26,18 @@ on:
       - "WORKSPACE"
       - ".bazelrc"
       - ".github/workflows/hcu_xla_full_ci.yml"
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        required: true
+        type: string
+      expected_sha:
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.event_name == 'push' && 'hcu-full-push-main' || format('hcu-full-call-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -49,8 +56,25 @@ jobs:
       - name: Checking out xla-das
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
           path: xla-das
           persist-credentials: false
+
+      - name: Verify checked-out commit SHA and attempt
+        if: ${{ inputs.expected_sha != '' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          if [[ "${CHECKOUT_REF}" == refs/pull/* && "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]]; then
+            echo "ERROR: Manual job re-run is disabled for PRs; please comment /rerun-hcu." >&2
+            exit 1
+          fi
+          actual="$(git -C xla-das rev-parse HEAD)"
+          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+            echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
+            exit 1
+          fi
       
       - name: Install HCU LLVM, bazelisk and node
         working-directory: xla-das
@@ -85,8 +109,25 @@ jobs:
       - name: Checking out xla-das
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
           path: xla-das
           persist-credentials: false
+
+      - name: Verify checked-out commit SHA and attempt
+        if: ${{ inputs.expected_sha != '' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          if [[ "${CHECKOUT_REF}" == refs/pull/* && "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]]; then
+            echo "ERROR: Manual job re-run is disabled for PRs; please comment /rerun-hcu." >&2
+            exit 1
+          fi
+          actual="$(git -C xla-das rev-parse HEAD)"
+          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+            echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
+            exit 1
+          fi
       
       - name: Install HCU LLVM, bazelisk and node
         working-directory: xla-das

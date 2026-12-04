@@ -14,14 +14,22 @@
 name: HCU JAX CI
 permissions:
   contents: read
-env:
-  HCU_JAX_DAS_BRANCH: ${{ vars.HCU_JAX_DAS_REF || (github.ref_name == 'dev' && 'dev' || 'main') }}
 on:
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  workflow_call:
+    inputs:
+      checkout_ref:
+        required: true
+        type: string
+      expected_sha:
+        required: true
+        type: string
+      effective_base:
+        required: true
+        type: string
+      jax_ref:
+        required: false
+        type: string
+        default: ""
 
 jobs:
   build:
@@ -31,6 +39,7 @@ jobs:
     env:
       DTK_VERSION: ${{ vars.HCU_DTK_VERSION || '26.10' }}
       RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
+      HCU_JAX_DAS_BRANCH: ${{ inputs.jax_ref || vars.HCU_JAX_DAS_REF || (inputs.effective_base == 'main' && 'main' || 'dev') }}
     container:
       image: ${{ vars.HCU_IMAGE_REGISTRY }}/hcu/base/dtk:${{ vars.HCU_DTK_VERSION || '26.10' }}-rockylinux8.6-py3.12
     defaults:
@@ -40,8 +49,25 @@ jobs:
       - name: Checking out xla-das
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
           path: xla-das
           persist-credentials: false
+
+      - name: Verify checked-out commit SHA and attempt
+        if: ${{ inputs.expected_sha != '' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          if [[ "${CHECKOUT_REF}" == refs/pull/* && "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]]; then
+            echo "ERROR: Manual job re-run is disabled for PRs; please comment /rerun-hcu." >&2
+            exit 1
+          fi
+          actual="$(git -C xla-das rev-parse HEAD)"
+          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+            echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
+            exit 1
+          fi
 
       - name: Install HCU LLVM, bazelisk and node
         working-directory: xla-das
@@ -83,6 +109,7 @@ jobs:
     env:
       DTK_VERSION: ${{ vars.HCU_DTK_VERSION || '26.10' }}
       RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
+      HCU_JAX_DAS_BRANCH: ${{ inputs.jax_ref || vars.HCU_JAX_DAS_REF || (inputs.effective_base == 'main' && 'main' || 'dev') }}
     container:
       image: ${{ vars.HCU_IMAGE_REGISTRY }}/hcu/base/dtk:${{ vars.HCU_DTK_VERSION || '26.10' }}-rockylinux8.6-py3.12
     defaults:
@@ -92,8 +119,25 @@ jobs:
       - name: Checking out xla-das
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
           path: xla-das
           persist-credentials: false
+
+      - name: Verify checked-out commit SHA and attempt
+        if: ${{ inputs.expected_sha != '' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          if [[ "${CHECKOUT_REF}" == refs/pull/* && "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]]; then
+            echo "ERROR: Manual job re-run is disabled for PRs; please comment /rerun-hcu." >&2
+            exit 1
+          fi
+          actual="$(git -C xla-das rev-parse HEAD)"
+          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
+            echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
+            exit 1
+          fi
 
       - name: Install HCU LLVM, bazelisk and node
         working-directory: xla-das
