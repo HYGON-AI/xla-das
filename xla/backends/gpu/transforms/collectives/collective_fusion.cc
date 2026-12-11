@@ -36,7 +36,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/primitive_util.h"
-#include "xla/service/computation_placer.h"
+#include "xla/service/device_assignment.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/shape.h"
@@ -111,6 +111,10 @@ std::vector<HloInstruction*> GetFusionCandidates(
 }
 
 bool ShouldFlatten(const HloInstruction* instr) {
+  if (HloPredicateIsNotOp<HloOpcode::kAllReduce, HloOpcode::kAllReduceStart>(
+          instr)) {
+    return false;
+  }
   const int64_t size_bytes =
       ShapeUtil::ElementsIn(instr->shape()) *
       primitive_util::ByteWidth(instr->shape().element_type());

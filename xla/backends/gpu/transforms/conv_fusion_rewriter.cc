@@ -43,6 +43,7 @@ limitations under the License.
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/gpu/ir_emission_utils.h"
+#include "xla/service/hlo.pb.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
@@ -81,14 +82,28 @@ bool IsConvFusionOutputsValid(const std::vector<HloInstruction*>& outputs) {
                                  (outputs[1]->opcode() == HloOpcode::kReduce)) {
     return false;
   }
+  // Disallow upcast converts at fusion outputs. S32->F32 is allowed as cuDNN
+  // INT8 convs require it for epilogue fusions.
+  for (const HloInstruction* output : outputs) {
+    if (output->opcode() == HloOpcode::kConvert &&
+        output->shape().element_type() == F32 &&
+        output->operand(0)->shape().element_type() != S32) {
+      return false;
+    }
+  }
   return true;
 }
 
 std::vector<HloInstruction*> GetAllReachableAndFusible(
-    HloInstruction* convolution, std::vector<HloInstruction*>& fusion_outputs) {
+    HloInstruction* convolution, std::vector<HloInstruction*>& fusion_outputs,
+    const se::DeviceDescription& device_info) {
   std::vector<HloInstruction*> fusible_users;
   // cuDNN frontend fusions do not support grouped convolutions with epilogues.
-  if (convolution->feature_group_count() > 1) {
+  // TODO(b/553414095): Re-enable 1D convolution epilogue fusions once cuDNN
+  // fixes NaN corruption with dummy spatial dimensions.
+  if (convolution->feature_group_count() > 1 ||
+      convolution->convolution_dimension_numbers()
+              .input_spatial_dimensions_size() < 2) {
     fusion_outputs.push_back(convolution);
     return fusible_users;
   }
@@ -99,7 +114,7 @@ std::vector<HloInstruction*> GetAllReachableAndFusible(
 
   FusionState state{fusible_users, fusion_outputs, can_fuse_reduce};
   GrowFusionDFS(convolution, reachability.get(), state, fusible_cache,
-                IsNCHW(convolution), IsConvFusionOutputsValid);
+                device_info, IsNCHW(convolution), IsConvFusionOutputsValid);
 
   // Remove convolution from the users.
   fusible_users.pop_back();
@@ -153,17 +168,16 @@ std::pair<HloInstruction*, HloInstruction*> TryFuseConvolutionPrologue(
     std::vector<HloInstruction*>& fusion_params,
     absl::flat_hash_map<HloInstruction*, HloInstruction*>& fused_hlo_map,
     const se::DeviceDescription& device_info) {
-  const se::CudaComputeCapability* cuda_cc =
-      device_info.gpu_compute_capability().cuda_compute_capability();
-  auto is_fusable_convert = [cuda_cc,
+  auto is_fusable_convert = [&device_info,
                              &fusion_outputs](const HloInstruction* hlo) {
-    // CuDNN only supports convert fusions starting from Ampere.
-    if (cuda_cc == nullptr || !cuda_cc->IsAtLeastAmpere() ||
-        hlo->opcode() != HloOpcode::kConvert || hlo->user_count() != 1) {
+    if (hlo->opcode() != HloOpcode::kConvert || hlo->user_count() != 1) {
       return false;
     }
     PrimitiveType src_type = hlo->operand(0)->shape().element_type();
     PrimitiveType dst_type = hlo->shape().element_type();
+    if (!IsCuDnnConvertSupported(src_type, dst_type, device_info)) {
+      return false;
+    }
     if (primitive_util::IsF8Type(src_type)) {
       return dst_type == F32 || dst_type == F16 || dst_type == BF16;
     }
@@ -224,7 +238,7 @@ HloInstruction* CreateGpuConvFusion(
     HloInstruction* convolution, std::vector<HloInstruction*>& fusion_outputs,
     const se::DeviceDescription& device_info) {
   std::vector<HloInstruction*> fusible_users =
-      GetAllReachableAndFusible(convolution, fusion_outputs);
+      GetAllReachableAndFusible(convolution, fusion_outputs, device_info);
 
   HloComputation::Builder builder = CreateConvFusionBuilder(convolution);
 
@@ -244,7 +258,7 @@ HloInstruction* CreateGpuConvFusion(
   fused_hlo_map[convolution] = fused_conv;
 
   FuseTowardUsers(builder, fusion_params, fusible_users, fused_hlo_map,
-                  IsNCHW(convolution));
+                  device_info, IsNCHW(convolution));
 
   HloInstruction* root = nullptr;
   Shape root_shape;

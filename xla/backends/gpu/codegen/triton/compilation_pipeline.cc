@@ -31,6 +31,7 @@ limitations under the License.
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
+#include "xla/stream_executor/sycl/oneapi_compute_capability.h"
 
 namespace xla::gpu {
 
@@ -107,6 +108,11 @@ void CreateTritonRocmPipeline(
     const stream_executor::RocmComputeCapability& rocm_cc, int num_warps,
     int num_ctas, int num_stages, const TritonHcuTuning& hcu_tuning);
 
+void CreateTritonOneAPIPipeline(
+    mlir::OpPassManager* pm,
+    const stream_executor::OneAPIComputeCapability& oneapi_cc, int num_warps,
+    int num_ctas, int num_stages);
+
 void CreateTritonPipeline(mlir::OpPassManager* pm,
                           const stream_executor::GpuComputeCapability& gpu_cc,
                           int num_warps, int num_ctas, int num_stages,
@@ -114,6 +120,10 @@ void CreateTritonPipeline(mlir::OpPassManager* pm,
   if (auto* cuda_cc = gpu_cc.cuda_compute_capability()) {
     return CreateTritonCudaPipeline(pm, *cuda_cc, num_warps, num_ctas,
                                     num_stages, hcu_tuning);
+  }
+  if (auto* oneapi_cc = gpu_cc.oneapi_compute_capability()) {
+    return CreateTritonOneAPIPipeline(pm, *oneapi_cc, num_warps, num_ctas,
+                                      num_stages);
   }
 
   CreateTritonRocmPipeline(pm, *gpu_cc.rocm_compute_capability(), num_warps,

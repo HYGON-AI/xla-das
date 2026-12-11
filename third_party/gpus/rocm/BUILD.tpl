@@ -94,6 +94,18 @@ cc_library(
     }),
 )
 
+# libhipcxx ships under include/hipccl as {amd,cuda,hip,nv}, but hipCUB and
+# rocThrust include it unprefixed (<cuda/std/...>, <hip/std/...>), so it needs
+# an include root of its own with hipccl/ stripped.
+cc_library(
+    name = "rocm_libhipcxx_includes",
+    hdrs = glob(
+        ["%{rocm_root}/include/hipccl/**"],
+        allow_empty = True,
+    ),
+    strip_include_prefix = "%{rocm_root}/include/hipccl",
+)
+
 # This target is required to
 # add includes that are used by rocm headers themself
 # through the virtual includes
@@ -107,6 +119,7 @@ cc_library(
     defines = {"__HIP_DISABLE_CPP_FUNCTIONS__": "1"},
     strip_include_prefix = "%{rocm_root}/include",
     deps = [
+        ":rocm_libhipcxx_includes",
         "@xla//third_party/libdrm:drm_headers",
     ],
 )
@@ -380,6 +393,19 @@ rocm_lib_import(
     deps = [":rocm_smi_headers", ":rocm_smi_internal_headers"],
 )
 
+cc_import(
+    name = "hsakmt",
+    static_library = "%{rocm_root}/lib/libhsakmt.a",
+    visibility = ["//visibility:public"],
+)
+
+rocm_lib_import(
+    name = "hsa_runtime",
+    data = [":hsa_rocr_libs_data"],
+    interface_library = "%{rocm_root}/lib/libhsa-runtime64.so",
+    deps = [],
+)
+
 bzl_library(
     name = "build_defs_bzl",
     srcs = ["build_defs.bzl"],
@@ -593,6 +619,19 @@ platform(
     ],
     exec_properties = {
         "container-image": "docker://%{rocm_rbe_docker_image}",
+        "Pool": "%{rocm_rbe_pool}",
+        "OSFamily": "Linux",
+    },
+)
+
+platform(
+    name = "linux_x64_bb",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "@bazel_tools//tools/cpp:clang",
+    ],
+    exec_properties = {
         "Pool": "%{rocm_rbe_pool}",
         "OSFamily": "Linux",
     },

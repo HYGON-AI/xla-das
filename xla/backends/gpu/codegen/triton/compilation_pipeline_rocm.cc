@@ -47,10 +47,6 @@ namespace gpu {
 
 namespace mt = ::mlir::triton;
 
-bool IsHcuRocmTarget(const stream_executor::RocmComputeCapability& rocm_cc) {
-  return GetHcuRegisterFileClass(rocm_cc) != HcuRegisterFileClass::kNotHcu;
-}
-
 HcuRegisterFileClass GetHcuRegisterFileClass(
     const stream_executor::RocmComputeCapability& rocm_cc) {
   const std::string arch = rocm_cc.gfx_version();
@@ -67,12 +63,13 @@ HcuRegisterFileClass GetHcuRegisterFileClass(
   return HcuRegisterFileClass::kNotHcu;
 }
 
+bool IsHcuRocmTarget(const stream_executor::RocmComputeCapability& rocm_cc) {
+  return GetHcuRegisterFileClass(rocm_cc) != HcuRegisterFileClass::kNotHcu;
+}
+
 namespace {
 
-// Integer tuning knob read from the environment, falling back to the pipeline
-// default. These let the HCU warp-specialization knobs be explored without
-// adding fields to the autotuning proto (which would invalidate every cached
-// autotune result).
+// Integer tuning knob read from the environment, falling back to the default.
 int GetEnvInt(const char* name, int default_value) {
   const char* value = std::getenv(name);
   if (value == nullptr || *value == '\0') {
@@ -153,9 +150,7 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
         mlir::createTritonAMDGPUAccelerateMatmul({rocm_cc.gfx_version()}));
   }
   pm->addPass(mt::gpu::createTritonGPURemoveLayoutConversions());
-  // TODO ROCm Check if we want to compare MI100 and greater
-  // Experiment: the Triton HCU backend runs this only when
-  // `optimize_epilogue` is set (knob default false).
+  // The HCU backend only runs this when optimize_epilogue is set.
   if (!is_hcu) {
     pm->addPass(mlir::createTritonAMDGPUOptimizeEpilogue());
   }
@@ -181,10 +176,7 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
 
   pm->addPass(mlir::createTritonAMDGPUOptimizeDescriptorEncoding());
   if (is_hcu) {
-    // `asyncCopySingleBuffer` defaults to on inside the pass; -1 keeps that
-    // behaviour unless the caller pins it. Returning `num_stages == 2`
-    // unconditionally would silently disable the async LDS copy path for every
-    // other stage count, which is what XLA used to do here.
+    // Only num_stages >= 2 uses the async single-buffer LDS copy path by default.
     const int async_copy_single_buffer =
         hcu_tuning.async_copy_single_buffer < 0
             ? (num_stages >= 2 ? 1 : 0)
@@ -221,15 +213,11 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
     pm->addPass(mlir::createTritonAMDGPUBlockPingpong({num_stages}));
   }
 
-
   pm->addNestedPass<mlir::triton::FuncOp>(
       mlir::createTritonAMDGPUCanonicalizePointers());
   pm->addPass(mlir::createCanonicalizerPass());
   if (is_hcu) {
-    // The HCU backend wraps the same pass with two extra options:
-    // `emitBufferOpsOffsetAssert` and `bufferCacheSwizzle`. Going through the
-    // AMD entry point here silently dropped both. Defaults mirror the HCU
-    // backend: `TRITON_BUFFER_CACHE_SWIZZLE` is off by default there.
+    // HCU defaults: offset asserts and cache swizzle off; the upstream entry point drops these.
     pm->addPass(mlir::createTritonAMDGPUConvertToBufferOps(
         {rocm_cc.gfx_version(), /*allowBufferAtomics=*/true,
          /*analyzeSmallTensorOfst=*/false,
@@ -260,8 +248,7 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
 // @triton//:third_party/amd/backend/compiler.py
 static void MakeLLIR(mlir::OpPassManager* pm,
                      const stream_executor::RocmComputeCapability& rocm_cc,
-                     int num_stages,
-                     const TritonHcuTuning& hcu_tuning) {
+                     int num_stages, const TritonHcuTuning& hcu_tuning) {
   // Consumed by the HCU warp-spec lowering once that pass is linked in.
   (void)hcu_tuning;
   pm->addPass(
@@ -282,9 +269,7 @@ static void MakeLLIR(mlir::OpPassManager* pm,
         mt::createConvertTritonAMDGPUToLLVMPass(rocm_cc.gfx_version(), true));
   }
   if (IsHcuRocmTarget(rocm_cc)) {
-    // HCU partitions are lowered by the Triton HCU backend. Must be driven by
-    // the same knobs as the TTGIR warp-specialization pass above; a mismatch
-    // miscompiles.
+    // HCU partitions are lowered by the Triton HCU backend, not the upstream path.
   } else {
     pm->addPass(
         mlir::triton::AMD::createTritonAMDGPUConvertWarpSpecializeToLLVMPass(
