@@ -451,7 +451,7 @@ MIOpenBackend::GetSupportedConfigs(const HloInstruction& instr) {
   }
 
   if (do_not_autotune_) {
-    ASSIGN_OR_RETURN(auto configs,
+    ABSL_ASSIGN_OR_RETURN(auto configs,
                      GetConvolutionCustomCallConfigs(
                          custom_call_instr, custom_call_instr->GetModule(),
                          stream_executor(), allocator_, /* stream */ nullptr));

@@ -65,23 +65,6 @@ bool AnyNameContains(absl::Span<const std::string> names, absl::string_view need
   return false;
 }
 
-int IndexOf(absl::Span<const std::string> names, absl::string_view needle) {
-  for (int i = 0; i < names.size(); ++i) {
-    if (names[i] == needle) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-int CountOf(absl::Span<const std::string> names, absl::string_view needle) {
-  int n = 0;
-  for (const std::string& name : names) {
-    n += (name == needle) ? 1 : 0;
-  }
-  return n;
-}
-
 }  // namespace
 
 // Lock the HCU arch-classification table. These parts differ in register file

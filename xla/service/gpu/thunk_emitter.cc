@@ -678,28 +678,28 @@ absl::StatusOr<ThunkSequence> ThunkEmitter::EmitConvolution(
 
 absl::StatusOr<ThunkSequence> ThunkEmitter::EmitGemm(
     const HloCustomCallInstruction* instr) {
-  ASSIGN_OR_RETURN(BufferAllocation::Slice lhs,
-                   GetAllocationSliceForHlo(instr->operand(0), {}));
-  ASSIGN_OR_RETURN(BufferAllocation::Slice rhs,
-                   GetAllocationSliceForHlo(instr->operand(1), {}));
+  ABSL_ASSIGN_OR_RETURN(BufferAllocation::Slice lhs,
+                   GetAllocationSlice(instr->operand(0), {}));
+  ABSL_ASSIGN_OR_RETURN(BufferAllocation::Slice rhs,
+                   GetAllocationSlice(instr->operand(1), {}));
 
   BufferAllocation::Slice output;
   std::optional<BufferAllocation::Slice> workspace;
   if (instr->shape().IsArray()) {
-    ASSIGN_OR_RETURN(output, GetAllocationSliceForHlo(instr, {}));
+    ABSL_ASSIGN_OR_RETURN(output, GetAllocationSlice(instr, {}));
   } else {
-    ASSIGN_OR_RETURN(output, GetAllocationSliceForHlo(instr, {0}));
-    ASSIGN_OR_RETURN(workspace, GetAllocationSliceForHlo(instr, {1}));
+    ABSL_ASSIGN_OR_RETURN(output, GetAllocationSlice(instr, {0}));
+    ABSL_ASSIGN_OR_RETURN(workspace, GetAllocationSlice(instr, {1}));
   }
 
-  ASSIGN_OR_RETURN(
+  ABSL_ASSIGN_OR_RETURN(
       GemmConfig gemm_config,
       GemmConfig::For(instr, ir_emitter_context_->gpu_compute_capability()));
-  return ThunkSequence::Of(std::make_unique<GemmThunk>(
+  return ThunkSequence::Of<GemmThunk>(
       Thunk::ThunkInfo::WithProfileAnnotation(
           instr, ir_emitter_context_->GetNextThunkId()),
       std::move(gemm_config), lhs, rhs, output, workspace,
-      RequireDeterminism(ir_emitter_context_->hlo_module().config())));
+      RequireDeterminism(ir_emitter_context_->hlo_module().config()));
 }
 
 absl::StatusOr<ThunkSequence> ThunkEmitter::EmitCublasLtMatmul(

@@ -142,6 +142,8 @@ class RocmComputeCapability {
     return IsThisGfxInAnyList(kHcuGfx9Vgpr512);
   }
 
+  bool is_hcu_gfx9() const { return hcu_768_vgpr() || hcu_512_vgpr(); }
+
   bool gfx9_mi200() const { return gfx_version() == "gfx90a"; }
 
   static constexpr absl::string_view kMI200Series[] = {"gfx90a"};

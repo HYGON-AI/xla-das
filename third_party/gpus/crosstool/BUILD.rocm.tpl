@@ -1,5 +1,6 @@
 # This file is expanded from a template by rocm_configure.bzl
 # Update rocm_configure.bzl#verify_build_defines when adding new variables.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 load("@config_rocm_hipcc//rocm:build_defs.bzl", "hipcc_config")
 load("@local_config_clang//:clang.bzl", "local_clang")
@@ -80,7 +81,19 @@ cc_toolchain_config(
     coverage_link_flags = ["--coverage"],
     cpu = "local",
     # Include directories detected from local clang + ROCm includes
-    cxx_builtin_include_directories = _LOCAL_CLANG.include_directories,
+    cxx_builtin_include_directories = _LOCAL_CLANG.include_directories + [
+        "%{rocm_path}/dcc/gcvm/include",
+        "%{rocm_path}/include",
+        "/opt/hyhal/include",
+        "%{rocm_path}/llvm/include",
+        "%{rocm_path}/dushmem/include",
+        "%{rocm_path}/opencl/include",
+        "%{rocm_path}/hsa/include",
+        "%{rocm_path}/.hyhal/rocm_smi/include",
+        "%{rocm_path}/hip/include",
+        "/usr/local/include",
+        "/usr/include",
+    ] + %{rocm_host_include_directories},
     cxx_flags = ["-std=c++17"],
     dbg_compile_flags = ["-g"],
     host_compiler_path = "clang/bin/crosstool_wrapper_driver_is_not_gcc",
