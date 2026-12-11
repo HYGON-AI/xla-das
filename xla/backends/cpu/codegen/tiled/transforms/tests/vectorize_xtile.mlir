@@ -626,7 +626,7 @@ func.func @test_extract_aligned(%arg0: memref<128xf32>, %arg1: index) -> tensor<
   %0 = xtile.extract %arg0[%c0] [8] [1] : memref<128xf32> -> tensor<8xf32>
   return %0 : tensor<8xf32>
 }
-// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8){{.*}}">
+// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8), domain: d0 in [0, 0]">
 // CHECK-LABEL: @test_extract_aligned
 // CHECK-DAG: %[[PAD:.*]] = arith.constant 0.000000e+00 : f32
 // CHECK-DAG: %[[INDEXING:[^:]+]] = xla.apply_indexing #indexing_map(%{{.*}})
@@ -635,19 +635,19 @@ func.func @test_extract_aligned(%arg0: memref<128xf32>, %arg1: index) -> tensor<
 // CHECK:   %[[READ:.*]] = vector.transfer_read %{{.*}}[%{{.*}}], %[[PAD]] {in_bounds = [true]} : memref<128xf32>, vector<8xf32>
 // CHECK:   scf.yield %[[READ]] : vector<8xf32>
 // CHECK: } else {
-// CHECK:   %[[MASK_DIM:.*]] = arith.maxsi
-// CHECK:   %[[MASK:.*]] = vector.create_mask %[[MASK_DIM]] : vector<8xi1>
+// CHECK:   %[[MASK:.*]] = vector.create_mask %{{.*}} : vector<8xi1>
 // CHECK:   %[[MASKED_READ:.*]] = vector.transfer_read %{{.*}}[%{{.*}}], %[[PAD]], %[[MASK]] : memref<128xf32>, vector<8xf32>
 // CHECK:   scf.yield %[[MASKED_READ]] : vector<8xf32>
 // CHECK: }
 
 // -----
 
-func.func @test_extract_unaligned(%arg0: memref<128xf32>, %arg1: index) -> tensor<8xf32> {
+func.func @test_extract_unaligned(%arg0: memref<128xf32>,
+    %arg1: index {xla.range = [0 : index, 12 : index]}) -> tensor<8xf32> {
   %0 = xtile.extract %arg0[%arg1] [8] [1] : memref<128xf32> -> tensor<8xf32>
   return %0 : tensor<8xf32>
 }
-// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8){{.*}}">
+// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8), domain: d0 in [0, 12]">
 // CHECK-LABEL: @test_extract_unaligned
 // CHECK-DAG: %[[PAD:.*]] = arith.constant 0.000000e+00 : f32
 // CHECK-DAG: %[[INDEXING:[^:]+]] = xla.apply_indexing #indexing_map(%{{.*}})
@@ -656,8 +656,7 @@ func.func @test_extract_unaligned(%arg0: memref<128xf32>, %arg1: index) -> tenso
 // CHECK:   %[[READ:.*]] = vector.transfer_read %{{.*}}[%{{.*}}], %[[PAD]] {in_bounds = [true]} : memref<128xf32>, vector<8xf32>
 // CHECK:   scf.yield %[[READ]] : vector<8xf32>
 // CHECK: } else {
-// CHECK:   %[[MASK_DIM:.*]] = arith.maxsi
-// CHECK:   %[[MASK:.*]] = vector.create_mask %[[MASK_DIM]] : vector<8xi1>
+// CHECK:   %[[MASK:.*]] = vector.create_mask %{{.*}} : vector<8xi1>
 // CHECK:   %[[MASKED_READ:.*]] = vector.transfer_read %{{.*}}[%{{.*}}], %[[PAD]], %[[MASK]] : memref<128xf32>, vector<8xf32>
 // CHECK:   scf.yield %[[MASKED_READ]] : vector<8xf32>
 // CHECK: }
@@ -669,35 +668,104 @@ func.func @test_insert_aligned(%arg0: tensor<8xf32>, %arg1: memref<128xf32>) {
   xtile.insert %arg0 into %arg1[%c0] [8] [1] : tensor<8xf32> -> memref<128xf32>
   return
 }
-// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8){{.*}}">
+// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8), domain: d0 in [0, 0]">
 // CHECK-LABEL: @test_insert_aligned
 // CHECK: %[[INDEXING:[^:]+]] = xla.apply_indexing #indexing_map(%{{.*}})
 // CHECK: %[[COND:.*]] = arith.cmpi sge, %[[INDEXING]], %{{.*}} : index
 // CHECK: scf.if %[[COND]] {
 // CHECK:   vector.transfer_write %{{.*}}, %{{.*}}[%{{.*}}] {in_bounds = [true]} : vector<8xf32>, memref<128xf32>
 // CHECK: } else {
-// CHECK:   %[[MASK_DIM:.*]] = arith.maxsi
-// CHECK:   %[[MASK:.*]] = vector.create_mask %[[MASK_DIM]] : vector<8xi1>
+// CHECK:   %[[MASK:.*]] = vector.create_mask %{{.*}} : vector<8xi1>
 // CHECK:   vector.transfer_write %{{.*}}, %{{.*}}[%{{.*}}], %[[MASK]] : vector<8xf32>, memref<128xf32>
 // CHECK: }
 
 // -----
 
-func.func @test_insert_unaligned(%arg0: tensor<8xf32>, %arg1: memref<128xf32>, %arg2: index) {
+func.func @test_insert_unaligned(%arg0: tensor<8xf32>, %arg1: memref<128xf32>,
+    %arg2: index {xla.range = [0 : index, 42 : index]}) {
   xtile.insert %arg0 into %arg1[%arg2] [8] [1] : tensor<8xf32> -> memref<128xf32>
   return
 }
-// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8){{.*}}">
+// CHECK: #indexing_map = #xla.indexing_map<"(d0) -> (-d0 + 128 - 8), domain: d0 in [0, 42]">
 // CHECK-LABEL: @test_insert_unaligned
 // CHECK: %[[INDEXING:[^:]+]] = xla.apply_indexing #indexing_map(%{{.*}})
 // CHECK: %[[COND:.*]] = arith.cmpi sge, %[[INDEXING]], %{{.*}} : index
 // CHECK: scf.if %[[COND]] {
 // CHECK:   vector.transfer_write %{{.*}}, %{{.*}}[%{{.*}}] {in_bounds = [true]} : vector<8xf32>, memref<128xf32>
 // CHECK: } else {
-// CHECK:   %[[MASK_DIM:.*]] = arith.maxsi
-// CHECK:   %[[MASK:.*]] = vector.create_mask %[[MASK_DIM]] : vector<8xi1>
+// CHECK:   %[[MASK:.*]] = vector.create_mask %{{.*}} : vector<8xi1>
 // CHECK:   vector.transfer_write %{{.*}}, %{{.*}}[%{{.*}}], %[[MASK]] : vector<8xf32>, memref<128xf32>
 // CHECK: }
+
+// -----
+
+func.func @test_extract_strided(%arg0: memref<12x1xf64>, %arg1: index) -> tensor<2x1xf64> {
+  %c0 = arith.constant 0 : index
+  %0 = xtile.extract %arg0[%arg1, %c0] [2, 1] [3, 1] : memref<12x1xf64> -> tensor<2x1xf64>
+  return %0 : tensor<2x1xf64>
+}
+// CHECK-LABEL: @test_extract_strided
+// CHECK: memref.alloca
+// CHECK: xla.apply_indexing
+// CHECK: scf.for
+// CHECK:   scf.for
+// CHECK:     xla.apply_indexing
+// CHECK:     memref.load
+// CHECK:     memref.store
+// CHECK: vector.transfer_read
+// CHECK: builtin.unrealized_conversion_cast
+// CHECK: return
+
+// -----
+
+func.func @test_insert_strided(%arg0: tensor<2x1xf64>, %arg1: memref<12x1xf64>, %arg2: index) {
+  %c0 = arith.constant 0 : index
+  xtile.insert %arg0 into %arg1[%arg2, %c0] [2, 1] [3, 1] : tensor<2x1xf64> -> memref<12x1xf64>
+  return
+}
+// CHECK-LABEL: @test_insert_strided
+// CHECK: builtin.unrealized_conversion_cast
+// CHECK: xla.apply_indexing
+// CHECK: scf.for
+// CHECK:   scf.for
+// CHECK:     xla.apply_indexing
+// CHECK:     vector.extract
+// CHECK:     memref.store
+// CHECK: return
+
+// -----
+
+func.func @test_extract_multi_strided(%arg0: memref<8x8xf32>, %arg1: index, %arg2: index) -> tensor<2x2xf32> {
+  %0 = xtile.extract %arg0[%arg1, %arg2] [2, 2] [2, 3] : memref<8x8xf32> -> tensor<2x2xf32>
+  return %0 : tensor<2x2xf32>
+}
+// CHECK-LABEL: @test_extract_multi_strided
+// CHECK: memref.alloca
+// CHECK: xla.apply_indexing
+// CHECK: scf.for
+// CHECK:   scf.for
+// CHECK:     xla.apply_indexing
+// CHECK:     memref.load
+// CHECK:     memref.store
+// CHECK: vector.transfer_read
+// CHECK: builtin.unrealized_conversion_cast
+// CHECK: return
+
+// -----
+
+func.func @test_insert_multi_strided(%arg0: tensor<2x2xf32>, %arg1: memref<8x8xf32>, %arg2: index, %arg3: index) {
+  xtile.insert %arg0 into %arg1[%arg2, %arg3] [2, 2] [2, 3] : tensor<2x2xf32> -> memref<8x8xf32>
+  return
+}
+// CHECK-LABEL: @test_insert_multi_strided
+// CHECK: builtin.unrealized_conversion_cast
+// CHECK: xla.apply_indexing
+// CHECK: scf.for
+// CHECK:   scf.for
+// CHECK:     xla.apply_indexing
+// CHECK:     vector.extract
+// CHECK:     memref.store
+// CHECK: return
 
 // -----
 
@@ -706,8 +774,9 @@ func.func @test_broadcast(%arg0: tensor<16xf32>) -> tensor<8x16xf32> {
   return %0 : tensor<8x16xf32>
 }
 // CHECK-LABEL: @test_broadcast
-// CHECK: %[[SCAST:.*]] = vector.shape_cast %{{.*}}: vector<16xf32> to vector<1x16xf32>
-// CHECK: %[[BCAST:.*]] = vector.broadcast %[[SCAST]] : vector<1x16xf32> to vector<8x16xf32>
+// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<16xf32> to vector<16xf32>
+// CHECK: %[[SHAPE_CAST:.*]] = vector.shape_cast %[[CAST]] : vector<16xf32> to vector<1x16xf32>
+// CHECK: %[[BCAST:.*]] = vector.broadcast %[[SHAPE_CAST]] : vector<1x16xf32> to vector<8x16xf32>
 
 // -----
 
@@ -716,7 +785,7 @@ func.func @test_transpose(%arg0: tensor<16x16x8xf32>) -> tensor<8x16x16xf32> {
   return %0 : tensor<8x16x16xf32>
 }
 // CHECK-LABEL: @test_transpose
-// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<16x16x8xf32> to vector<16x16x8xf32>
+// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<16x16x8xf32> to vector<16x16x8xf32>
 // CHECK: %[[TRANS:.*]] = vector.transpose %[[CAST]], [2, 0, 1] : vector<16x16x8xf32> to vector<8x16x16xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[TRANS]] : vector<8x16x16xf32> to tensor<8x16x16xf32>
 // CHECK: return %[[RET]]
@@ -728,7 +797,7 @@ func.func @test_transpose_2d(%arg0: tensor<16x32xf32>) -> tensor<32x16xf32> {
   return %0 : tensor<32x16xf32>
 }
 // CHECK-LABEL: @test_transpose_2d
-// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<16x32xf32> to vector<16x32xf32>
+// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<16x32xf32> to vector<16x32xf32>
 // CHECK: %[[TRANS:.*]] = vector.transpose %[[CAST]], [1, 0] : vector<16x32xf32> to vector<32x16xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[TRANS]] : vector<32x16xf32> to tensor<32x16xf32>
 // CHECK: return %[[RET]]
@@ -752,9 +821,10 @@ func.func @test_dot_general(%arg0: tensor<8x8xf32>, %arg1: tensor<8x8xf32>, %arg
   return %1 : tensor<8x8xf32>
 }
 // CHECK-LABEL: @test_dot_general
-// CHECK-DAG: %[[LHS:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<8x8xf32> to vector<8x8xf32>
-// CHECK-DAG: %[[RHS:.*]] = builtin.unrealized_conversion_cast %arg1 : tensor<8x8xf32> to vector<8x8xf32>
-// CHECK-DAG: %[[ACC:.*]] = builtin.unrealized_conversion_cast %arg2 : tensor<8x8xf32> to vector<8x8xf32>
+// CHECK-SAME: (%[[ARG0:.*]]: tensor<8x8xf32>, %[[ARG1:.*]]: tensor<8x8xf32>, %[[ARG2:.*]]: tensor<8x8xf32>)
+// CHECK-DAG: %[[LHS:.*]] = builtin.unrealized_conversion_cast %[[ARG0]] : tensor<8x8xf32> to vector<8x8xf32>
+// CHECK-DAG: %[[RHS:.*]] = builtin.unrealized_conversion_cast %[[ARG1]] : tensor<8x8xf32> to vector<8x8xf32>
+// CHECK-DAG: %[[ACC:.*]] = builtin.unrealized_conversion_cast %[[ARG2]] : tensor<8x8xf32> to vector<8x8xf32>
 // CHECK: %[[RES:.*]] = vector.contract {indexing_maps = [{{.*}}], iterator_types = ["reduction", "parallel", "parallel"], kind = #vector.kind<add>} %[[LHS]], %[[RHS]], %[[ACC]] : vector<8x8xf32>, vector<8x8xf32> into vector<8x8xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[RES]] : vector<8x8xf32> to tensor<8x8xf32>
 // CHECK: return %[[RET]]
@@ -767,9 +837,10 @@ func.func @test_dot_general_batch(%arg0: tensor<2x8x8xf32>, %arg1: tensor<2x8x8x
   return %1 : tensor<2x8x8xf32>
 }
 // CHECK-LABEL: @test_dot_general_batch
-// CHECK-DAG: %[[LHS:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<2x8x8xf32> to vector<2x8x8xf32>
-// CHECK-DAG: %[[RHS:.*]] = builtin.unrealized_conversion_cast %arg1 : tensor<2x8x8xf32> to vector<2x8x8xf32>
-// CHECK-DAG: %[[ACC:.*]] = builtin.unrealized_conversion_cast %arg2 : tensor<2x8x8xf32> to vector<2x8x8xf32>
+// CHECK-SAME: (%[[ARG0:.*]]: tensor<2x8x8xf32>, %[[ARG1:.*]]: tensor<2x8x8xf32>, %[[ARG2:.*]]: tensor<2x8x8xf32>)
+// CHECK-DAG: %[[LHS:.*]] = builtin.unrealized_conversion_cast %[[ARG0]] : tensor<2x8x8xf32> to vector<2x8x8xf32>
+// CHECK-DAG: %[[RHS:.*]] = builtin.unrealized_conversion_cast %[[ARG1]] : tensor<2x8x8xf32> to vector<2x8x8xf32>
+// CHECK-DAG: %[[ACC:.*]] = builtin.unrealized_conversion_cast %[[ARG2]] : tensor<2x8x8xf32> to vector<2x8x8xf32>
 // CHECK: %[[RES:.*]] = vector.contract {indexing_maps = [{{.*}}], iterator_types = ["parallel", "reduction", "parallel", "parallel"], kind = #vector.kind<add>} %[[LHS]], %[[RHS]], %[[ACC]] : vector<2x8x8xf32>, vector<2x8x8xf32> into vector<2x8x8xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[RES]] : vector<2x8x8xf32> to tensor<2x8x8xf32>
 // CHECK: return %[[RET]]
@@ -805,8 +876,8 @@ func.func @test_iota_2d() -> tensor<4x8xi32> {
 }
 // CHECK-LABEL: @test_iota_2d
 // CHECK: %[[CST:.*]] = arith.constant dense<[0, 1, 2, 3, 4, 5, 6, 7]> : vector<8xi32>
-// CHECK: %[[CAST:.*]] = vector.shape_cast %[[CST]] : vector<8xi32> to vector<1x8xi32>
-// CHECK: %[[BCAST:.*]] = vector.broadcast %[[CAST]] : vector<1x8xi32> to vector<4x8xi32>
+// CHECK: %[[SHAPE_CAST:.*]] = vector.shape_cast %[[CST]] : vector<8xi32> to vector<1x8xi32>
+// CHECK: %[[BCAST:.*]] = vector.broadcast %[[SHAPE_CAST]] : vector<1x8xi32> to vector<4x8xi32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[BCAST]] : vector<4x8xi32> to tensor<4x8xi32>
 // CHECK: return %[[RET]]
 
@@ -821,8 +892,8 @@ func.func @test_reduce(%arg0: tensor<8x32xf32>, %arg1: tensor<f32>) -> tensor<8x
   return %0 : tensor<8xf32>
 }
 // CHECK-LABEL: @test_reduce
-// CHECK: %[[INIT_CAST:.*]] = builtin.unrealized_conversion_cast %arg1 : tensor<f32> to vector<f32>
-// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<8x32xf32> to vector<8x32xf32>
+// CHECK: %[[INIT_CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<f32> to vector<f32>
+// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<8x32xf32> to vector<8x32xf32>
 // CHECK: %[[INIT:.*]] = vector.extract %[[INIT_CAST]][] : f32 from vector<f32>
 // CHECK: %[[ACC:.*]] = vector.broadcast %[[INIT]] : f32 to vector<8xf32>
 // CHECK: %[[REDUCE:.*]] = vector.multi_reduction <add>, %[[CAST]], %[[ACC]] [1] : vector<8x32xf32> to vector<8xf32>
@@ -840,8 +911,8 @@ func.func @test_reduce_1d_0d(%arg0: tensor<8xf32>, %arg1: tensor<f32>) -> tensor
   return %0 : tensor<f32>
 }
 // CHECK-LABEL: @test_reduce_1d_0d
-// CHECK: %[[INIT_CAST:.*]] = builtin.unrealized_conversion_cast %arg1 : tensor<f32> to vector<f32>
-// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<8xf32> to vector<8xf32>
+// CHECK: %[[INIT_CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<f32> to vector<f32>
+// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<8xf32> to vector<8xf32>
 // CHECK: %[[INIT:.*]] = vector.extract %[[INIT_CAST]][] : f32 from vector<f32>
 // CHECK: %[[REDUCE:.*]] = vector.multi_reduction <add>, %[[CAST]], %[[INIT]] [0] : vector<8xf32> to f32
 // CHECK: %[[BCAST:.*]] = vector.broadcast %[[REDUCE]] : f32 to vector<f32>
@@ -855,7 +926,7 @@ func.func @test_reshape(%arg0: tensor<16x32xf32>) -> tensor<512xf32> {
   return %0 : tensor<512xf32>
 }
 // CHECK-LABEL: @test_reshape
-// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<16x32xf32> to vector<16x32xf32>
+// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<16x32xf32> to vector<16x32xf32>
 // CHECK: %[[RESHAPE:.*]] = vector.shape_cast %[[CAST]] : vector<16x32xf32> to vector<512xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[RESHAPE]] : vector<512xf32> to tensor<512xf32>
 // CHECK: return %[[RET]]
@@ -867,11 +938,11 @@ func.func @test_mask(%arg0: tensor<4x8xf32>, %arg1: f32) -> tensor<4x8xf32> {
   return %0 : tensor<4x8xf32>
 }
 // CHECK-LABEL: @test_mask
-// CHECK: %[[SRC:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<4x8xf32> to vector<4x8xf32>
 // CHECK-DAG: %[[C3:.*]] = arith.constant 3 : index
 // CHECK-DAG: %[[C6:.*]] = arith.constant 6 : index
+// CHECK-DAG: %[[SRC:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<4x8xf32> to vector<4x8xf32>
 // CHECK: %[[MASK:.*]] = vector.create_mask %[[C3]], %[[C6]] : vector<4x8xi1>
-// CHECK: %[[BCAST:.*]] = vector.broadcast %arg1 : f32 to vector<4x8xf32>
+// CHECK: %[[BCAST:.*]] = vector.broadcast %{{.*}} : f32 to vector<4x8xf32>
 // CHECK: %[[SELECT:.*]] = arith.select %[[MASK]], %[[SRC]], %[[BCAST]] : vector<4x8xi1>, vector<4x8xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[SELECT]] : vector<4x8xf32> to tensor<4x8xf32>
 // CHECK: return %[[RET]]
@@ -883,8 +954,8 @@ func.func @test_slice(%arg0: tensor<8x16xf32>) -> tensor<4x8xf32> {
   return %0 : tensor<4x8xf32>
 }
 // CHECK-LABEL: @test_slice
-// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<8x16xf32> to vector<8x16xf32>
-// CHECK: %[[SLICE:.*]] = vector.extract_strided_slice %[[CAST]] {offsets = [2, 4], sizes = [4, 8], strides = [1, 1]} : vector<8x16xf32> to vector<4x8xf32>
+// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<8x16xf32> to vector<8x16xf32>
+// CHECK: %[[SLICE:.*]] = vector.extract_strided_slice %[[CAST]] offsets = [2, 4], sizes = [4, 8], strides = [1, 1] : vector<8x16xf32> to vector<4x8xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[SLICE]] : vector<4x8xf32> to tensor<4x8xf32>
 // CHECK: return %[[RET]]
 
@@ -895,8 +966,8 @@ func.func @test_slice_strided(%arg0: tensor<8x16xf32>) -> tensor<2x4xf32> {
   return %0 : tensor<2x4xf32>
 }
 // CHECK-LABEL: @test_slice_strided
-// CHECK: %[[CAST:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<8x16xf32> to vector<8x16xf32>
-// CHECK: %[[CST:.*]] = arith.constant dense<0.000000e+00> : vector<2x4xf32>
+// CHECK-DAG: %[[CST:.*]] = arith.constant dense<0.000000e+00> : vector<2x4xf32>
+// CHECK-DAG: %[[CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : tensor<8x16xf32> to vector<8x16xf32>
 // CHECK: %[[EXT0:.*]] = vector.extract %[[CAST]][2, 4] : f32 from vector<8x16xf32>
 // CHECK: %[[INS0:.*]] = vector.insert %[[EXT0]], %[[CST]] [0, 0] : f32 into vector<2x4xf32>
 // CHECK: %[[EXT1:.*]] = vector.extract %[[CAST]][2, 6] : f32 from vector<8x16xf32>
@@ -911,10 +982,20 @@ func.func @test_concatenate(%arg0: tensor<4x8xf32>, %arg1: tensor<4x8xf32>) -> t
   return %0 : tensor<4x16xf32>
 }
 // CHECK-LABEL: @test_concatenate
-// CHECK-DAG: %[[LHS:.*]] = builtin.unrealized_conversion_cast %arg0 : tensor<4x8xf32> to vector<4x8xf32>
-// CHECK-DAG: %[[RHS:.*]] = builtin.unrealized_conversion_cast %arg1 : tensor<4x8xf32> to vector<4x8xf32>
-// CHECK: %[[CST:.*]] = arith.constant dense<0.000000e+00> : vector<4x16xf32>
-// CHECK: %[[INSERT0:.*]] = vector.insert_strided_slice %[[LHS]], %[[CST]] {offsets = [0, 0], strides = [1, 1]} : vector<4x8xf32> into vector<4x16xf32>
-// CHECK: %[[INSERT1:.*]] = vector.insert_strided_slice %[[RHS]], %[[INSERT0]] {offsets = [0, 8], strides = [1, 1]} : vector<4x8xf32> into vector<4x16xf32>
+// CHECK-SAME: (%[[ARG0:.*]]: tensor<4x8xf32>, %[[ARG1:.*]]: tensor<4x8xf32>)
+// CHECK-DAG: %[[CST:.*]] = arith.constant dense<0.000000e+00> : vector<4x16xf32>
+// CHECK-DAG: %[[LHS:.*]] = builtin.unrealized_conversion_cast %[[ARG0]] : tensor<4x8xf32> to vector<4x8xf32>
+// CHECK-DAG: %[[RHS:.*]] = builtin.unrealized_conversion_cast %[[ARG1]] : tensor<4x8xf32> to vector<4x8xf32>
+// CHECK: %[[INSERT0:.*]] = vector.insert_strided_slice %[[LHS]], %[[CST]] offsets = [0, 0], strides = [1, 1] : vector<4x8xf32> into vector<4x16xf32>
+// CHECK: %[[INSERT1:.*]] = vector.insert_strided_slice %[[RHS]], %[[INSERT0]] offsets = [0, 8], strides = [1, 1] : vector<4x8xf32> into vector<4x16xf32>
 // CHECK: %[[RET:.*]] = builtin.unrealized_conversion_cast %[[INSERT1]] : vector<4x16xf32> to tensor<4x16xf32>
 // CHECK: return %[[RET]]
+
+// -----
+
+func.func @test_copysign(%arg0: tensor<8xf32>, %arg1: tensor<8xf32>) -> tensor<8xf32> {
+  %0 = math.copysign %arg0, %arg1 : tensor<8xf32>
+  return %0 : tensor<8xf32>
+}
+// CHECK-LABEL: @test_copysign
+// CHECK: math.copysign %{{.*}}, %{{.*}} : vector<8xf32>

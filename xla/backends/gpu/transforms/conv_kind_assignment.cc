@@ -39,6 +39,7 @@ limitations under the License.
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/gpu/conv_utils.h"
+#include "xla/service/hlo.pb.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
@@ -516,6 +517,16 @@ absl::StatusOr<HloInstruction*> AssignConvKind(
     if (is_highest_precision) {
       return nullptr;
     }
+  }
+
+  // cuDNN graph API does not have engine execution plans for INT8 convolutions
+  // on pre-Ampere GPUs.
+  if ((primitive_util::Is8BitIntegralType(element_type) ||
+       primitive_util::Is8BitIntegralType(
+           conv->operand(0)->shape().element_type())) &&
+      cc.cuda_compute_capability() != nullptr &&
+      !cc.cuda_compute_capability()->IsAtLeastAmpere()) {
+    return nullptr;
   }
 
   if (ConvolutionMatch m = MatchBackwardInput(conv)) {
