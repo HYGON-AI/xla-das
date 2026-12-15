@@ -34,6 +34,7 @@ limitations under the License.
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/platform/logging.h"
+#include "xla/tsl/util/env_var.h"
 
 namespace stream_executor {
 namespace gpu {
@@ -104,6 +105,19 @@ hipfftType ROCMFftType(fft::Type type) {
     default:
       LOG(FATAL) << "Invalid value of fft::Type.";
   }
+}
+
+// DTK hipFFT keeps out-of-place input intact; XLA_ROCM_FFT_COPY_INPUT=1 copies.
+bool ShouldCopyFftInput() {
+  bool copy_input = false;
+  absl::Status status = tsl::ReadBoolFromEnvVar(
+      "XLA_ROCM_FFT_COPY_INPUT", /*default_val=*/false, &copy_input);
+  if (!status.ok()) {
+    LOG_FIRST_N(WARNING, 1)
+        << "Ignoring XLA_ROCM_FFT_COPY_INPUT: " << status.message();
+    return false;
+  }
+  return copy_input;
 }
 
 // Associates the given stream with the given rocFFT plan.
@@ -388,7 +402,8 @@ bool ROCMFft::DoFftInternal(Stream* stream, fft::Plan* plan, FuncT hipfftExec,
   //
   // Hence for all those transforms, copy the input buffer
   DeviceAddress<InputT> input_maybe_copy = input;
-  if (input.opaque() != output->opaque() && (input.size() > 0)) {
+  if (ShouldCopyFftInput() && input.opaque() != output->opaque() &&
+      (input.size() > 0)) {
     auto *allocator = rocm_fft_plan->GetScratchAllocator();
     if (allocator) {
       auto allocated = allocator->AllocateBytes(input.size());
