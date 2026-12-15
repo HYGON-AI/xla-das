@@ -66,37 +66,36 @@ diff --git a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel b/utils/bazel/llv
          "include/mlir/Dialect/LLVMIR/ROCDLOps.td",
      ],
      includes = ["include"],
-diff --git a/llvm/include/llvm/BinaryFormat/ELF.h b/llvm/include/llvm/BinaryFormat/ELF.h
+diff --git a/llvm/include/llvm/BinaryFormat/ELF.h
 --- a/llvm/include/llvm/BinaryFormat/ELF.h
 +++ b/llvm/include/llvm/BinaryFormat/ELF.h
-@@ -842,7 +842,15 @@
-   X(0x5e, EF_AMDGPU_MACH_AMDGCN_GFX1171, "gfx1171")                            \
+@@ -843,6 +843,14 @@
    X(0x5f, EF_AMDGPU_MACH_AMDGCN_GFX9_4_GENERIC, "gfx9-4-generic")              \
    X(0x62, EF_AMDGPU_MACH_AMDGCN_GFX11_7_GENERIC, "gfx11-7-generic")            \
--  X(0x63, EF_AMDGPU_MACH_AMDGCN_GFX13_GENERIC, "gfx13-generic")
-+  X(0x63, EF_AMDGPU_MACH_AMDGCN_GFX13_GENERIC, "gfx13-generic")               \
-+  X(0x80, EF_HCU_MACH_AMDGCN_GFX916, "gfx916")                                \
-+  X(0x81, EF_HCU_MACH_AMDGCN_GFX926, "gfx926")                                \
-+  X(0x82, EF_HCU_MACH_AMDGCN_GFX936, "gfx936")                                \
-+  X(0x83, EF_HCU_MACH_AMDGCN_GFX928, "gfx928")                                \
-+  X(0x84, EF_HCU_MACH_AMDGCN_GFX938, "gfx938")                                \
-+  X(0x85, EF_HCU_MACH_AMDGCN_GFX946, "gfx946")                                \
-+  X(0x86, EF_HCU_MACH_AMDGCN_GFX948, "gfx948")                                \
-+  X(0x87, EF_HCU_MACH_AMDGCN_GFX92A, "gfx92a")
+   X(0x63, EF_AMDGPU_MACH_AMDGCN_GFX13_GENERIC, "gfx13-generic")                \
++  X(0x80, EF_HCU_MACH_AMDGCN_GFX916, "gfx916")                                 \
++  X(0x81, EF_HCU_MACH_AMDGCN_GFX926, "gfx926")                                 \
++  X(0x82, EF_HCU_MACH_AMDGCN_GFX936, "gfx936")                                 \
++  X(0x83, EF_HCU_MACH_AMDGCN_GFX928, "gfx928")                                 \
++  X(0x84, EF_HCU_MACH_AMDGCN_GFX938, "gfx938")                                 \
++  X(0x85, EF_HCU_MACH_AMDGCN_GFX946, "gfx946")                                 \
++  X(0x86, EF_HCU_MACH_AMDGCN_GFX948, "gfx948")                                 \
++  X(0x87, EF_HCU_MACH_AMDGCN_GFX92A, "gfx92a")                                 \
+   X(0xeb, EF_AMDGPU_MACH_AMDGCN_GFX1250_STRICT, "gfx1250-strict")
  
  enum : unsigned {
-   // clang-format off
 @@ -877,6 +885,10 @@
+   // First/last AMDGCN-based processors.
    EF_AMDGPU_MACH_AMDGCN_FIRST = EF_AMDGPU_MACH_AMDGCN_GFX600,
-   EF_AMDGPU_MACH_AMDGCN_LAST = EF_AMDGPU_MACH_AMDGCN_GFX13_GENERIC,
- 
+   EF_AMDGPU_MACH_AMDGCN_LAST = EF_AMDGPU_MACH_AMDGCN_GFX1250_STRICT,
++
 +  // First/last HCU-based processors.
 +  EF_HCU_MACH_AMDGCN_FIRST = EF_HCU_MACH_AMDGCN_GFX916,
 +  EF_HCU_MACH_AMDGCN_LAST = EF_HCU_MACH_AMDGCN_GFX92A,
-+
+ 
    // Indicates if the "xnack" target feature is enabled for all code contained
    // in the object.
-   //
+
 diff --git a/llvm/include/llvm/Object/ELFObjectFile.h b/llvm/include/llvm/Object/ELFObjectFile.h
 --- a/llvm/include/llvm/Object/ELFObjectFile.h
 +++ b/llvm/include/llvm/Object/ELFObjectFile.h

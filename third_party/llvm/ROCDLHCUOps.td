@@ -967,6 +967,6 @@ def ROCDL_HCUWdraInitOp :
       }]>
   ];
   let assemblyFormat = [{
-    attr-dict
+    $branch1 `,` $branch2 `,` $branch3 `,` $branch4 attr-dict
   }];
 }
