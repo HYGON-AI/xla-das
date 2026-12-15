@@ -45,11 +45,13 @@ EXCLUDED_TESTS=(
 # HCU not support libprofiler sdk now
     "HloOpProfilerTest.*"
     "MatmulPerfTableGenTest.ProfilesSmallMatmul"
+    "CommandBufferProfilingTestSuite/CommandBufferProfilingTest.*"
 # HCU Triton backend cannot legalize the f8e5m2->f32 upcast
     "DotTestTestSuite/DotTest.IsTritonSupportedExecutesCorrectlyForDot/f8e5m2_dot"
 # Align with rocm upstream excluded tests
     "MxScaledDotExecutionTest.MxFp4Fp8MixedBatchedCorrectness"
     "NumericTestsForBlas/NumericTestsForBlas.Infinity/dot_tf32_tf32_f32_x3"
+    "HloOpProfilerTest.BasicMeasurementsAreCorrect"
     "PrngTest.PassInGlobalRngSeed"
     "ConvolutionTest.Convolve3D_1x4x2x3x3_2x2x2x3x3_Valid*"
     "ConvolutionTest.Convolve_1x1x4x4_1x1x2x2_Valid*"
