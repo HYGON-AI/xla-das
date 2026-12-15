@@ -49,15 +49,10 @@ namespace mt = ::mlir::triton;
 
 HcuRegisterFileClass GetHcuRegisterFileClass(
     const stream_executor::RocmComputeCapability& rocm_cc) {
-  const std::string arch = rocm_cc.gfx_version();
-  // Only these two parts are built with a 768-entry VGPR file; every other HCU
-  // part has 512. Matches -support-768-vgprs / -support-512-vgprs in the Triton
-  // HCU backend.
-  if (arch == "gfx936" || arch == "gfx938") {
+  if (rocm_cc.hcu_768_vgpr()) {
     return HcuRegisterFileClass::k768Vgpr;
   }
-  if (arch == "gfx926" || arch == "gfx928" || arch == "gfx92a" ||
-      arch == "gfx946") {
+  if (rocm_cc.hcu_512_vgpr()) {
     return HcuRegisterFileClass::k512Vgpr;
   }
   return HcuRegisterFileClass::kNotHcu;
@@ -217,14 +212,17 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
       mlir::createTritonAMDGPUCanonicalizePointers());
   pm->addPass(mlir::createCanonicalizerPass());
   if (is_hcu) {
-    // HCU defaults: offset asserts and cache swizzle off; the upstream entry point drops these.
-    pm->addPass(mlir::createTritonAMDGPUConvertToBufferOps(
-        {rocm_cc.gfx_version(), /*allowBufferAtomics=*/true,
-         /*analyzeSmallTensorOfst=*/false,
-         /*emitBufferOpsOffsetAssert=*/
-         GetEnvBool("XLA_HCU_BUFFER_OPS_OFFSET_ASSERT", false),
-         /*bufferCacheSwizzle=*/
-         GetEnvBool("XLA_HCU_BUFFER_CACHE_SWIZZLE", false)}));
+    // Assign named fields because useRangeAnalysis precedes bufferCacheSwizzle.
+    mlir::TritonAMDGPUConvertToBufferOpsOptions buffer_opts;
+    buffer_opts.gfxArch = rocm_cc.gfx_version();
+    buffer_opts.allowBufferAtomics = true;
+    buffer_opts.analyzeSmallTensorOfst = false;
+    buffer_opts.emitBufferOpsOffsetAssert =
+        GetEnvBool("XLA_HCU_BUFFER_OPS_OFFSET_ASSERT", false);
+    buffer_opts.useRangeAnalysis = false;
+    buffer_opts.bufferCacheSwizzle =
+        GetEnvBool("XLA_HCU_BUFFER_CACHE_SWIZZLE", false);
+    pm->addPass(mlir::createTritonAMDGPUConvertToBufferOps(buffer_opts));
   } else {
     pm->addPass(mlir::createTritonAMDGPUConvertToBufferOps(
         {rocm_cc.gfx_version(), /*allowBufferAtomics*/ true,
