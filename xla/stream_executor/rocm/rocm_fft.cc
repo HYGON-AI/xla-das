@@ -332,6 +332,16 @@ absl::Status ROCMFftPlan::UpdateScratchAllocator(
 
 ROCMFftPlan::~ROCMFftPlan() { wrap::hipfftDestroy(parent_, plan_); }
 
+// DTK hipFFT writes to the out-of-place input buffer of C2R and Z2D transforms
+// (reproduced at rank>=2), so every execution runs on a copied input. The copy
+// is made at every rank and the env switch cannot turn it off.
+bool ROCMFftPlan::CopiesInputForSafety() const {
+  if (!IsInitialized()) {
+    return false;
+  }
+  return (fft_type_ == fft::Type::kC2R || fft_type_ == fft::Type::kZ2D);
+}
+
 int ROCMFftPlan::GetFftDirection() const {
   if (!IsInitialized()) {
     LOG(FATAL) << "Try to get fft direction before initialization.";
@@ -405,8 +415,11 @@ bool ROCMFft::DoFftInternal(Stream* stream, fft::Plan* plan, FuncT hipfftExec,
   // see ROCm TF issue # 1150
   //
   // Hence for all those transforms, copy the input buffer
+  // DTK hipFFT still overwrites C2R/Z2D inputs at every rank, so those always
+  // copy; the env switch below covers the remaining directions.
   DeviceAddress<InputT> input_maybe_copy = input;
-  if (ShouldCopyFftInput() && input.opaque() != output->opaque() &&
+  if ((ShouldCopyFftInput() || rocm_fft_plan->CopiesInputForSafety()) &&
+      input.opaque() != output->opaque() &&
       (input.size() > 0)) {
     auto *allocator = rocm_fft_plan->GetScratchAllocator();
     if (allocator) {

@@ -44,6 +44,7 @@ TIER_ROCM=(
     //xla/stream_executor/rocm:cub_scan_kernel_rocm_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_event_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_executor_test_amdgpu_any
+    //xla/stream_executor/rocm:rocm_fft_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_kernel_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_stream_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_timer_test_amdgpu_any

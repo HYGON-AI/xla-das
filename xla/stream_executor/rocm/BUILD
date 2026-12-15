@@ -592,6 +592,7 @@ xla_test(
         ":rocm_executor",
         ":rocm_platform_id",
         "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_address_allocator",
         "//xla/stream_executor:fft",
         "//xla/stream_executor:platform",
         "//xla/stream_executor:platform_manager",
