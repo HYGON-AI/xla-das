@@ -25,7 +25,7 @@ import shlex
 
 # Get paths from environment variables set by toolchain features
 CPU_COMPILER = os.environ.get('HOST_COMPILER', '/opt/dtk/aillvm/bin/clang')
-HIPCC_PATH = os.environ.get('HIPCC_PATH', '/opt/rocm/bin/hipcc')
+HIPCC_PATH = os.environ.get('HIPCC_PATH', '/opt/dtk/aillvm/bin/clang')
 ROCM_PATH = os.environ.get('ROCM_PATH', '/opt/rocm')
 AMDGPU_TARGETS = os.environ.get('AMDGPU_TARGETS', '')
 HIPCC_ENV = os.environ.get('HIPCC_ENV', '')
@@ -197,6 +197,9 @@ def InvokeHipcc(argv, log=False):
   out = ' -o ' + out_file[0]
 
   hipccopts = hipcc_compiler_options + ' '
+  # The HCU AI LLVM clang is a plain driver: unlike hipcc it does not select
+  # HIP mode on its own, so ask for it before the source files are listed.
+  hipccopts += ' -x hip '
   # In hip-clang environment, we need to make sure that hip header is included
   # before some standard math header like <complex> is included in any source.
   # Otherwise, we get build error.
@@ -260,7 +263,7 @@ def main():
     # compilation for GPU objects
     if args.rocm_log: Log('-x rocm')
     leftover = [shlex.quote(s) for s in leftover]
-    if args.rocm_log: Log('using hipcc')
+    if args.rocm_log: Log('using ' + HIPCC_PATH)
     return InvokeHipcc(leftover, log=args.rocm_log)
 
   elif args.pass_exit_codes:

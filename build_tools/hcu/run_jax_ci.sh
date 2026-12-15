@@ -267,7 +267,6 @@ bazel --bazelrc=build/rocm/rocm.bazelrc "${COMMAND_ARGS[@]}" \
     --repo_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=ROCM_PATH="${DTK_DIR}" \
     --test_env=ROCM_PATH="${DTK_DIR}" \
-    --action_env=TF_ROCM_CLANG=1 \
     --action_env=TF_HIPCC_CLANG=1 \
     --action_env=CLANG_COMPILER_PATH="${HCU_CLANG}" \
     --repo_env=CC="${HCU_CLANG}" \

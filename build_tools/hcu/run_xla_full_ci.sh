@@ -258,7 +258,6 @@ bazel --bazelrc="${SCRIPT_DIR}/hcu_xla.bazelrc" "${COMMAND_ARGS[@]}" \
     "${PASSTHROUGH_ARGS[@]}" \
     --repo_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=ROCM_PATH="${DTK_DIR}" \
-    --action_env=TF_ROCM_CLANG=1 \
     --action_env=CLANG_COMPILER_PATH="${HCU_CLANG}" \
     "${TARGET_SET_ARGS[@]}" \
     "${TARGET_PATTERN_ARGS[@]}" 2>&1 | tee "${BAZEL_LOG}"

@@ -99,6 +99,7 @@ cc_toolchain_config(
     host_compiler_path = "clang/bin/crosstool_wrapper_driver_is_not_gcc",
     host_compiler_prefix = "/usr/bin",
     host_system_name = "local",
+    hip_compiler_path = "%{rocm_path}/aillvm/bin/clang",
     link_flags = [
         "-fuse-ld=lld",
         "-Wl,-no-as-needed",

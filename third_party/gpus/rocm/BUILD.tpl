@@ -251,6 +251,8 @@ rocm_lib_import(
         "%{rocm_root}/lib/librocblas.so*",
         "%{rocm_root}/lib/rocblas/library/*fallback.dat",
     ]) + glob([
+        "%{rocm_root}/lib/rocblas/library_gpu*/**",
+    ]) + glob([
         pattern
         for arch in rocm_gpu_architectures()
         for pattern in [
