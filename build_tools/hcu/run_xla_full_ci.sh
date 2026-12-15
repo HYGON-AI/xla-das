@@ -11,10 +11,11 @@
 #   --test    Build what is missing and run the tests. This is the default.
 #
 # Environment overrides:
-#   DTK_DIR           DTK installation. Defaults to /opt/dtk.
-#   AILLVM_DIR        HCU LLVM installation. Defaults to ${DTK_DIR}/aillvm.
-#   ARTIFACTS_DIR     Run artifact logs. Defaults to <workspace>/ci-artifacts.
-#   MAX_JOBS          Bazel --jobs number.
+#   DTK_DIR                  DTK installation, default /opt/dtk
+#   AILLVM_DIR               HCU LLVM installation, default ${DTK_DIR}/aillvm
+#   ARTIFACTS_DIR            run artifact logs, default <workspace>/ci-artifacts
+#   MAX_JOBS                 bazel --jobs
+#   HIP_VISIBLE_DEVICES      cards this run may use, unset means every card
 
 set -ex
 
@@ -62,6 +63,7 @@ TAG_FILTERS=$(bash "${SCRIPT_DIR}/hcu_tag_filters.sh")
 TARGET_SET_ARGS=()
 PASSTHROUGH_ARGS=()
 BUILD_ONLY=0
+GPU_MODE="single_gpu"
 for arg in "$@"; do
     case "$arg" in
         --build)
@@ -70,12 +72,17 @@ for arg in "$@"; do
         --test)
             BUILD_ONLY=0
             ;;
+        --local_test_jobs=*)
+            LOCAL_TEST_JOBS=${arg#--local_test_jobs=}
+            ;;
         --config=ci_multi_gpu)
             TAG_FILTERS="${TAG_FILTERS},multi_gpu"
+            GPU_MODE="multi_gpu"
             PASSTHROUGH_ARGS+=("$arg")
             ;;
         --config=ci_single_gpu)
             TAG_FILTERS="${TAG_FILTERS},requires-gpu-rocm,requires-gpu-amd,-multi_gpu"
+            GPU_MODE="single_gpu"
             PASSTHROUGH_ARGS+=("$arg")
             ;;
         --config=hcu_sgpu|--config=hcu_mgpu)
@@ -136,8 +143,74 @@ if [[ -n "${HIPBLASLT_TENSILE_LIBPATH:-}" ]]; then
     HIPBLASLT_TEST_ENV_ARGS+=("--test_env=HIPBLASLT_TENSILE_LIBPATH=${HIPBLASLT_TENSILE_LIBPATH}")
 fi
 
-# Keep the console output of this run and the logs of the tests that failed, so
-# the CI artifacts explain a red build without re-running anything.
+# Ids resolve inside the container and HIP ignores unusable ones, so probe each id alone.
+verify_device_ids() {
+    local id count
+    local -a dropped=()
+    VERIFIED_DEVICES=""
+    for id in "$@"; do
+        count=$(ROCR_VISIBLE_DEVICES="${id}" "${ROCMINFO}" 2>/dev/null \
+            | grep -c "Name: *gfx" || true)
+        [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+        if ((count > 0)); then
+            VERIFIED_DEVICES+="${VERIFIED_DEVICES:+ }${id}"
+        else
+            dropped+=("${id}")
+        fi
+    done
+    DROPPED_DEVICES=("${dropped[@]+"${dropped[@]}"}")
+}
+
+ALLOCATED_DEVICES=""
+DEVICE_COUNT=0
+ROCMINFO="${ROCMINFO:-${DTK_DIR}/bin/rocminfo}"
+if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
+    # HIP wants "2,3", CIsmi and k8s may print "2 3"; accept both.
+    ALLOCATED_DEVICES=$(printf '%s\n' "${HIP_VISIBLE_DEVICES}" | tr -s ',[:space:]' ' ' \
+        | sed -e 's/^ *//' -e 's/ *$//')
+    if [[ -x "${ROCMINFO}" ]]; then
+        # shellcheck disable=SC2086 # word splitting is the point
+        verify_device_ids ${ALLOCATED_DEVICES}
+        if ((${#DROPPED_DEVICES[@]})); then
+            echo "WARNING: ${ROCMINFO} cannot enumerate card(s) ${DROPPED_DEVICES[*]} of" \
+                 "HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES}." >&2
+            echo "         ids resolve inside the container, check the scheduler's assignment; dropping them." >&2
+            if [[ -z "${VERIFIED_DEVICES}" ]]; then
+                echo "ERROR: none of the requested cards is usable in this container." >&2
+                exit 1
+            fi
+            ALLOCATED_DEVICES="${VERIFIED_DEVICES}"
+        fi
+    fi
+    DEVICE_COUNT=$(printf '%s\n' "${ALLOCATED_DEVICES}" | wc -w | tr -d ' ')
+else
+    if [[ -x "${ROCMINFO}" ]]; then
+        DEVICE_COUNT=$("${ROCMINFO}" | grep -c "Name: *gfx" || true)
+        [[ "${DEVICE_COUNT}" =~ ^[0-9]+$ ]] || DEVICE_COUNT=0
+    fi
+fi
+
+if [[ -z "${LOCAL_TEST_JOBS:-}" ]]; then
+    if [[ "${GPU_MODE}" == "multi_gpu" ]]; then
+        LOCAL_TEST_JOBS=1
+    else
+        LOCAL_TEST_JOBS=${DEVICE_COUNT}
+        ((LOCAL_TEST_JOBS >= 1)) || LOCAL_TEST_JOBS=1
+    fi
+fi
+echo "HCU mode ${GPU_MODE}: ${DEVICE_COUNT} card(s), --local_test_jobs=${LOCAL_TEST_JOBS}" >&2
+
+DEVICE_ENV_ARGS=()
+if ((DEVICE_COUNT > 0)); then
+    DEVICE_LIST=$(printf '%s\n' "${ALLOCATED_DEVICES}" | tr -s ' ' ',')
+    if [[ -z "${DEVICE_LIST}" ]]; then
+        DEVICE_LIST=$(seq -s, 0 $((DEVICE_COUNT - 1)))
+    fi
+    DEVICE_ENV_ARGS+=("--test_env=HIP_VISIBLE_DEVICES=${DEVICE_LIST}")
+    echo "Forwarding HIP_VISIBLE_DEVICES=${DEVICE_LIST} to the tests." >&2
+fi
+
+# Keep this run's console output and the failed tests' logs for the artifacts.
 BAZEL_LOG="${ARTIFACTS_DIR}/bazel-$(date +%Y%m%d-%H%M%S).log"
 
 collect_failed_test_logs() {
@@ -178,6 +251,8 @@ bazel --bazelrc="${SCRIPT_DIR}/hcu_xla.bazelrc" "${COMMAND_ARGS[@]}" \
     "${JOBS_ARGS[@]}" \
     "${TEST_FILTER_ARG[@]}" \
     "${HIPBLASLT_TEST_ENV_ARGS[@]}" \
+    "${DEVICE_ENV_ARGS[@]}" \
+    --local_test_jobs="${LOCAL_TEST_JOBS}" \
     "${PASSTHROUGH_ARGS[@]}" \
     --repo_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=ROCM_PATH="${DTK_DIR}" \

@@ -31,18 +31,16 @@ test:hcu_test --test_output=errors
 test:hcu_test --test_verbose_timeout_warnings
 test:hcu_test --test_env=TF_TESTS_PER_GPU=1
 
-# Single-GPU: parallel_gpu_execute flocks one HCU per test and exports
-# HIP_VISIBLE_DEVICES, so tests can run concurrently across devices.
+# Single-GPU: parallel_gpu_execute pins one test per HCU taken from HIP_VISIBLE_DEVICES.
 build:ci_single_gpu --run_under=//build_tools/hcu:parallel_gpu_execute
 build:ci_single_gpu --flaky_test_attempts=3
 
-# Multi-GPU: must NOT use parallel_gpu_execute -- it pins each test to a single device
+# Multi-GPU: no parallel_gpu_execute, one test owns the whole card set.
 build:ci_multi_gpu --test_env=XLA_FLAGS="--xla_gpu_force_compilation_parallelism=16"
 build:ci_multi_gpu --test_env=NCCL_MAX_NCHANNELS=1
 build:ci_multi_gpu --test_sharding_strategy=disabled
 build:ci_multi_gpu --flaky_test_attempts=3
 build:ci_multi_gpu --experimental_guard_against_concurrent_changes
-build:ci_multi_gpu --test_env=HIP_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 
 # align with rocm upstream
 test:hcu_sgpu -- \

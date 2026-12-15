@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The script is maintained in XLA (build_tools/hcu/) but *runs in JAX workspace*
+#
+# Environment overrides:
+#   HIP_VISIBLE_DEVICES      cards this run may use, unset means every card
 
 set -ex -o history -o allexport
 
@@ -83,6 +86,9 @@ for arg in "$@"; do
         --test)
             BUILD_ONLY=0
             ;;
+        --local_test_jobs=*)
+            LOCAL_TEST_JOBS=${arg#--local_test_jobs=}
+            ;;
         --single_gpu)
             GPU_MODE="single_gpu"
             ;;
@@ -111,44 +117,87 @@ if [[ -z "$ROCMINFO" || ! -x "$ROCMINFO" ]]; then
   done
 fi
 
-if [[ -z "$ROCMINFO" || ! -x "$ROCMINFO" ]]; then
-  echo "ERROR: cannot locate rocminfo (looked in runfiles and \${ROCM_PATH:-/opt/dtk}/bin)." >&2
-  echo "Refusing to run: without a device count, tests would run unlocked and share one HCU." >&2
-  exit 1
+ALLOCATED_DEVICES=""
+if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
+  # HIP wants "2,3", CIsmi and k8s may print "2 3"; accept both.
+  ALLOCATED_DEVICES=$(printf '%s\n' "${HIP_VISIBLE_DEVICES}" | tr -s ',[:space:]' ' ' | sed -e 's/^ *//' -e 's/ *$//')
+  # Ids resolve inside the container and HIP ignores unusable ones, so probe each id alone.
+  if [[ -x "${ROCMINFO:-}" ]]; then
+    verified=""
+    dropped=()
+    for id in ${ALLOCATED_DEVICES}; do
+      count=$(ROCR_VISIBLE_DEVICES="${id}" "${ROCMINFO}" 2>/dev/null \
+        | grep -c "Name: *gfx" || true)
+      [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+      if ((count > 0)); then
+        verified+="${verified:+ }${id}"
+      else
+        dropped+=("${id}")
+      fi
+    done
+    if ((${#dropped[@]})); then
+      echo "WARNING: ${ROCMINFO} cannot enumerate card(s) ${dropped[*]} of HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES}." >&2
+      echo "         ids resolve inside the container, check the scheduler's assignment; dropping them." >&2
+      if [[ -z "${verified}" ]]; then
+        echo "ERROR: none of the requested cards is usable in this container." >&2
+        exit 1
+      fi
+      ALLOCATED_DEVICES="${verified}"
+    fi
+  fi
+  TF_GPU_COUNT=$(printf '%s\n' "${ALLOCATED_DEVICES}" | wc -w | tr -d ' ')
+else
+  if [[ -z "$ROCMINFO" || ! -x "$ROCMINFO" ]]; then
+    echo "ERROR: cannot locate rocminfo (looked in runfiles and \${ROCM_PATH:-/opt/dtk}/bin)." >&2
+    echo "Refusing to run: without a device count, tests would run unlocked and share one HCU." >&2
+    exit 1
+  fi
+
+  TF_GPU_COUNT=$("$ROCMINFO" | grep -c "Name: *gfx" || true)
 fi
 
-TF_GPU_COUNT=$("$ROCMINFO" | grep -c "Name: *gfx" || true)
 TF_TESTS_PER_GPU=${TF_TESTS_PER_GPU:-4}
 if [[ "$TF_GPU_COUNT" -eq 0 ]]; then
   if ((BUILD_ONLY)); then
-    echo "No HCU devices reported by ${ROCMINFO}; building the test binaries only." >&2
+    echo "No usable HCU device; building the test binaries only." >&2
     TF_GPU_COUNT=1
   else
-    echo "No HCU devices reported by ${ROCMINFO}." >&2
+    echo "No usable HCU device (HIP_VISIBLE_DEVICES='${HIP_VISIBLE_DEVICES:-}', rocminfo='${ROCMINFO:-}')" >&2
     exit 1
   fi
 fi
 
-echo "HCU devices: ${TF_GPU_COUNT}, tests per device: ${TF_TESTS_PER_GPU}"
+echo "HCU devices: ${TF_GPU_COUNT} (${ALLOCATED_DEVICES:-all reported by ${ROCMINFO:-rocminfo}}), tests per device: ${TF_TESTS_PER_GPU}"
 
-MODE_ARGS=()
+# Comma-separated list of the cards this run may use; HIP rejects an empty value.
+DEVICE_LIST=$(printf '%s\n' "${ALLOCATED_DEVICES}" | tr -s ' ' ',')
+if [[ -z "${DEVICE_LIST}" ]]; then
+    DEVICE_LIST=$(seq -s, 0 $((TF_GPU_COUNT - 1)))
+fi
+
+# One test per card; a multi-GPU test owns the whole set.
 if [[ "$GPU_MODE" == "multi_gpu" ]]; then
+    LOCAL_TEST_JOBS=${LOCAL_TEST_JOBS:-1}
     TAG_FILTERS="${TAG_FILTERS},multiaccelerator"
-    MODE_ARGS+=(
+    MODE_ARGS=(
         --run_under=
         --test_sharding_strategy=disabled
-        --local_test_jobs=1
-        --test_env=HIP_VISIBLE_DEVICES="$(seq -s, 0 $((TF_GPU_COUNT - 1)))"
+        --test_env=HIP_VISIBLE_DEVICES="${DEVICE_LIST}"
     )
 else
+    LOCAL_TEST_JOBS=${LOCAL_TEST_JOBS:-${TF_GPU_COUNT}}
+    ((LOCAL_TEST_JOBS >= 1)) || LOCAL_TEST_JOBS=1
     TAG_FILTERS="${TAG_FILTERS},gpu,-multiaccelerator"
-    MODE_ARGS+=(
+    MODE_ARGS=(
         --run_under=@xla//build_tools/hcu:parallel_gpu_execute
+        --test_env=HIP_VISIBLE_DEVICES="${DEVICE_LIST}"
         --test_env=TF_GPU_COUNT="${TF_GPU_COUNT}"
         --test_env=TF_TESTS_PER_GPU="${TF_TESTS_PER_GPU}"
-        --local_test_jobs=1
     )
 fi
+MODE_ARGS+=(--local_test_jobs="${LOCAL_TEST_JOBS}")
+
+echo "HCU mode ${GPU_MODE}: cards ${DEVICE_LIST}, --local_test_jobs=${LOCAL_TEST_JOBS}"
 
 HIPBLASLT_ENV_FILE="${DTK_DIR}/env.hipblaslt"
 if [[ -z "${HIPBLASLT_TENSILE_LIBPATH:-}" && -f "${HIPBLASLT_ENV_FILE}" ]]; then
