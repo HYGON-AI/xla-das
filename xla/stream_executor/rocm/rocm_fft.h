@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2015 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -52,6 +56,9 @@ class ROCMFftPlan : public fft::Plan {
 
   // Get FFT direction in hipFFT based on FFT type.
   int GetFftDirection() const;
+
+  bool CopiesInputForSafety() const;
+
   hipfftHandle GetPlan() const {
     if (IsInitialized()) {
       return plan_;
