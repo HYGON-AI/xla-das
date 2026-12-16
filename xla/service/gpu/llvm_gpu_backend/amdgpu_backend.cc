@@ -20,8 +20,8 @@ limitations under the License.
 #include "xla/service/gpu/llvm_gpu_backend/amdgpu_backend.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -766,7 +766,8 @@ absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
   const std::string asm_path = prefix + ".asm";
   const std::string hsaco_path = prefix + ".hsaco";
 
-  // Clean up intermediate files and transfer ownership of successful output.
+  // The clang stages below can fail at any point, so drop the intermediate
+  // files on every exit path; the returned hsaco stays owned by the caller.
   std::optional<ScopedTempFileRemover> remove_temp_files;
   std::optional<ScopedTempFileRemover> remove_hsaco;
   if (!HsacoCache::i().KeepTempFiles()) {
