@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 #
 # The script is maintained in XLA (build_tools/hcu/) but *runs in JAX workspace*
+#
+# Environment overrides:
+#   HIP_VISIBLE_DEVICES      cards this run may use, unset means every card
 
 set -ex -o history -o allexport
 
+# shellcheck source=/dev/null
 source ci/envs/default.env
+SCRIPT_DIR=$(realpath "$(dirname "$0")")
 
 DTK_DIR="${DTK_DIR:-/opt/dtk}"
 AILLVM_DIR="${AILLVM_DIR:-${DTK_DIR}/aillvm}"
-TF_ROCM_AMDGPU_TARGETS="${TF_ROCM_AMDGPU_TARGETS:-gfx906,gfx926,gfx928,gfx936,gfx938}"
+TF_ROCM_AMDGPU_TARGETS="${TF_ROCM_AMDGPU_TARGETS:-gfx906,gfx926,gfx928,gfx936,gfx938,gfx92a}"
 HCU_CODEGEN_CONFIG="${HCU_CODEGEN_CONFIG:-hcu}"
 HCU_CLANG="${AILLVM_DIR}/bin/clang"
 HCU_CLANGXX="${AILLVM_DIR}/bin/clang++"
@@ -24,11 +30,21 @@ if [[ -z "$JAXCI_XLA_GIT_DIR" && "$JAXCI_CLONE_MAIN_XLA" != 1 ]]; then
     export JAXCI_CLONE_MAIN_XLA=1
 fi
 
+# shellcheck source=/dev/null
 source "ci/utilities/setup_build_environment.sh"
 
-OVERRIDE_XLA_REPO=""
+HCU_UTILS_SCRIPT="${SCRIPT_DIR}/hcu_utils.sh"
+if [[ ! -f "${HCU_UTILS_SCRIPT}" && -f "${JAXCI_XLA_GIT_DIR}/build_tools/hcu/hcu_utils.sh" ]]; then
+  HCU_UTILS_SCRIPT="${JAXCI_XLA_GIT_DIR}/build_tools/hcu/hcu_utils.sh"
+fi
+if [[ ! -f "${HCU_UTILS_SCRIPT}" ]]; then
+  echo "HCU utility script not found: ${HCU_UTILS_SCRIPT}" >&2
+  exit 1
+fi
+
+OVERRIDE_XLA_REPO=()
 if [[ -n "$JAXCI_XLA_GIT_DIR" ]]; then
-  OVERRIDE_XLA_REPO="--override_repository=xla=${JAXCI_XLA_GIT_DIR}"
+  OVERRIDE_XLA_REPO=("--override_repository=xla=${JAXCI_XLA_GIT_DIR}")
 fi
 
 # align with rocm upstream
@@ -83,6 +99,9 @@ for arg in "$@"; do
         --test)
             BUILD_ONLY=0
             ;;
+        --local_test_jobs=*)
+            LOCAL_TEST_JOBS=${arg#--local_test_jobs=}
+            ;;
         --single_gpu)
             GPU_MODE="single_gpu"
             ;;
@@ -111,47 +130,67 @@ if [[ -z "$ROCMINFO" || ! -x "$ROCMINFO" ]]; then
   done
 fi
 
-if [[ -z "$ROCMINFO" || ! -x "$ROCMINFO" ]]; then
-  echo "ERROR: cannot locate rocminfo (looked in runfiles and \${ROCM_PATH:-/opt/dtk}/bin)." >&2
-  echo "Refusing to run: without a device count, tests would run unlocked and share one HCU." >&2
-  exit 1
+ALLOCATED_DEVICES=""
+if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
+  ALLOCATED_DEVICES=$(bash "${HCU_UTILS_SCRIPT}" verify_devices \
+      "${ROCMINFO:-}" "${HIP_VISIBLE_DEVICES}")
+  TF_GPU_COUNT=$(printf '%s\n' "${ALLOCATED_DEVICES}" | wc -w | tr -d ' ')
+else
+  if [[ -z "$ROCMINFO" || ! -x "$ROCMINFO" ]]; then
+    echo "ERROR: cannot locate rocminfo (looked in runfiles and \${ROCM_PATH:-/opt/dtk}/bin)." >&2
+    echo "Refusing to run: without a device count, tests would run unlocked and share one HCU." >&2
+    exit 1
+  fi
+
+  TF_GPU_COUNT=$(bash "${HCU_UTILS_SCRIPT}" count_devices "${ROCMINFO}")
 fi
 
-TF_GPU_COUNT=$("$ROCMINFO" | grep -c "Name: *gfx" || true)
 TF_TESTS_PER_GPU=${TF_TESTS_PER_GPU:-4}
 if [[ "$TF_GPU_COUNT" -eq 0 ]]; then
   if ((BUILD_ONLY)); then
-    echo "No HCU devices reported by ${ROCMINFO}; building the test binaries only." >&2
+    echo "No usable HCU device; building the test binaries only." >&2
     TF_GPU_COUNT=1
   else
-    echo "No HCU devices reported by ${ROCMINFO}." >&2
+    echo "No usable HCU device (HIP_VISIBLE_DEVICES='${HIP_VISIBLE_DEVICES:-}', rocminfo='${ROCMINFO:-}')" >&2
     exit 1
   fi
 fi
 
-echo "HCU devices: ${TF_GPU_COUNT}, tests per device: ${TF_TESTS_PER_GPU}"
+echo "HCU devices: ${TF_GPU_COUNT} (${ALLOCATED_DEVICES:-all reported by ${ROCMINFO:-rocminfo}}), tests per device: ${TF_TESTS_PER_GPU}"
 
-MODE_ARGS=()
+# Comma-separated list of the cards this run may use; HIP rejects an empty value.
+DEVICE_LIST=$(printf '%s\n' "${ALLOCATED_DEVICES}" | tr -s ' ' ',')
+if [[ -z "${DEVICE_LIST}" ]]; then
+    DEVICE_LIST=$(seq -s, 0 $((TF_GPU_COUNT - 1)))
+fi
+
+# One test per card; a multi-GPU test owns the whole set.
 if [[ "$GPU_MODE" == "multi_gpu" ]]; then
+    LOCAL_TEST_JOBS=${LOCAL_TEST_JOBS:-1}
     TAG_FILTERS="${TAG_FILTERS},multiaccelerator"
-    MODE_ARGS+=(
+    MODE_ARGS=(
         --run_under=
         --test_sharding_strategy=disabled
-        --local_test_jobs=1
-        --test_env=HIP_VISIBLE_DEVICES="$(seq -s, 0 $((TF_GPU_COUNT - 1)))"
+        --test_env=HIP_VISIBLE_DEVICES="${DEVICE_LIST}"
     )
 else
+    LOCAL_TEST_JOBS=${LOCAL_TEST_JOBS:-${TF_GPU_COUNT}}
+    ((LOCAL_TEST_JOBS >= 1)) || LOCAL_TEST_JOBS=1
     TAG_FILTERS="${TAG_FILTERS},gpu,-multiaccelerator"
-    MODE_ARGS+=(
+    MODE_ARGS=(
         --run_under=@xla//build_tools/hcu:parallel_gpu_execute
+        --test_env=HIP_VISIBLE_DEVICES="${DEVICE_LIST}"
         --test_env=TF_GPU_COUNT="${TF_GPU_COUNT}"
         --test_env=TF_TESTS_PER_GPU="${TF_TESTS_PER_GPU}"
-        --local_test_jobs=1
     )
 fi
+MODE_ARGS+=(--local_test_jobs="${LOCAL_TEST_JOBS}")
+
+echo "HCU mode ${GPU_MODE}: cards ${DEVICE_LIST}, --local_test_jobs=${LOCAL_TEST_JOBS}"
 
 HIPBLASLT_ENV_FILE="${DTK_DIR}/env.hipblaslt"
 if [[ -z "${HIPBLASLT_TENSILE_LIBPATH:-}" && -f "${HIPBLASLT_ENV_FILE}" ]]; then
+    # shellcheck source=/dev/null
     source "${HIPBLASLT_ENV_FILE}"
 fi
 HIPBLASLT_TEST_ENV_ARGS=()
@@ -186,39 +225,16 @@ TESTLOG_DIR="${ARTIFACTS_DIR}/testlogs"
 BAZEL_LOG="${ARTIFACTS_DIR}/bazel-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "${PROFLOG_DIR}"
 
-collect_failed_test_logs() {
-    local log="$1"
-    local dest="$2"
-    local target rel
-    [[ -f "${log}" && -d bazel-testlogs ]] || return 0
-    {
-        # "FAIL: //pkg:target (see ...test.log)" and "//pkg:target FAILED in 3 out of 3"
-        sed -e 's/\x1b\[[0-9;]*m//g' "${log}" \
-            | grep -oE '^(FAIL|TIMEOUT|FLAKY|INCOMPLETE): //[^ ]+' | sed -e 's/^[A-Z]*: //'
-        sed -e 's/\x1b\[[0-9;]*m//g' "${log}" \
-            | awk '/^\/\// && /(FAILED|TIMEOUT|FLAKY|INCOMPLETE|NO STATUS)/ {print $1}'
-    } | sed -e 's/(.*//' | sort -u | while read -r target; do
-        rel="${target#//}"
-        rel="${rel/:/\/}"
-        if [[ -n "${target}" && "${target}" == //* && -e "bazel-testlogs/${rel}" ]]; then
-            mkdir -p "${dest}/${rel}"
-            cp -a "bazel-testlogs/${rel}/." "${dest}/${rel}/" 2>/dev/null || true
-            echo "collected test log: ${dest}/${rel}"
-        fi
-    done
-}
-
 # Don't abort before the test XMLs are collected.
 set +e
 
 bazel --bazelrc=build/rocm/rocm.bazelrc "${COMMAND_ARGS[@]}" \
     --config=rocm \
     --config="${HCU_CODEGEN_CONFIG}" \
-    $OVERRIDE_XLA_REPO \
+    "${OVERRIDE_XLA_REPO[@]}" \
     --repo_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=ROCM_PATH="${DTK_DIR}" \
     --test_env=ROCM_PATH="${DTK_DIR}" \
-    --action_env=TF_ROCM_CLANG=1 \
     --action_env=TF_HIPCC_CLANG=1 \
     --action_env=CLANG_COMPILER_PATH="${HCU_CLANG}" \
     --repo_env=CC="${HCU_CLANG}" \
@@ -259,7 +275,7 @@ bazel_retval=${PIPESTATUS[0]}
 
 set -e
 
-collect_failed_test_logs "${BAZEL_LOG}" "${TESTLOG_DIR}"
+bash "${HCU_UTILS_SCRIPT}" collect_failed_test_logs "${BAZEL_LOG}" "${TESTLOG_DIR}"
 
 if ((BUILD_ONLY)); then
     echo "build only: no test XML files to collect."
