@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **xla-das** 是面向 DAS 架构的 xla 下游适配发行版，
-> 基于 [ROCm/xla](https://github.com/ROCm/xla) 的 `c4bf012d69a801cbe85125c9e9bc15df8a809ae9` 基线构建并集成 DAS 支持。
+> 基于 [ROCm/xla](https://github.com/ROCm/xla) 的 `2508379798db4dbf0af956d12925aab2fe71cb89` 基线构建并集成 DAS 支持。
 > 
 > 本项目不是 xla 官方发行版，而是基于 [ROCm/xla](https://github.com/ROCm/xla) 二次开发；ROCm xla 源自 [openxla/xla](https://github.com/openxla/xla) 二次开发。
 
@@ -18,7 +18,7 @@
 
 ## 支持的 HCU 目标
 
-`gfx906`、`gfx926`、`gfx928`、`gfx936`、`gfx938`。
+`gfx906`、`gfx926`、`gfx928`、`gfx936`、`gfx938`、`gfx92a`。
 
 未显式指定目标时，构建会调用 `rocm_agent_enumerator` 自动探测本机 HCU 架构。
 

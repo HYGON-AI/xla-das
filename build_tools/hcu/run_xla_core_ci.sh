@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 set -ex
 
 SCRIPT_DIR=$(realpath "$(dirname "$0")")
-WORKSPACE_DIR=$(realpath "${SCRIPT_DIR}/../..")
 CI_BUILD_SCRIPT="${SCRIPT_DIR}/run_xla_full_ci.sh"
+DTK_DIR="${DTK_DIR:-/opt/dtk}"
+HCU_PROFILER_ENABLED=0
+if bash "${SCRIPT_DIR}/hcu_utils.sh" profiler_supported "${DTK_DIR}"; then
+    HCU_PROFILER_ENABLED=1
+fi
 
 # ---------------------------------------------------------------------------
 # Tier 1 -- GPU compiler / HLO pass tests.
@@ -44,6 +49,7 @@ TIER_ROCM=(
     //xla/stream_executor/rocm:cub_scan_kernel_rocm_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_event_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_executor_test_amdgpu_any
+    //xla/stream_executor/rocm:rocm_fft_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_kernel_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_stream_test_amdgpu_any
     //xla/stream_executor/rocm:rocm_timer_test_amdgpu_any
@@ -68,7 +74,7 @@ TIER_THUNK=(
     //xla/backends/gpu/runtime:command_buffer_conversion_pass_test_amdgpu_any
     //xla/backends/gpu/runtime:command_buffer_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:custom_call_thunk_test_amdgpu_any
-    //xla/backends/gpu/runtime:dynamic_slice_thunk_test_amdgpu_any
+    //xla/backends/gpu/runtime:dynamic_slice_fusion_v2_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:gpublas_lt_matmul_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:host_execute_thunk_test_amdgpu_any
     //xla/backends/gpu/runtime:kernel_thunk_test_amdgpu_any
@@ -163,11 +169,16 @@ CORE_TARGETS=(
     "${TIER_PJRT[@]}"
 )
 
+if [[ "${HCU_PROFILER_ENABLED}" == 1 ]]; then
+    CORE_TARGETS+=(
+        //xla/backends/profiler/gpu:rocm_collector_test
+        //xla/backends/profiler/gpu:rocm_tracer_test_amdgpu_any
+    )
+fi
 
 bash "${CI_BUILD_SCRIPT}" \
     --config=hcu \
     --config=ci_single_gpu \
-    --local_test_jobs=4 \
     --test_output=errors \
     --test_summary=detailed \
     --test_timeout=600,1800,3600,7200 \

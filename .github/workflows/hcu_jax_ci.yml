@@ -10,6 +10,7 @@
 #   HCU_JAX_DAS_REPO                optional, default set to HYGON-AI/jax-das
 #   HCU_JAX_DAS_REF                 optional, overrides the jax-das branch below
 #   HCU_DTK_VERSION                 optional, default set to 26.10.
+#   HCU_VISIBLE_DEVICES             optional, cards the runner may use, default 0-7
 
 name: HCU JAX CI
 permissions:
@@ -79,7 +80,6 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -118,9 +118,9 @@ jobs:
           jax_sha="$(git -C jax-das rev-parse HEAD)"
           echo "jax_sha=${jax_sha}" >> "${GITHUB_OUTPUT}"
 
-      - name: Stage the HCU JAX CI script into jax-das
+      - name: Stage the HCU JAX CI scripts into jax-das
         run: |
-          cp xla-das/build_tools/hcu/run_jax_ci.sh jax-das/ci/
+          cp xla-das/build_tools/hcu/run_jax_ci.sh xla-das/build_tools/hcu/hcu_utils.sh jax-das/ci/
 
       - name: Build JAX [single_gpu]
         timeout-minutes: 240
@@ -167,6 +167,7 @@ jobs:
     env:
       DTK_VERSION: ${{ vars.HCU_DTK_VERSION || '26.10' }}
       RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
+      HIP_VISIBLE_DEVICES: ${{ vars.HCU_VISIBLE_DEVICES || '0,1,2,3,4,5,6,7' }}
     container:
       image: ${{ vars.HCU_IMAGE_REGISTRY }}/hcu/base/dtk:${{ vars.HCU_DTK_VERSION || '26.10' }}-rockylinux8.6-py3.12
     defaults:
@@ -183,7 +184,6 @@ jobs:
 
       - name: Verify checked-out commit SHA and attempt
         id: verify_checkout
-        if: ${{ github.event_name != 'push' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
@@ -212,7 +212,7 @@ jobs:
         run: |
           lscpu
           source /opt/dtk/env.sh
-          "${ROCM_PATH:-/opt/dtk}/bin/rocminfo"
+          ROCR_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES}" "${ROCM_PATH:-/opt/dtk}/bin/rocminfo"
 
 
       - name: Checkout jax-das
@@ -240,9 +240,9 @@ jobs:
             exit 1
           fi
 
-      - name: Stage the HCU JAX CI script into jax-das
+      - name: Stage the HCU JAX CI scripts into jax-das
         run: |
-          cp xla-das/build_tools/hcu/run_jax_ci.sh jax-das/ci/
+          cp xla-das/build_tools/hcu/run_jax_ci.sh xla-das/build_tools/hcu/hcu_utils.sh jax-das/ci/
 
       - name: Test JAX [single_gpu]
         working-directory: jax-das

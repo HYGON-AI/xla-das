@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 # Usage:
 #   build_tools/hcu/run_xla_full_ci.sh --config=hcu --config=ci_single_gpu [extra bazel flags...]
@@ -11,10 +12,11 @@
 #   --test    Build what is missing and run the tests. This is the default.
 #
 # Environment overrides:
-#   DTK_DIR           DTK installation. Defaults to /opt/dtk.
-#   AILLVM_DIR        HCU LLVM installation. Defaults to ${DTK_DIR}/aillvm.
-#   ARTIFACTS_DIR     Run artifact logs. Defaults to <workspace>/ci-artifacts.
-#   MAX_JOBS          Bazel --jobs number.
+#   DTK_DIR                  DTK installation, default /opt/dtk
+#   AILLVM_DIR               HCU LLVM installation, default ${DTK_DIR}/aillvm
+#   ARTIFACTS_DIR            run artifact logs, default <workspace>/ci-artifacts
+#   MAX_JOBS                 bazel --jobs
+#   HIP_VISIBLE_DEVICES      cards this run may use, unset means every card
 
 set -ex
 
@@ -41,73 +43,37 @@ EXCLUDED_TESTS=(
     "GpuHloScheduleParameterizedTest/*"
 # Tiling params not support on rocm for too large shard memory using
     "TritonFusionNumericsVerifierTestSuite/TritonFusionNumericsVerifierTest.VerifyMultipleNestedFusionNumerics/*"
-# HCU not support libprofiler sdk now
-    "HloOpProfilerTest.*"
-    "MatmulPerfTableGenTest.ProfilesSmallMatmul"
 # HCU Triton backend cannot legalize the f8e5m2->f32 upcast
     "DotTestTestSuite/DotTest.IsTritonSupportedExecutesCorrectlyForDot/f8e5m2_dot"
 # Align with rocm upstream excluded tests
-    "CollectivePipelineParallelismTestWithAndWithoutOpts/CollectivePipelineParallelismTest.PartiallyPipelinedAsyncSendRecvLoop/1"
-    "CublasFissionBackendTest.CublasFallbackForBf16Bf16F32Algorithm"
-    "TritonBackendTestSuite/TritonBackendTest.CostModelOptions_Filter/0"
-    "TritonBackendTestSuite/TritonBackendTest.CostModelOptions_TopFromDefault/0"
-    "TritonBackendTestSuite/TritonBackendTest.CostModelOptions_Filter/1"
-    "TritonBackendTestSuite/TritonBackendTest.CostModelOptions_TopFromDefault/1"
-    "TritonBackendTestSuite/TritonBackendTest.CostModelOptions_Combination/0"
-    "TritonBackendTestSuite/TritonBackendTest.CostModelOptions_Combination/1"
-    "GemmRewriteTest.CheckCustomCallHipblasLtBF16"
-    "ParameterizedGemmRewriteTest.GemmTypeCombinationCheck"
-    "FloatSupportTestWithCublas.MixedTypeDotIsNotUpcasted"
-    "BlasAlgorithmTest.Algorithm_BF16_BF16_F32_X6"
-    "BlasAlgorithmTest.Algorithm_BF16_BF16_F32_X3"
-    "BlasAlgorithmTest.Algorithm_BF16_BF16_F32"
-    "HostMemoryAllocateTest.Numa"
-    "F8E5M2Tests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_with_lhs_f8e5m2_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_32_nc_32"
-    "F8E5M2Tests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_fast_accum_with_lhs_f8e5m2_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_16_nc_2"
-    "F8E5M2Tests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_with_lhs_f8e5m2_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_16_nc_2"
-    "F8E5M2Tests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_fast_accum_with_lhs_f8e5m2_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_32_nc_32"
-    "F8E4M3FNTests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_fast_accum_with_lhs_f8e4m3fn_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_16_nc_2"
-    "F8E4M3FNTests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_with_lhs_f8e4m3fn_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_32_nc_32"
-    "F8E4M3FNTests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_with_lhs_f8e4m3fn_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_16_nc_2"
-    "F8E4M3FNTests/DotAlgorithmSupportTest.AlgorithmIsSupportedFromCudaCapability/dot_any_f8_any_f8_f32_fast_accum_with_lhs_f8e4m3fn_rhs_f8e4m3fn_output_f32_from_cc_8_9_rocm_63_no_restriction_c_32_nc_32"
-    "CollectiveOpsTestE2E.CollectiveGroupAllReduceDifferentReplicaGroups"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_2GPUs_*"
-    "AsyncCollectiveOps/AsyncCollectiveOps.AsyncRaggedAllToAll_2GPUs_BF16/sync"
-    "AsyncCollectiveOps/AsyncCollectiveOps.AsyncRaggedAllToAll_2GPUs_BF16/async"
-    "AsyncCollectiveOps/AsyncCollectiveOps.AsyncRaggedAllToAll_2GPUs_BF16/sync_symmetric"
-    "AsyncCollectiveOps/AsyncCollectiveOps.AsyncRaggedAllToAll_2GPUs_BF16/async_symmetric"
-    "GpuCollectivesTest.CreateRegisteredMemory"
-    "GpuCollectivesTest.CreateSymmetricMemory"
-    "GpuCollectivesTest.CreateWithMultipleIds"
-    "GpuCollectivesTest.SplitCommunicators"
-    "GpuCollectivesTest.PutAndWaitSignal"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_2GPUs/sync_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_SeveralOps_2GPUs/async_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_SeveralOps_2GPUs/async_nccl_peer"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_2GPUs/async_nccl_peer"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_SeveralOps_2GPUs/sync_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_2GPUs/async_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_SeveralOps_2GPUs/async_one_shot_with_multi_gpu_barrier_with_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_SeveralOps_2GPUs/sync_nccl_peer"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_2GPUs/async_one_shot_with_multi_gpu_barrier_with_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_SeveralOps_2GPUs/sync_one_shot_with_multi_gpu_barrier_with_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_2GPUs/sync_one_shot_with_multi_gpu_barrier_with_nccl_private"
-    "RaggedAllToAllTest/RaggedAllToAllTest.RaggedAllToAll_2GPUs/sync_nccl_peer"
+    "MxScaledDotExecutionTest.MxFp4Fp8MixedBatchedCorrectness"
+    "NumericTestsForBlas/NumericTestsForBlas.Infinity/dot_tf32_tf32_f32_x3"
+    "HloOpProfilerTest.BasicMeasurementsAreCorrect"
+    "PrngTest.PassInGlobalRngSeed"
     "ConvolutionTest.Convolve3D_1x4x2x3x3_2x2x2x3x3_Valid*"
     "ConvolutionTest.Convolve_1x1x4x4_1x1x2x2_Valid*"
     "ConvolutionTest.Convolve_1x1x4x4_1x1x2x2_Same*"
     "ConvolutionTest.Convolve_1x1x4x4_1x1x3x3_Same*"
-    "Convolve1D_1x2x5_1x2x2_WithPadding/0.Types"
-    "Convolve1D_1x2x5_1x2x2_WithPadding/1.Types"
     "StreamExecutorGpuClientTest.NumaNode"
-    "ConvolutionTest.Convolve3D_1x4x2x3x3_2x2x2x3x3_Valid"
 )
 
-TAG_FILTERS=$(bash "${SCRIPT_DIR}/hcu_tag_filters.sh")
+HCU_PROFILER_ENABLED=0
+if bash "${SCRIPT_DIR}/hcu_utils.sh" profiler_supported "${DTK_DIR}"; then
+    HCU_PROFILER_ENABLED=1
+else
+    EXCLUDED_TESTS+=(
+        "HloOpProfilerTest.*"
+        "MatmulPerfTableGenTest.ProfilesSmallMatmul"
+        "CommandBufferProfilingTestSuite/CommandBufferProfilingTest.*"
+    )
+fi
+
+TAG_FILTERS=$(HCU_PROFILER_ENABLED="${HCU_PROFILER_ENABLED}" bash "${SCRIPT_DIR}/hcu_tag_filters.sh")
 
 TARGET_SET_ARGS=()
 PASSTHROUGH_ARGS=()
 BUILD_ONLY=0
+GPU_MODE="single_gpu"
 for arg in "$@"; do
     case "$arg" in
         --build)
@@ -116,12 +82,17 @@ for arg in "$@"; do
         --test)
             BUILD_ONLY=0
             ;;
+        --local_test_jobs=*)
+            LOCAL_TEST_JOBS=${arg#--local_test_jobs=}
+            ;;
         --config=ci_multi_gpu)
             TAG_FILTERS="${TAG_FILTERS},multi_gpu"
+            GPU_MODE="multi_gpu"
             PASSTHROUGH_ARGS+=("$arg")
             ;;
         --config=ci_single_gpu)
             TAG_FILTERS="${TAG_FILTERS},requires-gpu-rocm,requires-gpu-amd,-multi_gpu"
+            GPU_MODE="single_gpu"
             PASSTHROUGH_ARGS+=("$arg")
             ;;
         --config=hcu_sgpu|--config=hcu_mgpu)
@@ -175,6 +146,7 @@ cd "${WORKSPACE_DIR}"
 
 HIPBLASLT_ENV_FILE="${DTK_DIR}/env.hipblaslt"
 if [[ -z "${HIPBLASLT_TENSILE_LIBPATH:-}" && -f "${HIPBLASLT_ENV_FILE}" ]]; then
+    # shellcheck source=/dev/null
     source "${HIPBLASLT_ENV_FILE}"
 fi
 HIPBLASLT_TEST_ENV_ARGS=()
@@ -182,31 +154,39 @@ if [[ -n "${HIPBLASLT_TENSILE_LIBPATH:-}" ]]; then
     HIPBLASLT_TEST_ENV_ARGS+=("--test_env=HIPBLASLT_TENSILE_LIBPATH=${HIPBLASLT_TENSILE_LIBPATH}")
 fi
 
-# Keep the console output of this run and the logs of the tests that failed, so
-# the CI artifacts explain a red build without re-running anything.
-BAZEL_LOG="${ARTIFACTS_DIR}/bazel-$(date +%Y%m%d-%H%M%S).log"
+ALLOCATED_DEVICES=""
+DEVICE_COUNT=0
+ROCMINFO="${ROCMINFO:-${DTK_DIR}/bin/rocminfo}"
+if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
+    ALLOCATED_DEVICES=$(bash "${SCRIPT_DIR}/hcu_utils.sh" verify_devices \
+        "${ROCMINFO}" "${HIP_VISIBLE_DEVICES}")
+    DEVICE_COUNT=$(printf '%s\n' "${ALLOCATED_DEVICES}" | wc -w | tr -d ' ')
+else
+    DEVICE_COUNT=$(bash "${SCRIPT_DIR}/hcu_utils.sh" count_devices "${ROCMINFO}")
+fi
 
-collect_failed_test_logs() {
-    local log="$1"
-    local dest="$2"
-    local target rel
-    [[ -f "${log}" && -d bazel-testlogs ]] || return 0
-    {
-        # "FAIL: //pkg:target (see ...test.log)" and "//pkg:target FAILED in 3 out of 3"
-        sed -e 's/\x1b\[[0-9;]*m//g' "${log}" \
-            | grep -oE '^(FAIL|TIMEOUT|FLAKY|INCOMPLETE): //[^ ]+' | sed -e 's/^[A-Z]*: //'
-        sed -e 's/\x1b\[[0-9;]*m//g' "${log}" \
-            | awk '/^\/\// && /(FAILED|TIMEOUT|FLAKY|INCOMPLETE|NO STATUS)/ {print $1}'
-    } | sed -e 's/(.*//' | sort -u | while read -r target; do
-        rel="${target#//}"
-        rel="${rel/:/\/}"
-        if [[ -n "${target}" && "${target}" == //* && -e "bazel-testlogs/${rel}" ]]; then
-            mkdir -p "${dest}/${rel}"
-            cp -a "bazel-testlogs/${rel}/." "${dest}/${rel}/" 2>/dev/null || true
-            echo "collected test log: ${dest}/${rel}"
-        fi
-    done
-}
+if [[ -z "${LOCAL_TEST_JOBS:-}" ]]; then
+    if [[ "${GPU_MODE}" == "multi_gpu" ]]; then
+        LOCAL_TEST_JOBS=1
+    else
+        LOCAL_TEST_JOBS=${DEVICE_COUNT}
+        ((LOCAL_TEST_JOBS >= 1)) || LOCAL_TEST_JOBS=1
+    fi
+fi
+echo "HCU mode ${GPU_MODE}: ${DEVICE_COUNT} card(s), --local_test_jobs=${LOCAL_TEST_JOBS}" >&2
+
+DEVICE_ENV_ARGS=()
+if ((DEVICE_COUNT > 0)); then
+    DEVICE_LIST=$(printf '%s\n' "${ALLOCATED_DEVICES}" | tr -s ' ' ',')
+    if [[ -z "${DEVICE_LIST}" ]]; then
+        DEVICE_LIST=$(seq -s, 0 $((DEVICE_COUNT - 1)))
+    fi
+    DEVICE_ENV_ARGS+=("--test_env=HIP_VISIBLE_DEVICES=${DEVICE_LIST}")
+    echo "Forwarding HIP_VISIBLE_DEVICES=${DEVICE_LIST} to the tests." >&2
+fi
+
+# Keep this run's console output and the failed tests' logs for the artifacts.
+BAZEL_LOG="${ARTIFACTS_DIR}/bazel-$(date +%Y%m%d-%H%M%S).log"
 
 set +e
 bazel --bazelrc="${SCRIPT_DIR}/hcu_xla.bazelrc" "${COMMAND_ARGS[@]}" \
@@ -224,16 +204,17 @@ bazel --bazelrc="${SCRIPT_DIR}/hcu_xla.bazelrc" "${COMMAND_ARGS[@]}" \
     "${JOBS_ARGS[@]}" \
     "${TEST_FILTER_ARG[@]}" \
     "${HIPBLASLT_TEST_ENV_ARGS[@]}" \
+    "${DEVICE_ENV_ARGS[@]}" \
+    --local_test_jobs="${LOCAL_TEST_JOBS}" \
     "${PASSTHROUGH_ARGS[@]}" \
     --repo_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=ROCM_PATH="${DTK_DIR}" \
-    --action_env=TF_ROCM_CLANG=1 \
     --action_env=CLANG_COMPILER_PATH="${HCU_CLANG}" \
     "${TARGET_SET_ARGS[@]}" \
     "${TARGET_PATTERN_ARGS[@]}" 2>&1 | tee "${BAZEL_LOG}"
 BAZEL_RETVAL=${PIPESTATUS[0]}
 set -e
 
-collect_failed_test_logs "${BAZEL_LOG}" "${TESTLOG_DIR}"
+bash "${SCRIPT_DIR}/hcu_utils.sh" collect_failed_test_logs "${BAZEL_LOG}" "${TESTLOG_DIR}"
 
 exit "${BAZEL_RETVAL}"

@@ -22,6 +22,7 @@ set -e
 set -x
 
 N_BUILD_JOBS=$(grep -c ^processor /proc/cpuinfo)
+# amd-smi replaces the deprecated rocm-smi CLI as of ROCm 7.14.
 # If amd-smi exists locally (it should) use it to find
 # out how many GPUs we have to test with.
 amd-smi list

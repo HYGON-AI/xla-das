@@ -97,13 +97,23 @@ class RocmComputeCapability {
       "gfx936",   // HCU BW1000
       "gfx938",   // HCU BW1100
       "gfx92a",   // HCU K200AI
+      "gfx946",   // HCU
       "gfx90a",   // MI200
       "gfx942",   // MI300
       "gfx950",   // MI350
       "gfx1030",  // RX68xx / RX69xx
       "gfx1100",  // RX7900
       "gfx1101",  // RX7700 / RX7800
-      "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201", "gfx1250"};
+      "gfx1102",  // RX7600
+      "gfx1103",  // Radeon 780M
+      "gfx1150",  // Radeon 890M
+      "gfx1151",  // Radeon 8060S
+      "gfx1152",  // Radeon 860M
+      "gfx1153",  // Radeon 820M
+      "gfx1200",  // RX9060
+      "gfx1201",  // RX9070
+      "gfx1250",  // MI450
+  };
 
   bool is_supported_gfx_version() const {
     return IsThisGfxInAnyList(kSupportedGfxVersions);
@@ -118,7 +128,7 @@ class RocmComputeCapability {
   static constexpr absl::string_view kMI100Series[] = {"gfx908"};
 
   static constexpr absl::string_view kHcuGfx9Series[] = {
-      "gfx926", "gfx928", "gfx936", "gfx938", "gfx92a"};
+      "gfx926", "gfx928", "gfx936", "gfx938", "gfx92a", "gfx946"};
 
   // HCU VGPR classes for gfx9: 768 entries (gfx936/938) versus 512 (gfx926/928/92a/946).
   static constexpr absl::string_view kHcuGfx9Vgpr768[] = {"gfx936", "gfx938"};
@@ -132,6 +142,18 @@ class RocmComputeCapability {
   bool hcu_512_vgpr() const {
     return IsThisGfxInAnyList(kHcuGfx9Vgpr512);
   }
+
+  bool is_hcu_gfx9() const { return hcu_768_vgpr() || hcu_512_vgpr(); }
+
+  static constexpr absl::string_view kHcuOcpFp8Series[] = {"gfx92a", "gfx946"};
+
+  bool hcu_ocp_fp8_support() const {
+    return IsThisGfxInAnyList(kHcuOcpFp8Series);
+  }
+
+  static constexpr absl::string_view kHcuMxSeries[] = {"gfx946"};
+
+  bool hcu_mx_support() const { return IsThisGfxInAnyList(kHcuMxSeries); }
 
   bool gfx9_mi200() const { return gfx_version() == "gfx90a"; }
 
@@ -159,11 +181,12 @@ class RocmComputeCapability {
 
   bool gfx11() const { return absl::StartsWith(gfx_version(), "gfx11"); }
 
-  static constexpr absl::string_view kGfx11Discrete[] = {"gfx1100", "gfx1101"};
+  static constexpr absl::string_view kGfx11Discrete[] = {"gfx1100", "gfx1101",
+                                                         "gfx1102"};
   bool gfx11_discrete() const { return IsThisGfxInAnyList(kGfx11Discrete); }
 
-  static constexpr absl::string_view kGfx11Apu[] = {"gfx1103", "gfx1150",
-                                                    "gfx1151"};
+  static constexpr absl::string_view kGfx11Apu[] = {
+      "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"};
   bool gfx11_apu() const { return IsThisGfxInAnyList(kGfx11Apu); }
 
   static constexpr absl::string_view kGfx11Rx7900[] = {"gfx1100", "gfx1101",
@@ -224,17 +247,21 @@ class RocmComputeCapability {
   }
 
   bool has_ocp_fp8_support() const {
-    return gfx9_mi350() || gfx12_discrete() || gfx1250();
+    return gfx9_mi350() || gfx12_discrete() || gfx1250() ||
+           hcu_ocp_fp8_support();
   }
 
   bool has_nanoo_fp8_support() const { return gfx9_mi300(); }
 
-  bool has_mx_type_support() const { return gfx9_mi350() || gfx1250(); }
+  bool has_mx_type_support() const {
+    return gfx9_mi350() || gfx1250() || hcu_mx_support();
+  }
 
   // Native bf16 transcendental instructions (v_exp_bf16, v_sqrt_bf16,
   // v_rsq_bf16, v_tanh_bf16, v_log_bf16, etc.), backed by the LLVM
   // FeatureBF16TransInsts subtarget feature. Lets us compute these bf16 ops
-  // without upcasting to f32 (currently used for exp, log, sqrt, rsqrt, tanh).
+  // without upcasting to f32 (currently used for exp2, log2, sqrt, rsqrt,
+  // tanh). bf16 exp and log do not need this; they go through f32.
   bool has_bf16_transcendental_support() const { return gfx1250(); }
 
   bool has_tdm_support() const { return gfx1250(); }

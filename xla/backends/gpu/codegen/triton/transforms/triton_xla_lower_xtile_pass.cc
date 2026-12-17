@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -70,8 +74,7 @@ llvm::SmallVector<mlir::Type> GetTransformedArgTypes(
   arg_types.reserve(entry_op.getNumArguments() - 1U);
   for (const auto& arg : entry_op.getBufferArgs()) {
     mlir::MemRefType memref_type = mlir::cast<mlir::MemRefType>(arg.getType());
-    arg_types.push_back(
-        ttir::getPointerTypeToElement(memref_type.getElementType()));
+    arg_types.push_back(ttir::getPointerType(memref_type.getElementType()));
   }
   mlir::TypeRange opaque_args(entry_op.getOpaqueArgs());
   arg_types.append(opaque_args.begin(), opaque_args.end());
@@ -80,8 +83,7 @@ llvm::SmallVector<mlir::Type> GetTransformedArgTypes(
 
 MemrefToPtrOp CreateMemrefToPtr(mlir::OpBuilder& builder,
                                 mlir::TypedValue<mlir::MemRefType> memref) {
-  mlir::Type ptr_type =
-      ttir::getPointerTypeToElement(memref.getType().getElementType());
+  mlir::Type ptr_type = ttir::getPointerType(memref.getType().getElementType());
   return MemrefToPtrOp::create(builder, memref.getLoc(), ptr_type, memref);
 }
 
@@ -180,12 +182,11 @@ class XTileSelectBufferToTriton
         mlir::triton::LoadOp::create(b, b.getI64Type(), ptr_addr.getResult(),
                                      /*mask=*/mlir::Value(),
                                      /*other=*/mlir::Value(),               //
-                                     mlir::triton::CacheModifier::NONE,     //
-                                     mlir::triton::EvictionPolicy::NORMAL,  //
-                                     /*isVolatile=*/false);
+                                     /*cachePolicy=*/mlir::Attribute(),
+                                     b.getBoolAttr(false));
     auto result_memref_type = mlir::cast<mlir::MemRefType>(op.getType());
     mlir::Type target_ptr_type =
-        ttir::getPointerTypeToElement(result_memref_type.getElementType());
+        ttir::getPointerType(result_memref_type.getElementType());
     mlir::NamedAttribute divisibility_attr = xtile::GetDivisibilityAttr(b);
     // The ptr ->i64 -> memref dance.
     mlir::Value final_ptr = mlir::triton::IntToPtrOp::create(
@@ -215,9 +216,10 @@ class XTileExtractToTriton
 
     if (result_type.getRank() == 0) {
       mlir::Value scalar_value = ttir::LoadOp::create(
-          rewriter, extract_op->getLoc(), memref_to_ptr,
-          ttir::CacheModifier::NONE, ttir::EvictionPolicy::NORMAL,
-          /*isVolatile=*/false);
+          rewriter, extract_op->getLoc(), result_type.getElementType(),
+          memref_to_ptr, /*mask=*/nullptr, /*other=*/nullptr,
+          /*cachePolicy=*/mlir::Attribute(),
+          rewriter.getBoolAttr(false));
 
       rewriter.replaceOpWithNewOp<mlir::tensor::FromElementsOp>(
           extract_op, result_type, scalar_value);

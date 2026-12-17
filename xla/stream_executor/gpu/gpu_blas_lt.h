@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2023 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -29,9 +33,9 @@ limitations under the License.
 #include "absl/container/flat_hash_map.h"
 #include "absl/functional/any_invocable.h"
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/synchronization/mutex.h"
-#include "xla/tsl/platform/status_macros.h"
 #include "xla/shape.h"
 #include "xla/stream_executor/blas.h"
 #include "xla/stream_executor/device_address.h"
@@ -150,6 +154,7 @@ struct GemmConfig {  // plain GemmConfig which is extended with create functions
   static absl::StatusOr<GemmConfig> FromProto(
       const xla::GemmConfigProto& proto);
   xla::GemmConfigProto ToProto() const;
+  size_t BatchedFp8ScaleWorkspaceSize() const;
 };
 
 enum class RaggedDotMode : uint8_t {
@@ -262,7 +267,7 @@ struct BlasLt {
    protected:
     mutable size_t cached_algorithm_count_ = 0;
     mutable size_t cached_workspace_size_ = 0;
-    mutable size_t cached_algorithm_idx_ = 0;
+    std::optional<size_t> cached_algorithm_idx_;
     mutable std::vector<MatmulAlgorithm> cached_algorithms_;
   };  // class MatmulPlan
 

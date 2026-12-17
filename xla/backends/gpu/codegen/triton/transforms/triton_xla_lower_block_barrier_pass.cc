@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -52,7 +56,7 @@ LogicalResult LowerBlockBarrierOp(BlockBarrierOp block_barrier,
       block_barrier.getSignalValue();
   const int32_t world_size = block_barrier.getWorldSize();
   // Triton magic constant.
-  constexpr int32_t kGlobalAddressSpace = 1;
+  constexpr auto kGlobalAddressSpace = mlir::triton::PtrAddrSpace::Global;
 
   const mlir::TypedValue<mlir::Type> world_size_op =
       mlir::arith::ConstantOp::create(builder,
@@ -97,8 +101,11 @@ LogicalResult LowerBlockBarrierOp(BlockBarrierOp block_barrier,
         // Triton seems to fail to do pointer arithmetic on pointer of
         // pointers. So we cast the inner one to i64.
         // -> !tt.ptr<i64>
-        auto signal_buffers_i64 = mlir::triton::BitcastOp::create(
-            builder, ptr_to_i64_type, signal_buffers_arg);
+        mlir::Value signal_buffers_i64 = signal_buffers_arg;
+        if (signal_buffers_arg.getType() != ptr_to_i64_type) {
+          signal_buffers_i64 = mlir::triton::BitcastOp::create(
+              builder, ptr_to_i64_type, signal_buffers_arg);
+        }
         // SignalBuffers[WorldSize][BlockSize][WorldSize]
         // -> tensor<world_size x !tt.ptr<i64>>
         auto signal_buffers_tensor = mlir::triton::SplatOp::create(
@@ -113,11 +120,7 @@ LogicalResult LowerBlockBarrierOp(BlockBarrierOp block_barrier,
         // SignalBuffers[0..WorldSize]
         // -> tensor<world_size x i64>
         auto signal_buffer_i64 = mlir::triton::LoadOp::create(
-            builder,
-            /*ptr=*/signal_buffer_ptr,
-            /*cache=*/mlir::triton::CacheModifier::NONE,
-            /*evict=*/mlir::triton::EvictionPolicy::NORMAL,
-            /*isVolatile=*/false);
+            builder, /*ptr=*/signal_buffer_ptr, /*isVolatile=*/false);
         // -> tensor<world_size x !tt.ptr<i32>>
         auto signal_buffer = mlir::triton::IntToPtrOp::create(
             builder, tensor_of_ptr_to_i32_type, signal_buffer_i64);
@@ -149,11 +152,7 @@ LogicalResult LowerBlockBarrierOp(BlockBarrierOp block_barrier,
         // SignalBuffers[rank]
         // -> i64
         auto read_address_i64 = mlir::triton::LoadOp::create(
-            builder,
-            /*ptr=*/read_address_ptr_to_i64,
-            /*cache=*/mlir::triton::CacheModifier::NONE,
-            /*evict=*/mlir::triton::EvictionPolicy::NORMAL,
-            /*isVolatile=*/false);
+            builder, /*ptr=*/read_address_ptr_to_i64, /*isVolatile=*/false);
         // -> !tt.ptr<i32>
         auto read_address = mlir::triton::IntToPtrOp::create(
             builder, ptr_to_i32_type, read_address_i64);

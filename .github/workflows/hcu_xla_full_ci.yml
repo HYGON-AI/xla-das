@@ -7,6 +7,7 @@
 # Repositories variables consumed below:
 #   HCU_IMAGE_REGISTRY              registry serving the HCU DTK image, "<registry>"
 #   HCU_DTK_VERSION                 optional, default set to 26.10. Selects the DTK image tag.
+#   HCU_VISIBLE_DEVICES             optional, cards the runner may use, default 0-7
 
 name: HCU XLA FULL CI
 permissions:
@@ -24,7 +25,13 @@ on:
       - "BUILD.bazel"
       - "MODULE.bazel"
       - "WORKSPACE"
+      - "workspace*.bzl"
       - ".bazelrc"
+      - ".bazelversion"
+      - "tensorflow.bazelrc"
+      - "warnings.bazelrc"
+      - "bazel_downloader.cfg"
+      - "requirements_lock_*.txt"
       - ".github/workflows/hcu_xla_full_ci.yml"
   workflow_call:
     inputs:
@@ -126,8 +133,7 @@ jobs:
             --build \
             --config=hcu \
             --config=ci_single_gpu \
-            --config=hcu_sgpu \
-            --local_test_jobs=8
+            --config=hcu_sgpu
 
   test:
     name: Run XLA Full Test
@@ -168,6 +174,7 @@ jobs:
     env:
       DTK_VERSION: ${{ vars.HCU_DTK_VERSION || '26.10' }}
       RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
+      HIP_VISIBLE_DEVICES: ${{ vars.HCU_VISIBLE_DEVICES || '0,1,2,3,4,5,6,7' }}
     container:
       image: ${{ vars.HCU_IMAGE_REGISTRY }}/hcu/base/dtk:${{ vars.HCU_DTK_VERSION || '26.10' }}-rockylinux8.6-py3.12
     defaults:
@@ -213,7 +220,7 @@ jobs:
         run: |
           lscpu
           source /opt/dtk/env.sh
-          "${ROCM_PATH:-/opt/dtk}/bin/rocminfo"
+          ROCR_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES}" "${ROCM_PATH:-/opt/dtk}/bin/rocminfo"
 
       - name: Test XLA [single_gpu]
         working-directory: xla-das
@@ -223,8 +230,7 @@ jobs:
             --test \
             --config=hcu \
             --config=ci_single_gpu \
-            --config=hcu_sgpu \
-            --local_test_jobs=8
+            --config=hcu_sgpu
 
       - name: Test XLA [multi_gpu]
         working-directory: xla-das

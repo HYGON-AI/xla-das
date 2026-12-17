@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2024 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -30,16 +34,17 @@ limitations under the License.
 #include <gtest/gtest.h>
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
-#include "xla/tsl/platform/status_macros.h"
 #include "google/protobuf/text_format.h"
 #include "xla/backends/gpu/runtime/command.h"
 #include "xla/backends/gpu/runtime/command_state.h"
 #include "xla/backends/gpu/runtime/thunk.h"
+#include "xla/backends/gpu/runtime/thunk.pb.h"
 #include "xla/backends/gpu/runtime/thunk_id.h"
 #include "xla/backends/gpu/transforms/gemm_rewriter.h"
 #include "xla/error_spec.h"
@@ -123,14 +128,14 @@ class GpuBlasLtThunkBuilder {
 
   absl::StatusOr<std::unique_ptr<CublasLtMatmulThunk>> CreateThunk(
       HloInstruction* gemm) {
-    ASSIGN_OR_RETURN(const auto gpu_config,
+    ABSL_ASSIGN_OR_RETURN(const auto gpu_config,
                      gemm->backend_config<GpuBackendConfig>());
     const auto& backend_config = gpu_config.gemm_backend_config();
 
-    ASSIGN_OR_RETURN(bool has_vector_bias, gpublas_lt::EpilogueAddsVectorBias(
+    ABSL_ASSIGN_OR_RETURN(bool has_vector_bias, gpublas_lt::EpilogueAddsVectorBias(
                                                backend_config.epilogue()));
     bool has_matrix_bias = backend_config.beta() != 0;
-    ASSIGN_OR_RETURN(auto epilogue,
+    ABSL_ASSIGN_OR_RETURN(auto epilogue,
                      gpublas_lt::AsBlasLtEpilogue(backend_config.epilogue()));
 
     std::vector<Shape> buf_shapes;
@@ -148,7 +153,7 @@ class GpuBlasLtThunkBuilder {
     for (const Shape& shape : buf_shapes) {
       int64_t size = ShapeUtil::ByteSizeOf(shape);
       mem_buffers_.emplace_back();
-      ASSIGN_OR_RETURN(mem_buffers_.back(),
+      ABSL_ASSIGN_OR_RETURN(mem_buffers_.back(),
                        allocator_.Allocate(exec_->device_ordinal(), size));
       allocs_.emplace_back(/*index=*/idx++, size, /*color=*/0);
       slices.push_back(
@@ -158,7 +163,7 @@ class GpuBlasLtThunkBuilder {
     // we need at least 3 buffers: lhs, rhs and output
     EXPECT_EQ(slices.size(),
               3 + size_t{has_matrix_bias} + size_t{has_vector_bias});
-    ASSIGN_OR_RETURN(auto gemm_config, GemmConfig::For(gemm, gpu_comp_));
+    ABSL_ASSIGN_OR_RETURN(auto gemm_config, GemmConfig::For(gemm, gpu_comp_));
 
     std::optional<ShapedSlice> bias;
     if (has_vector_bias) {
@@ -227,11 +232,11 @@ void GpuBlasLtMatmulThunkTest::CreateExecuteThunksFromHLO(
 
     Thunk::ExecutableSource source = {/*text=*/"", /*binary=*/{}};
     for (auto& thunk : gemm_thunks) {
-      RETURN_IF_ERROR(
+      ABSL_RETURN_IF_ERROR(
           thunk->Initialize({executor, source, allocs.get(), stream, stream}));
-      RETURN_IF_ERROR(thunk->ExecuteOnStream(thunk_params));
+      ABSL_RETURN_IF_ERROR(thunk->ExecuteOnStream(thunk_params));
     }
-    RETURN_IF_ERROR(stream->BlockHostUntilDone());
+    ABSL_RETURN_IF_ERROR(stream->BlockHostUntilDone());
     return absl::OkStatus();
   };
 
@@ -357,6 +362,70 @@ ENTRY AddDotsFunc {
   EXPECT_EQ(blas_lt->GetMatmulPlanCacheSize(), 1);
 }
 
+TEST_F(GpuBlasLtMatmulThunkTest, LargeBatchedFp8ReservesScaleWorkspace) {
+  constexpr absl::string_view hlo = R"(
+HloModule BatchedFp8Workspace
+
+ENTRY test {
+  lhs = f8e4m3fn[262145,16,16] parameter(0)
+  rhs = f8e4m3fn[262145,16,16] parameter(1)
+  scale = f32[] constant(1)
+  ROOT out = f32[262145,16,16] custom-call(lhs, rhs, scale, scale),
+    custom_call_target="__cublas$lt$matmul$f8",
+    backend_config={"gemm_backend_config":{
+      "alpha_real":1,"scale_mode":1,
+      "dot_dimension_numbers":{
+        "lhs_contracting_dimensions":["2"],"rhs_contracting_dimensions":["2"],
+        "lhs_batch_dimensions":["0"],"rhs_batch_dimensions":["0"]
+      }
+    }}
+})";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo));
+  se::GpuComputeCapability target(se::RocmComputeCapability("gfx92a"));
+  GemmRewriter pass(target, se::SemanticVersion{6, 0, 0});
+  ASSERT_OK_AND_ASSIGN(bool changed, RunHloPass(&pass, module.get()));
+  ASSERT_TRUE(changed);
+  const auto* call = module->entry_computation()->root_instruction()->operand(0);
+  ASSERT_TRUE(IsCublasLtMatmulF8(*call));
+  constexpr int64_t kAlignedScaleBytes = 4 * 1024 * 1024 + 256;
+  EXPECT_EQ(call->shape().tuple_shapes(1).dimensions(0),
+            GemmConfig::kDefaultWorkspace + kAlignedScaleBytes);
+}
+
+TEST_F(GpuBlasLtMatmulThunkTest, BatchedFp8WithoutAutotune) {
+  const auto* rocm_cc = gpu_comp().rocm_compute_capability();
+  if (rocm_cc == nullptr || rocm_cc->gfx_version() != "gfx92a") {
+    GTEST_SKIP() << "Requires gfx92a";
+  }
+
+  constexpr absl::string_view hlo = R"(
+HloModule BatchedFp8
+
+ENTRY test {
+  lhs = f8e4m3fn[10,16,32] parameter(0)
+  rhs = f8e4m3fn[10,32,16] parameter(1)
+  lhs_f32 = f32[10,16,32] convert(lhs)
+  rhs_f32 = f32[10,32,16] convert(rhs)
+  lhs_scale = f32[] parameter(2)
+  rhs_scale = f32[] parameter(3)
+  lhs_scale_bcast = f32[10,16,32] broadcast(lhs_scale), dimensions={}
+  rhs_scale_bcast = f32[10,32,16] broadcast(rhs_scale), dimensions={}
+  lhs_unscaled = f32[10,16,32] multiply(lhs_f32, lhs_scale_bcast)
+  rhs_unscaled = f32[10,32,16] multiply(rhs_f32, rhs_scale_bcast)
+  ROOT out = f32[10,16,16] dot(lhs_unscaled, rhs_unscaled), lhs_contracting_dims={2}, rhs_contracting_dims={1}, lhs_batch_dims={0}, rhs_batch_dims={0}
+})";
+
+  for (bool deterministic : {false, true}) {
+    HloModuleConfig config = GetModuleConfigForTest();
+    auto& debug_options = config.mutable_debug_options();
+    debug_options.set_xla_gpu_autotune_level(0);
+    debug_options.set_xla_gpu_deterministic_ops(deterministic);
+    ASSERT_OK_AND_ASSIGN(auto module,
+                         ParseAndReturnVerifiedModule(hlo, config));
+    EXPECT_TRUE(RunAndCompare(std::move(module), ErrorSpec{1e-2, 1e-2}));
+  }
+}
+
 TEST_F(GpuBlasLtMatmulThunkTest, GroupedGemmWithAutotuneOneCacheEntry) {
   auto* rocm = gpu_comp().rocm_compute_capability();
   if (rocm == nullptr || !rocm->gfx9_mi300_series()) {
@@ -414,7 +483,7 @@ struct MockBlasLt : public se::gpu::BlasLt {
 struct MockMatmulPlan : public se::gpu::BlasLt::MatmulPlan {
   absl::StatusOr<std::vector<se::gpu::BlasLt::MatmulAlgorithm>> GetAlgorithms(
       size_t max_algorithm_count, size_t max_workspace_size) const override {
-    se::gpu::BlasLt::MatmulAlgorithm algo;
+    se::gpu::BlasLt::MatmulAlgorithm algo{};
     return std::vector<se::gpu::BlasLt::MatmulAlgorithm>{algo};
   }
 
@@ -429,6 +498,27 @@ struct MockMatmulPlan : public se::gpu::BlasLt::MatmulPlan {
   }
   ~MockMatmulPlan() override = default;
 };
+
+TEST(BlasLtAlgorithmCacheTest, RetriesFailedSelectionAfterRefresh) {
+  struct Plan : MockMatmulPlan {
+    absl::Status SetAlgorithm(const se::gpu::BlasLt::MatmulAlgorithm&) override {
+      ++attempts;
+      if (fail) return absl::InternalError("Algorithm selection failed");
+      return absl::OkStatus();
+    }
+    int attempts = 0;
+    bool fail = false;
+  } plan;
+
+  ASSERT_OK(plan.SetCachedAlgorithm(0, 1, 0));
+  plan.fail = true;
+  EXPECT_FALSE(plan.SetCachedAlgorithm(0, 1, 256).ok());
+  plan.fail = false;
+  ASSERT_OK(plan.SetCachedAlgorithm(0, 1, 256));
+  EXPECT_EQ(plan.attempts, 3);
+  ASSERT_OK(plan.SetCachedAlgorithm(0, 1, 256));
+  EXPECT_EQ(plan.attempts, 3);
+}
 
 TEST_F(GpuBlasLtMatmulThunkTest, CacheUnitTest) {
   auto thread_func = [&](MockBlasLt* blas_lt, const std::string& key,
@@ -483,6 +573,28 @@ TEST_F(GpuBlasLtMatmulThunkTest, CacheUnitTest) {
     }
   }
   EXPECT_TRUE(size.has_value() && static_cast<int>(*size <= mod));
+}
+
+TEST_F(GpuBlasLtMatmulThunkTest, FailedPlanCreationDoesNotPoisonCache) {
+  MockBlasLt blas_lt;
+  int create_count = 0;
+  auto create = [&]() -> absl::StatusOr<se::gpu::BlasLt::MatmulPlanPtr> {
+    if (++create_count == 1) {
+      return absl::InternalError("plan creation failed");
+    }
+    return std::make_unique<MockMatmulPlan>();
+  };
+
+  auto failed = blas_lt.GetOrCreateMatmulPlanWithAlgorithm("same-key", create,
+                                                          0, 1, 0);
+  EXPECT_FALSE(failed.ok());
+  EXPECT_EQ(blas_lt.GetMatmulPlanCacheSize(), 0);
+
+  auto recovered = blas_lt.GetOrCreateMatmulPlanWithAlgorithm("same-key", create,
+                                                             0, 1, 0);
+  ASSERT_OK(recovered.status());
+  EXPECT_EQ(create_count, 2);
+  EXPECT_EQ(blas_lt.GetMatmulPlanCacheSize(), 1);
 }
 
 TEST_F(GpuBlasLtMatmulThunkTest, ThunkProtoSerialization) {
@@ -626,12 +738,14 @@ TEST_F(GpuBlasLtMatmulThunkTest, ThunkProtoSerializationGroupedMatmul) {
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       kCublasLtGroupedMatmulThunkProtoText, &proto));
 
+  // Allocation #4 must cover the grouped-matmul B operand (size 1302400),
+  // matching slice { size: 1302400 buffer_allocation_index: 4 } above.
   std::vector<BufferAllocation> allocations = {
       BufferAllocation(/*index=*/0, /*size=*/4, /*color=*/0),  // UNUSED
       BufferAllocation(/*index=*/1, /*size=*/4, /*color=*/0),  // UNUSED
       BufferAllocation(/*index=*/2, /*size=*/4, /*color=*/0),  // UNUSED
       BufferAllocation(/*index=*/3, /*size=*/164428, /*color=*/0),
-      BufferAllocation(/*index=*/4, /*size=*/651200, /*color=*/0),
+      BufferAllocation(/*index=*/4, /*size=*/1302400, /*color=*/0),
       BufferAllocation(/*index=*/5, /*size=*/161600, /*color=*/0),
       BufferAllocation(/*index=*/6, /*size=*/8, /*color=*/0),
   };

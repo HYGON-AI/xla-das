@@ -3,10 +3,7 @@
 `rocm_configure` depends on the following environment variables:
 
   * `TF_NEED_ROCM`: Whether to enable building with ROCm.
-  * `TF_ROCM_CLANG`: Whether to use clang for C++ and HIPCC for ROCm compilation.
   * `TF_SYSROOT`: The sysroot to use when compiling.
-  * `CLANG_COMPILER_PATH`: The clang compiler path that will be used for
-    host code compilation if TF_ROCM_CLANG is 1.
   * `TF_ROCM_AMDGPU_TARGETS`: The AMDGPU targets.
   * `TF_ROCM_MULTIPLE_PATHS`: Colon-separated list of ROCm installation paths to merge.
   * `LLVM_PATH`: Path to LLVM installation (used with TF_ROCM_MULTIPLE_PATHS).
@@ -34,10 +31,6 @@ load(
     "get_python_bin",
 )
 load(
-    ":compiler_common_tools.bzl",
-    "to_list_of_strings",
-)
-load(
     ":cuda_configure.bzl",
     "enable_cuda",
 )
@@ -61,8 +54,6 @@ _TMPDIR = "TMPDIR"
 # rocm_smi, it is provided by hyhal or by the local toolkit installation.
 _HYHAL_PATH = "HYHAL_PATH"
 _DEFAULT_HYHAL_PATH = "/opt/hyhal"
-_ROCM_TOOLKIT_PATH = "ROCM_PATH"
-_DEFAULT_ROCM_TOOLKIT_PATH = "/opt/dtk"
 _HCU_SMI_STAGE = "rocm/rocm_smi"
 
 # Default hermetic ROCm redistributable version
@@ -137,13 +128,6 @@ def _setup_rocm_distro_dir_impl(repository_ctx, rocm_distro):
             "{}/{}".format(_DISTRIBUTION_PATH, entry.link),
         )
 
-    # HCU: the hermetic distribution does not carry rocm_smi, link it in from
-    # hyhal or from the local toolkit installation.
-    _link_runtime_rocm_smi(
-        repository_ctx,
-        get_host_environ(repository_ctx, _ROCM_TOOLKIT_PATH, _DEFAULT_ROCM_TOOLKIT_PATH),
-    )
-
     bash_bin = get_bash_bin(repository_ctx)
 
     # Canonical path helper
@@ -162,7 +146,6 @@ def verify_build_defines(params):
     missing = []
     for param in [
         "host_compiler_path",
-        "linker_bin_path",
         "unfiltered_compile_flags",
     ]:
         if ("%{" + param + "}") not in params:
@@ -172,56 +155,6 @@ def verify_build_defines(params):
         auto_configure_fail(
             "Missing template parameters: %s" % missing,
         )
-
-def _rocm_include_path(repository_ctx, rocm_config):
-    """Generates the entries for rocm inc dirs based on rocm_config.
-
-    Args:
-      repository_ctx: The repository context.
-      rocm_config: The ROCm config struct.
-
-    Returns:
-      A list of the ROCm compiler include directories.
-    """
-    inc_dirs = []
-
-    # Add HIP-Clang headers (relative to rocm root)
-    inc_dirs.append(str(repository_ctx.path(rocm_config.rocm_toolkit_path)) + "/include")
-    inc_dirs.append(str(repository_ctx.path(rocm_config.rocm_toolkit_path)) + "/lib/llvm/lib/clang/18/include")
-
-    # HCU: DTK's dcc dependency files can report the clang resource directory
-    # through the /opt/dtk/llvm symlink even when -print-resource-dir resolves
-    # to /opt/dtk/dcc. Declare both spellings as builtin include directories.
-    rocm_llvm_root = get_host_environ(repository_ctx, _ROCM_TOOLKIT_PATH, _DEFAULT_ROCM_TOOLKIT_PATH)
-    rocm_llvm_resource_dir = rocm_llvm_root + "/llvm/lib/clang/17.0.0"
-    inc_dirs.append(rocm_llvm_resource_dir + "/include")
-    inc_dirs.append(rocm_llvm_resource_dir + "/share")
-
-    return inc_dirs
-
-def _hipcc_env(repository_ctx):
-    """Returns the environment variable string for hipcc.
-
-    Args:
-        repository_ctx: The repository context.
-
-    Returns:
-        A string containing environment variables for hipcc.
-    """
-    hipcc_env = ""
-    for name in [
-        "HIP_CLANG_PATH",
-        "DEVICE_LIB_PATH",
-        "HIP_VDI_HOME",
-        "HIPCC_VERBOSE",
-        "HIPCC_COMPILE_FLAGS_APPEND",
-        "HIPCC_LINK_FLAGS_APPEND",
-    ]:
-        if get_host_environ(repository_ctx, name):
-            hipcc_env = (hipcc_env + " " + name + "=" +
-                         get_host_environ(repository_ctx, name))
-
-    return hipcc_env.strip()
 
 def _enable_rocm(repository_ctx):
     enable_rocm = get_host_environ(repository_ctx, "TF_NEED_ROCM")
@@ -243,7 +176,7 @@ def _amdgpu_targets(repository_ctx, rocm_toolkit_path, bash_bin):
         targets = list(targets.keys())
         amdgpu_targets_str = ",".join(targets)
     amdgpu_targets = [amdgpu for amdgpu in amdgpu_targets_str.split(",") if amdgpu]
-    hcu_enabled = get_host_environ(repository_ctx, "HCU_ENABLED") == "1"
+    hcu_enabled = get_host_environ(repository_ctx, "HCU_ENABLED") in ("1", "true")
     for amdgpu_target in amdgpu_targets:
         if amdgpu_target[:3] != "gfx":
             if hcu_enabled:
@@ -367,6 +300,7 @@ def _create_dummy_repository(repository_ctx):
             "%{cuda_or_rocm}": "if_true" if enable_cuda(repository_ctx) else "if_false",
             "%{rocm_gpu_architectures}": "[]",
             "%{rocm_version_number}": "0",
+            "%{hcu_profiler_enabled}": "False",
             "%{single_gpu_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_SINGLE_GPU_POOL, _DEFAULT_TF_ROCM_RBE_SINGLE_GPU_POOL),
             "%{multi_gpu_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_MULTI_GPU_POOL, _DEFAULT_TF_ROCM_RBE_MULTI_GPU_POOL),
         },
@@ -413,6 +347,120 @@ def _create_dummy_repository(repository_ctx):
         _DUMMY_CROSSTOOL_BZL_FILE,
     )
     repository_ctx.file("crosstool/BUILD", _DUMMY_CROSSTOOL_BUILD_FILE)
+
+def _find_versioned_dirs(repository_ctx, parent, prefix = ""):
+    """Returns the basenames of all `<prefix><version>` entries in `parent`, newest first.
+
+    Args:
+      repository_ctx: The repository context.
+      parent: Directory to search in.
+      prefix: Required name prefix, followed by a dotted numeric version (e.g. "18", "17.0.0").
+
+    Returns:
+      A list of matching basenames; empty if `parent` is missing or has no match.
+    """
+    parent_path = repository_ctx.path(parent)
+    if not parent_path.exists:
+        return []
+    versioned = []
+    for child in parent_path.readdir():
+        name = child.basename
+        if not name.startswith(prefix):
+            continue
+        parts = name[len(prefix):].split(".")
+        if not all([p.isdigit() for p in parts]):
+            continue
+        versioned.append(([int(p) for p in parts], name))
+    return [name for _, name in sorted(versioned, reverse = True)]
+
+def _rocm_host_include_directories(repository_ctx, rocm_path, rocm_version_number):
+    """Returns host include dirs for every installed DTK clang and gcc-toolset version."""
+    dirs = []
+    aillvm_clangs = _find_versioned_dirs(repository_ctx, rocm_path + "/aillvm/lib/clang")
+    if not aillvm_clangs:
+        aillvm_clangs = ["22" if rocm_version_number >= 70000 else "18"]
+    for v in aillvm_clangs:
+        dirs.append(rocm_path + "/aillvm/lib/clang/%s/include" % (v))
+        if rocm_path != "/opt/dtk":
+            dirs.append("/opt/dtk/aillvm/lib/clang/%s/include" % (v))
+
+    for v in _find_versioned_dirs(repository_ctx, rocm_path + "/llvm/lib/clang") or ["17.0.0"]:
+        dirs.append(rocm_path + "/llvm/lib/clang/%s/include" % (v))
+        dirs.append(rocm_path + "/llvm/lib/clang/%s/include/cuda_wrappers" % (v))
+        if rocm_path != "/opt/dtk":
+            dirs.append("/opt/dtk/llvm/lib/clang/%s/include" % (v))
+
+    for v in _find_versioned_dirs(repository_ctx, rocm_path + "/dcc/lib/clang") or ["17.0.0"]:
+        dirs.append(rocm_path + "/dcc/lib/clang/%s/include" % (v))
+        if rocm_path != "/opt/dtk":
+            dirs.append("/opt/dtk/dcc/lib/clang/%s/include" % (v))
+
+    # gcc-toolset-N is optional; add every installed one.
+    for gcc_toolset in _find_versioned_dirs(repository_ctx, "/opt/rh", "gcc-toolset-"):
+        gcc_version = gcc_toolset[len("gcc-toolset-"):]
+        usr = "/opt/rh/%s/root/usr" % gcc_toolset
+        dirs.extend([
+            "%s/include/c++/%s" % (usr, gcc_version),
+            "%s/include/c++/%s/x86_64-redhat-linux" % (usr, gcc_version),
+            "%s/include/c++/%s/backward" % (usr, gcc_version),
+            "%s/lib/gcc/x86_64-redhat-linux/%s/include" % (usr, gcc_version),
+            "%s/lib/gcc/x86_64-redhat-linux/%s/include-fixed" % (usr, gcc_version),
+        ])
+    dirs.extend([
+                "/opt/dtk/llvm/include",
+                "/opt/dtk/include"
+                ])
+
+    return dirs
+
+def _leading_int(value):
+    digits = ""
+    for ch in value.elems():
+        if not ch.isdigit():
+            break
+        digits += ch
+    return int(digits) if digits else None
+
+def _hcu_profiler_enabled(repository_ctx, rocm_config):
+    root = rocm_config.rocm_toolkit_path
+    version_file = repository_ctx.path(root + "/.info/rocm_version")
+    if not version_file.exists:
+        return False
+    parts = repository_ctx.read(version_file).strip().split(".")
+    if len(parts) < 2:
+        return False
+    if not parts[0].isdigit():
+        return False
+    major = int(parts[0])
+    minor = _leading_int(parts[1])
+    if minor == None or (major, minor) < (27, 4):
+        return False
+    for relative in [
+        "/lib/librocprofiler-sdk.so",
+        "/lib/librocprofiler-sdk-roctx.so",
+        "/include/rocprofiler-sdk/rocprofiler.h",
+        "/include/rocprofiler-sdk-roctx/roctx.h",
+    ]:
+        if not repository_ctx.path(root + relative).exists:
+            return False
+    return True
+
+def _hyhal_include_dir(repository_ctx, rocm_config):
+    hyhal_path = get_host_environ(repository_ctx, _HYHAL_PATH, _DEFAULT_HYHAL_PATH)
+    if repository_ctx.path(hyhal_path + "/include").exists:
+        source_root = hyhal_path
+    else:
+        source_root = rocm_config.rocm_toolkit_path + "/.hyhal"
+    include_dir = repository_ctx.path(source_root + "/include")
+    return str(include_dir.realpath) if include_dir.exists else str(include_dir)
+
+def _hcu_profiler_compile_flags(repository_ctx, rocm_config):
+    if not _hcu_profiler_enabled(repository_ctx, rocm_config):
+        return []
+    include_dir = _hyhal_include_dir(repository_ctx, rocm_config)
+    if repository_ctx.path(include_dir).exists:
+        return ["-isystem", include_dir]
+    return []
 
 def _remove_root_dir(path, root_dir):
     if path.startswith(root_dir + "/"):
@@ -464,6 +512,8 @@ def _setup_rocm_distro_dir(repository_ctx):
         rocm_distro_hash = repository_ctx.os.environ.get(_ROCM_DISTRO_HASH)
         if not rocm_distro_hash:
             fail("{} environment variable is required".format(_ROCM_DISTRO_HASH))
+        elif rocm_distro_hash == "no_hash":
+            rocm_distro_hash = ""
         rocm_distro_links = repository_ctx.os.environ.get(_ROCM_DISTRO_LINKS, "")
         rocm_distro = create_rocm_distro(rocm_distro_url, rocm_distro_hash, rocm_distro_links)
         return _setup_rocm_distro_dir_impl(repository_ctx, rocm_distro)
@@ -534,6 +584,7 @@ def _create_local_rocm_repository(repository_ctx):
             "%{multi_gpu_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_MULTI_GPU_POOL, _DEFAULT_TF_ROCM_RBE_MULTI_GPU_POOL),
             "%{rocm_gpu_architectures}": str(rocm_config.amdgpu_targets),
             "%{rocm_version_number}": str(rocm_version_number),
+            "%{hcu_profiler_enabled}": str(_hcu_profiler_enabled(repository_ctx, rocm_config)),
         },
     )
 
@@ -551,31 +602,20 @@ def _create_local_rocm_repository(repository_ctx):
         repository_dict,
     )
 
-    # Set up crosstool/
-    rocm_defines = {}
-    rocm_defines["%{linker_bin_path}"] = rocm_config.rocm_toolkit_path + "/usr/bin"
-
-    rocm_defines["%{cxx_builtin_include_directories}"] = to_list_of_strings(
-        _rocm_include_path(repository_ctx, rocm_config),
-    )
-
-    rocm_defines["%{unfiltered_compile_flags}"] = to_list_of_strings([
-        "-DTENSORFLOW_USE_ROCM=1",
-        "-D__HIP_PLATFORM_AMD__",
-        "-DEIGEN_USE_HIP",
-        "-DUSE_ROCM",
-    ])
-
-    # Use wrapper as the host compiler path for the toolchain
-    rocm_defines["%{host_compiler_path}"] = "clang/bin/crosstool_wrapper_driver_is_not_gcc"
-
-    verify_build_defines(rocm_defines)
+    rocm_path = str(repository_ctx.path(rocm_config.rocm_toolkit_path).realpath)
 
     # Only expand template variables in the BUILD file
     repository_ctx.template(
         "crosstool/BUILD",
         tpl_paths["crosstool:BUILD.rocm"],
-        rocm_defines,
+        {
+            "%{rocm_path}": rocm_path,
+            "%{rocm_host_include_directories}": str(
+                _rocm_host_include_directories(repository_ctx, rocm_path, rocm_version_number),
+            ),
+            "%{hyhal_include_directory}": _hyhal_include_dir(repository_ctx, rocm_config),
+            "%{hcu_profiler_compile_flags}": str(_hcu_profiler_compile_flags(repository_ctx, rocm_config)),
+        },
     )
 
     # No templating of cc_toolchain_config - use attributes and templatize the
@@ -583,20 +623,12 @@ def _create_local_rocm_repository(repository_ctx):
     repository_ctx.template(
         "crosstool/cc_toolchain_config.bzl",
         tpl_paths["crosstool:hipcc_cc_toolchain_config.bzl"],
-        rocm_defines,
     )
 
     repository_ctx.template(
         "crosstool/clang/bin/crosstool_wrapper_driver_is_not_gcc",
         tpl_paths["crosstool:clang/bin/crosstool_wrapper_driver_rocm"],
         {
-            "%{rocm_root}": "external/local_config_rocm/" + str(rocm_config.rocm_toolkit_path),
-            "%{hipcc_env}": _hipcc_env(repository_ctx),
-            "%{rocr_runtime_library}": "hsa-runtime64",
-            "%{crosstool_verbose}": "0",
-            "%{rocm_amdgpu_targets}": ",".join(
-                ["%s" % c for c in rocm_config.amdgpu_targets],
-            ),
             "%{tmpdir}": get_host_environ(
                 repository_ctx,
                 _TMPDIR,
@@ -688,7 +720,7 @@ def _rocm_autoconf_impl(repository_ctx):
 _ENVIRONS = [
     "TF_NEED_ROCM",
     "TF_NEED_CUDA",  # Needed by the `if_gpu_is_configured` macro
-    _ROCM_TOOLKIT_PATH,
+    "ROCM_PATH",
     _TF_ROCM_AMDGPU_TARGETS,
     _TF_ROCM_MULTIPLE_PATHS,
     _LLVM_PATH,

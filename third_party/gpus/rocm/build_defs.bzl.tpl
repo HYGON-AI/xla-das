@@ -1,3 +1,5 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
+
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
@@ -40,6 +42,22 @@ def rocm_version_number():
     """Returns a list of supported GPU architectures."""
     return %{rocm_version_number}
 
+def if_hcu_profiler_enabled(if_true, if_false = []):
+    """Selects profiler dependencies for supported HCU releases."""
+    return if_true if %{hcu_profiler_enabled} else if_false
+
+def hcu_profiler_sdk_library(name, data, interface_library, deps):
+    """Imports the HCU profiler SDK when the installed DTK supports it."""
+    if %{hcu_profiler_enabled}:
+        rocm_lib_import(name, interface_library, data, deps)
+    else:
+        cc_library(
+            name = name,
+            data = data,
+            deps = deps + [":rocm_headers_includes", ":rocm_rpath"],
+            visibility = ["//visibility:public"],
+        )
+
 def if_gpu_is_configured(if_true, if_false = []):
     """Tests if ROCm or CUDA or SYCL was enabled during the configure process."""
     return select({"//conditions:default": %{gpu_is_configured}})
@@ -76,6 +94,7 @@ def if_rocm_hipblaslt(x):
 
 def rocm_library(copts = [], deps = [], **kwargs):
     """Wrapper over cc_library which adds default ROCm options."""
+    deps = list(deps)
     if "@local_config_rocm//rocm:rocm_headers" not in deps:
         deps.append("@local_config_rocm//rocm:rocm_headers")
     cc_library(copts = rocm_default_copts() + copts, deps = deps, **kwargs)

@@ -21,6 +21,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -41,6 +42,7 @@ limitations under the License.
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/escaping.h"
 #include "absl/strings/match.h"
@@ -52,7 +54,6 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "xla/tsl/platform/rocm_rocdl_path.h"
-#include "xla/tsl/platform/status_macros.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
@@ -88,7 +89,6 @@ limitations under the License.
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Program.h"
-#include "llvm/Support/SHA256.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
@@ -104,6 +104,7 @@ limitations under the License.
 #include "xla/stream_executor/kernel_stats.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
+#include "xla/tsl/platform/sha256.h"
 #include "xla/tsl/platform/status.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/util/env_var.h"
@@ -728,6 +729,27 @@ std::string StripInlineComments(std::string ir) {
   return out;
 }
 
+// Deletes the temporary files it owns on every exit path.
+class ScopedTempFileRemover {
+ public:
+  explicit ScopedTempFileRemover(std::vector<std::string> paths)
+      : paths_(std::move(paths)) {}
+
+  ScopedTempFileRemover(const ScopedTempFileRemover&) = delete;
+  ScopedTempFileRemover& operator=(const ScopedTempFileRemover&) = delete;
+
+  void Release() { paths_.clear(); }
+
+  ~ScopedTempFileRemover() {
+    for (const std::string& path : paths_) {
+      std::remove(path.c_str());
+    }
+  }
+
+ private:
+  std::vector<std::string> paths_;
+};
+
 absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
     llvm::Module* module, absl::string_view gfx_version,
     int32_t optimization_level) {
@@ -743,6 +765,15 @@ absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
   const std::string ir_path = prefix + ".ll";
   const std::string asm_path = prefix + ".asm";
   const std::string hsaco_path = prefix + ".hsaco";
+
+  // The clang stages below can fail at any point, so drop the intermediate
+  // files on every exit path; the returned hsaco stays owned by the caller.
+  std::optional<ScopedTempFileRemover> remove_temp_files;
+  std::optional<ScopedTempFileRemover> remove_hsaco;
+  if (!HsacoCache::i().KeepTempFiles()) {
+    remove_temp_files.emplace(std::vector<std::string>{ir_path, asm_path});
+    remove_hsaco.emplace(std::vector<std::string>{hsaco_path});
+  }
 
   // HCU clang is based on LLVM 18, so it cannot parse attributes that newer LLVM releases emit in xla 0.11.0.
   static constexpr llvm::Attribute::AttrKind kUnsupportedParamAttributes[] = {
@@ -843,9 +874,8 @@ absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
       hsaco_path};
   ABSL_RETURN_IF_ERROR(ExecuteHcuClang(clang_program, hsaco_args));
 
-  if (!HsacoCache::i().KeepTempFiles()) {
-    std::remove(ir_path.c_str());
-    std::remove(asm_path.c_str());
+  if (remove_hsaco) {
+    remove_hsaco->Release();
   }
   return hsaco_path;
 }
@@ -864,7 +894,7 @@ absl::Status AMDGPUTargetModuleLinker(llvm::Module* module,
     return xla::Internal("Incompatible compute capability was specified.");
   }
 
-  RETURN_IF_ERROR(amdgpu::LinkROCDLIfNecessary(
+  ABSL_RETURN_IF_ERROR(amdgpu::LinkROCDLIfNecessary(
       module, compute_capability->gfx_version(), debug_options));
 
   // If ftz is enabled, set it as an attribute on every function in the module.
@@ -967,7 +997,7 @@ absl::StatusOr<amdgpu::HsacoResult> CompileToHsacoInternal(
                                          debug_options, feature_str);
 
   // Link with ROCm-Device-Libs, and optimize the LLVM module.
-  RETURN_IF_ERROR(gpu::LinkAndOptimizeModule(
+  ABSL_RETURN_IF_ERROR(gpu::LinkAndOptimizeModule(
       module, gpu_version, debug_options, {}, AMDGPUTargetModuleLinker,
       default_target_triple, target_machine.get(), kAMDGPUInlineThreshold));
 
@@ -990,11 +1020,11 @@ absl::StatusOr<amdgpu::HsacoResult> CompileToHsacoInternal(
           << module->getModuleIdentifier();
 
   std::vector<uint8_t> hsaco;
+  if (hsaco_temp_path) {
+    *hsaco_temp_path = hsaco_path;
+  }
   if (!HsacoCache::i().ReadFromFile(hsaco_path, &hsaco)) {
     return xla::Internal("Unable to read hsaco output file");
-  }
-  if (hsaco_temp_path) {
-    *hsaco_temp_path = std::move(hsaco_path);
   }
 
   RegisterSpillInfo spill_info = ExtractRegisterSpillingFromHsaco(hsaco);
@@ -1044,11 +1074,11 @@ absl::StatusOr<amdgpu::HsacoResult> CompileToHsacoInternal(
 }
 
 class sha256_ostream : public llvm::raw_ostream {
-  llvm::SHA256& obj_;
+  tsl::SHA256& obj_;
   uint64_t pos_ = 0;
 
   void write_impl(const char* ptr, size_t size) override {
-    obj_.update(llvm::StringRef(ptr, size));
+    obj_.Update(ptr, size);
     pos_ += size;
   }
 
@@ -1062,7 +1092,7 @@ class sha256_ostream : public llvm::raw_ostream {
   }
 
  public:
-  explicit sha256_ostream(llvm::SHA256& sha256)
+  explicit sha256_ostream(tsl::SHA256& sha256)
       : llvm::raw_ostream(/* unbuffered */ false), obj_(sha256) {
     // SetUnbuffered(); // copied from raw_svector_ostream
   }
@@ -1212,15 +1242,15 @@ absl::StatusOr<HsacoResult> CompileToHsaco(
     return xla::Internal("Incompatible compute capability was specified.");
   }
 
-  llvm::SHA256 sha256;
+  tsl::SHA256 sha256;
   sha256_ostream os(sha256);
   llvm::WriteBitcodeToFile(*module, os);
   os.flush();
   auto bitcode_size = os.bitcode_size();
 
-  sha256.update(comp_c->gcn_arch_name());
+  sha256.Update(comp_c->gcn_arch_name());
   for (const auto& s : llvm_opts) {
-    sha256.update(s);
+    sha256.Update(s);
   }
   // NOTE: adding module_config_cache_key to the hash, invalidates the
   // persistent file cache.
@@ -1233,15 +1263,14 @@ absl::StatusOr<HsacoResult> CompileToHsaco(
        {static_cast<int32_t>(
             debug_options.xla_gpu_fail_ptx_compilation_on_register_spilling()),
         static_cast<int32_t>(debug_options.xla_backend_optimization_level())}) {
-    sha256.update(llvm::ArrayRef(reinterpret_cast<const uint8_t*>(&param),
-                                 sizeof(param)));
+    sha256.Update(&param, sizeof(param));
   }
 #if XLA_ROCM_ENABLE_HCU
-  sha256.update("hcu");
+  sha256.Update("hcu");
 #else
-  sha256.update("amdgpu");
+  sha256.Update("amdgpu");
 #endif
-  HsacoCache::HashType binary_hash = sha256.final();
+  HsacoCache::HashType binary_hash = sha256.Digest();
 
   HsacoResult compile_result;
   std::string hash_str;
