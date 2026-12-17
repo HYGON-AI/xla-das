@@ -1,0 +1,78 @@
+diff --git a/build/requirements_lock_3_11.txt b/build/requirements_lock_3_11.txt
+index 388e91b..c01cca3 100644
+--- a/build/requirements_lock_3_11.txt
++++ b/build/requirements_lock_3_11.txt
+@@ -4,7 +4,7 @@
+ #
+ #    bazel run //build:requirements.update
+ #
+---index-url https://us-python.pkg.dev/ml-oss-artifacts-published/pypi-mirror/simple
++--index-url https://mirrors.cernet.edu.cn/pypi/web/simple
+ 
+ absl-py==2.3.1 \
+     --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \
+diff --git a/build/requirements_lock_3_12.txt b/build/requirements_lock_3_12.txt
+index 5c2fa69..d8c04c7 100644
+--- a/build/requirements_lock_3_12.txt
++++ b/build/requirements_lock_3_12.txt
+@@ -4,7 +4,7 @@
+ #
+ #    bazel run //build:requirements.update
+ #
+---index-url https://us-python.pkg.dev/ml-oss-artifacts-published/pypi-mirror/simple
++--index-url https://mirrors.cernet.edu.cn/pypi/web/simple
+ 
+ absl-py==2.3.1 \
+     --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \
+diff --git a/build/requirements_lock_3_13.txt b/build/requirements_lock_3_13.txt
+index 1edb901..25f25b2 100644
+--- a/build/requirements_lock_3_13.txt
++++ b/build/requirements_lock_3_13.txt
+@@ -4,7 +4,7 @@
+ #
+ #    bazel run //build:requirements.update
+ #
+---index-url https://us-python.pkg.dev/ml-oss-artifacts-published/pypi-mirror/simple
++--index-url https://mirrors.cernet.edu.cn/pypi/web/simple
+ 
+ absl-py==2.3.1 \
+     --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \
+diff --git a/build/requirements_lock_3_13_ft.txt b/build/requirements_lock_3_13_ft.txt
+index 2f76247..aa5b8cb 100644
+--- a/build/requirements_lock_3_13_ft.txt
++++ b/build/requirements_lock_3_13_ft.txt
+@@ -4,7 +4,7 @@
+ #
+ #    bazel run //build:requirements_ft.update
+ #
+---index-url https://us-python.pkg.dev/ml-oss-artifacts-published/pypi-mirror/simple
++--index-url https://mirrors.cernet.edu.cn/pypi/web/simple
+ 
+ absl-py==2.3.1 \
+     --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \
+diff --git a/build/requirements_lock_3_14.txt b/build/requirements_lock_3_14.txt
+index 0716d39..20fbd67 100644
+--- a/build/requirements_lock_3_14.txt
++++ b/build/requirements_lock_3_14.txt
+@@ -4,7 +4,7 @@
+ #
+ #    bazel run //build:requirements.update
+ #
+---index-url https://us-python.pkg.dev/ml-oss-artifacts-published/pypi-mirror/simple
++--index-url https://mirrors.cernet.edu.cn/pypi/web/simple
+ 
+ absl-py==2.3.1 \
+     --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \
+diff --git a/build/requirements_lock_3_14_ft.txt b/build/requirements_lock_3_14_ft.txt
+index 0701102..347b1f9 100644
+--- a/build/requirements_lock_3_14_ft.txt
++++ b/build/requirements_lock_3_14_ft.txt
+@@ -4,7 +4,7 @@
+ #
+ #    bazel run //build:requirements_ft.update
+ #
+---index-url https://us-python.pkg.dev/ml-oss-artifacts-published/pypi-mirror/simple
++--index-url https://mirrors.cernet.edu.cn/pypi/web/simple
+ 
+ absl-py==2.3.1 \
+     --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \

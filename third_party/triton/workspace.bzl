@@ -1,4 +1,5 @@
 # Copyright 2026 The OpenXLA Authors. All Rights Reserved.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -16,7 +17,6 @@
 """Provides the repository macro to import Triton."""
 
 load("//third_party:repo.bzl", "tf_mirror_urls")
-load("//third_party/triton:common/series.bzl", "common_patch_list")
 load(
     "//third_party/triton:intel_xpu/workspace.bzl",
     "XPU_TRITON_COMMIT",
@@ -69,12 +69,14 @@ triton_archive = repository_rule(
 def repo():
     """Imports Triton."""
 
-    TRITON_COMMIT = "a77e7c793abc0d0c923a9afb275058e2fe57a198"
-    TRITON_SHA256 = "140be1b8eedcef0dd495b2d5a0dab413ce67894bfd251c455d2d601b242d3315"
+    TRITON_COMMIT = "16adea467b6892a5625ccfbd38568f021326ea48"
+    TRITON_SHA256 = "dfc3e5d0b0d38b62b1374932ac240fbf1b19c57e2e1b80c7aadc579e6c6b2317"
     triton_archive(
         name = "triton",
         sha256 = TRITON_SHA256,
-        strip_prefix = "triton-" + TRITON_COMMIT,
-        urls = tf_mirror_urls("https://github.com/triton-lang/triton/archive/{}.tar.gz".format(TRITON_COMMIT)),
-        patch_file = common_patch_list + oss_only_patch_list,
+        strip_prefix = "triton-das-" + TRITON_COMMIT,
+        urls = tf_mirror_urls("https://github.com/HYGON-AI/triton-das/archive/{}.tar.gz".format(TRITON_COMMIT)),
+        patch_file = [
+            "//third_party/triton:common/hcu-adaptation.patch",
+        ],
     )

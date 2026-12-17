@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2015 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -34,6 +38,7 @@ limitations under the License.
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/platform/logging.h"
+#include "xla/tsl/util/env_var.h"
 
 namespace stream_executor {
 namespace gpu {
@@ -104,6 +109,18 @@ hipfftType ROCMFftType(fft::Type type) {
     default:
       LOG(FATAL) << "Invalid value of fft::Type.";
   }
+}
+
+bool ShouldCopyFftInput() {
+  bool copy_input = false;
+  absl::Status status = tsl::ReadBoolFromEnvVar(
+      "XLA_ROCM_FFT_COPY_INPUT", /*default_val=*/false, &copy_input);
+  if (!status.ok()) {
+    LOG_FIRST_N(WARNING, 1)
+        << "Ignoring XLA_ROCM_FFT_COPY_INPUT: " << status.message();
+    return false;
+  }
+  return copy_input;
 }
 
 // Associates the given stream with the given rocFFT plan.
@@ -314,6 +331,14 @@ absl::Status ROCMFftPlan::UpdateScratchAllocator(
 
 ROCMFftPlan::~ROCMFftPlan() { wrap::hipfftDestroy(parent_, plan_); }
 
+// hipFFT can overwrite out-of-place C2R and Z2D inputs, so always copy them.
+bool ROCMFftPlan::CopiesInputForSafety() const {
+  if (!IsInitialized()) {
+    return false;
+  }
+  return (fft_type_ == fft::Type::kC2R || fft_type_ == fft::Type::kZ2D);
+}
+
 int ROCMFftPlan::GetFftDirection() const {
   if (!IsInitialized()) {
     LOG(FATAL) << "Try to get fft direction before initialization.";
@@ -378,28 +403,29 @@ bool ROCMFft::DoFftInternal(Stream* stream, fft::Plan* plan, FuncT hipfftExec,
     return false;
   }
 
-  // As per rocFFT documentation, input buffers may be overwritten during
-  // execution of the C2R / D2Z transforms, even if the transform is not
-  // in-place.
-  // see rocFFT issue #298 for more info
-  //
-  // Same seems to apply for the R2C / Z2D transforms, as reported in
-  // see ROCm TF issue # 1150
-  //
-  // Hence for all those transforms, copy the input buffer
   DeviceAddress<InputT> input_maybe_copy = input;
-  if (input.opaque() != output->opaque() && (input.size() > 0)) {
-    auto *allocator = rocm_fft_plan->GetScratchAllocator();
-    if (allocator) {
-      auto allocated = allocator->AllocateBytes(input.size());
-      if (allocated.ok()) {
-        if (stream->Memcpy(&allocated.value(), input, input.size()).ok()) {
-          input_maybe_copy = DeviceAddress<InputT>(allocated.value());
-        } else {
-          LOG(ERROR) << "failed to copy input buffer for rocFFT.";
-        }
-      }
+  if (input.opaque() != output->opaque() && input.size() > 0 &&
+      (rocm_fft_plan->CopiesInputForSafety() || ShouldCopyFftInput())) {
+    auto* allocator = rocm_fft_plan->GetScratchAllocator();
+    if (allocator == nullptr) {
+      LOG(ERROR) << "FFT input copy requires a scratch allocator.";
+      return false;
     }
+    auto allocated = allocator->AllocateBytes(input.size());
+    if (!allocated.ok()) {
+      LOG(ERROR) << "Failed to allocate FFT input copy: " << allocated.status();
+      return false;
+    }
+    if (allocated->is_null()) {
+      LOG(ERROR) << "FFT scratch allocator returned a null input buffer.";
+      return false;
+    }
+    absl::Status status = stream->Memcpy(&*allocated, input, input.size());
+    if (!status.ok()) {
+      LOG(ERROR) << "Failed to copy FFT input: " << status;
+      return false;
+    }
+    input_maybe_copy = DeviceAddress<InputT>(*allocated);
   }
 
   InputT *ip = const_cast<InputT *>(GpuMemory(input_maybe_copy));

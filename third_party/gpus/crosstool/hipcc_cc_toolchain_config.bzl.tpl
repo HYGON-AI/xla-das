@@ -1,4 +1,5 @@
 # Copyright 2026 The TensorFlow Authors. All Rights Reserved.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -1136,6 +1137,7 @@ def _impl(ctx):
     # Construct full paths - config_rocm_hipcc is in external workspace
     _workspace_prefix = hipcc_workspace_prefix()
     _rocm_path = _workspace_prefix + "/" + _hipcc_config.rocm_root
+    _hip_compiler_path = ctx.attr.clang_compiler_path or ctx.attr.hip_compiler_path
 
     rocm_hipcc_feature = feature(
         name = "rocm_hipcc",
@@ -1146,7 +1148,7 @@ def _impl(ctx):
                 env_entries = [
                     env_entry(
                         key = "HIPCC_PATH",
-                        value = _workspace_prefix + "/" + _hipcc_config.hipcc_path,
+                        value = _hip_compiler_path,
                     ),
                     env_entry(
                         key = "ROCM_PATH",
@@ -1273,6 +1275,7 @@ cc_toolchain_config = rule(
         "linker_bin_path": attr.string(),
         "action_env": attr.string_dict(),
         "clang_compiler_path": attr.string(),
+        "hip_compiler_path": attr.string(),
     },
     provides = [CcToolchainConfigInfo],
 )

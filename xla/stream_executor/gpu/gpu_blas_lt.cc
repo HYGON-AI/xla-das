@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2023 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -308,28 +312,29 @@ DataType GetScaleType(DataType c_type, ComputationType computation_type) {
 absl::Status BlasLt::MatmulPlan::SetCachedAlgorithm(size_t algorithm_idx,
                                                     size_t max_algorithm_count,
                                                     size_t max_workspace_size) {
-  bool cache_dirty = false;
   // We drop the cache even if max_algorithm_count < cached_algorithm_count_
   // or max_workspace_size < cached_workspace_size_ since the list of the
   // algorithms may be different in these cases.
   if (cached_algorithms_.empty() ||
       cached_algorithm_count_ != max_algorithm_count ||
       cached_workspace_size_ != max_workspace_size) {
-    ABSL_ASSIGN_OR_RETURN(cached_algorithms_,
-                     GetAlgorithms(max_algorithm_count, max_workspace_size));
+    cached_algorithm_idx_.reset();
+    ABSL_ASSIGN_OR_RETURN(
+        cached_algorithms_,
+        GetAlgorithms(max_algorithm_count, max_workspace_size));
     cached_algorithm_count_ = max_algorithm_count;
     cached_workspace_size_ = max_workspace_size;
-    cache_dirty = true;
   }
   // SetAlgorithm could be expensive, e.g., for GroupedMatmulPlan.
-  if (cache_dirty || cached_algorithm_idx_ != algorithm_idx) {
+  if (cached_algorithm_idx_ != algorithm_idx) {
     if (algorithm_idx >= cached_algorithms_.size()) {
       return absl::InternalError(
           absl::StrFormat("Algorithm index is out of range: %zu >= %zu",
-                          algorithm_idx, cached_algorithm_count_));
+                          algorithm_idx, cached_algorithms_.size()));
     }
+    cached_algorithm_idx_.reset();
+    ABSL_RETURN_IF_ERROR(SetAlgorithm(cached_algorithms_[algorithm_idx]));
     cached_algorithm_idx_ = algorithm_idx;
-    return SetAlgorithm(cached_algorithms_[algorithm_idx]);
   }
   return absl::OkStatus();
 }
@@ -338,15 +343,14 @@ absl::StatusOr<BlasLt::MatmulPlan*> BlasLt::GetOrCreateMatmulPlanWithAlgorithm(
     const std::string& key, PlanCreateFunc create, size_t algorithm_idx,
     size_t num_algorithms, size_t max_workspace_size) {
   absl::MutexLock lock(plan_cache_mu_);
-  auto res = plan_cache_.emplace(key, MatmulPlanPtr{});
-  // New entry inserted: always create a new matmul plan if key is empty,
-  // this is used by command_buffer_thunk test.
-  if (res.second || key.empty()) {
+  auto it = plan_cache_.find(key);
+  if (it == plan_cache_.end() || key.empty()) {
     VLOG(2) << "Creating a plan for: " << key;
-    ABSL_ASSIGN_OR_RETURN(res.first->second, create());
+    ABSL_ASSIGN_OR_RETURN(MatmulPlanPtr created, create());
+    it = plan_cache_.insert_or_assign(key, std::move(created)).first;
     VLOG(2) << "Plan created: cache size: " << plan_cache_.size();
   }
-  auto plan = res.first->second.get();
+  auto plan = it->second.get();
   ABSL_RETURN_IF_ERROR(plan->SetCachedAlgorithm(algorithm_idx, num_algorithms,
                                            max_workspace_size));
   return plan;
@@ -360,6 +364,17 @@ void BlasLt::ClearMatmulPlanCache() {
 size_t BlasLt::GetMatmulPlanCacheSize() const {
   absl::MutexLock lock(plan_cache_mu_);
   return plan_cache_.size();
+}
+
+size_t GemmConfig::BatchedFp8ScaleWorkspaceSize() const {
+  if (output_layout.batch_size <= 1 || scale_mode != ScaleMode::kTensorScaling ||
+      (!xla::primitive_util::IsF8Type(lhs_layout.dtype) &&
+       !xla::primitive_util::IsF8Type(rhs_layout.dtype))) {
+    return 0;
+  }
+  // Reserve one float per batch for each of the A, B, C and D scales.
+  return xla::RoundUpTo<size_t>(4 * sizeof(float) * output_layout.batch_size,
+                                256);
 }
 
 absl::StatusOr<GemmConfig> GemmConfig::FromProto(
