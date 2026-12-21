@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2024 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -300,9 +304,15 @@ absl::StatusOr<absl::Duration> SolGPUCostModel::IntraNodeAllReduceLatency(
     const int64_t size_bytes, const int num_gpus,
     const int active_nvlink_links) const {
   if (active_nvlink_links <= 0) {
+#if XLA_ROCM_ENABLE_HCU
+    return absl::InvalidArgumentError(
+        "IntraNodeAllReduceLatency requires active NVLink / HSL links "
+        "(got 0). Intra-node collective kernels use P2P symmetric memory.");
+#else
     return absl::InvalidArgumentError(
         "IntraNodeAllReduceLatency requires active NVLink / xGMI links "
         "(got 0). Intra-node collective kernels use P2P symmetric memory.");
+#endif
   }
   if (xla_flag_config_.nvlink_bw_per_lane_gbps <= 0.0) {
     return absl::InvalidArgumentError(

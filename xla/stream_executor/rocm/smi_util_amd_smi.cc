@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2026 The OpenXLA Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -46,7 +50,11 @@ absl::Status SmiError(absl::string_view api, amdsmi_status_t status) {
 amdsmi_status_t InitLibrary() {
   amdsmi_status_t status = amdsmi_init(AMDSMI_INIT_AMD_GPUS);
   if (status == AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    VLOG(1) << "SMI device queries go through hy_smi.";
+#else
     VLOG(1) << "SMI device queries go through amd_smi.";
+#endif
   }
   return status;
 }
@@ -56,7 +64,11 @@ amdsmi_status_t InitLibrary() {
 absl::Status InitSmi() {
   // Caching the raw status, not an absl::Status, keeps this a plain static.
   static const amdsmi_status_t status = InitLibrary();
+#if XLA_ROCM_ENABLE_HCU
+  if (status != AMDSMI_STATUS_SUCCESS) return SmiError("hysmi_init", status);
+#else
   if (status != AMDSMI_STATUS_SUCCESS) return SmiError("amdsmi_init", status);
+#endif
   return absl::OkStatus();
 }
 
@@ -64,7 +76,11 @@ absl::StatusOr<std::vector<SmiDeviceHandle>> EnumerateDevices() {
   uint32_t num_sockets = 0;
   if (amdsmi_status_t status = amdsmi_get_socket_handles(&num_sockets, nullptr);
       status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    return SmiError("hysmi_get_socket_handles", status);
+#else
     return SmiError("amdsmi_get_socket_handles", status);
+#endif
   }
 
   if (num_sockets == 0) return std::vector<SmiDeviceHandle>();
@@ -73,7 +89,11 @@ absl::StatusOr<std::vector<SmiDeviceHandle>> EnumerateDevices() {
   if (amdsmi_status_t status =
           amdsmi_get_socket_handles(&num_sockets, sockets.data());
       status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    return SmiError("hysmi_get_socket_handles", status);
+#else
     return SmiError("amdsmi_get_socket_handles", status);
+#endif
   }
 
   // A socket that cannot be read is skipped rather than failing the whole
@@ -84,8 +104,13 @@ absl::StatusOr<std::vector<SmiDeviceHandle>> EnumerateDevices() {
     if (amdsmi_status_t status =
             amdsmi_get_processor_handles(socket, &num_processors, nullptr);
         status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+      VLOG(2) << "Skipping socket: "
+              << SmiError("hysmi_get_processor_handles", status).message();
+#else
       VLOG(2) << "Skipping socket: "
               << SmiError("amdsmi_get_processor_handles", status).message();
+#endif
       continue;
     }
     if (num_processors == 0) continue;
@@ -94,8 +119,13 @@ absl::StatusOr<std::vector<SmiDeviceHandle>> EnumerateDevices() {
     if (amdsmi_status_t status = amdsmi_get_processor_handles(
             socket, &num_processors, processors.data());
         status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+      VLOG(2) << "Skipping socket: "
+              << SmiError("hysmi_get_processor_handles", status).message();
+#else
       VLOG(2) << "Skipping socket: "
               << SmiError("amdsmi_get_processor_handles", status).message();
+#endif
       continue;
     }
 
@@ -125,13 +155,24 @@ absl::StatusOr<SmiDeviceHandle> FindDevice(const BdfComponents& target_bdf) {
   amdsmi_processor_handle handle = nullptr;
   amdsmi_status_t status = amdsmi_get_processor_handle_from_bdf(bdf, &handle);
   if (status == AMDSMI_STATUS_NOT_FOUND || handle == nullptr) {
+#if XLA_ROCM_ENABLE_HCU
+    return absl::NotFoundError(
+        absl::StrFormat("hy_smi exposes no device with BDF %04x:%02x:%02x.%x",
+                        target_bdf.domain, target_bdf.bus, target_bdf.device,
+                        target_bdf.function));
+#else
     return absl::NotFoundError(
         absl::StrFormat("amd_smi exposes no device with BDF %04x:%02x:%02x.%x",
                         target_bdf.domain, target_bdf.bus, target_bdf.device,
                         target_bdf.function));
+#endif
   }
   if (status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    return SmiError("hysmi_get_processor_handle_from_bdf", status);
+#else
     return SmiError("amdsmi_get_processor_handle_from_bdf", status);
+#endif
   }
 
   return ToDeviceHandle(handle);
@@ -142,7 +183,11 @@ absl::StatusOr<PcieLinkStatus> QueryPcieLinkStatus(SmiDeviceHandle device) {
   if (amdsmi_status_t status =
           amdsmi_get_pcie_info(ToProcessorHandle(device), &pcie_info);
       status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    return SmiError("hysmi_get_pcie_info", status);
+#else
     return SmiError("amdsmi_get_pcie_info", status);
+#endif
   }
 
   // amdsmi.h documents pcie_metric.pcie_speed as "current PCIe speed in MT/s",
@@ -156,7 +201,11 @@ absl::StatusOr<uint64_t> QueryHiveId(SmiDeviceHandle device) {
   if (amdsmi_status_t status =
           amdsmi_get_xgmi_info(ToProcessorHandle(device), &xgmi_info);
       status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    return SmiError("hysmi_get_hsl_info", status);
+#else
     return SmiError("amdsmi_get_xgmi_info", status);
+#endif
   }
   return xgmi_info.xgmi_hive_id;
 }
@@ -168,7 +217,11 @@ absl::StatusOr<bool> IsXgmiPeer(SmiDeviceHandle src, SmiDeviceHandle dst) {
   if (amdsmi_status_t status = amdsmi_topo_get_link_type(
           ToProcessorHandle(src), ToProcessorHandle(dst), &hops, &link_type);
       status != AMDSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    return SmiError("hysmi_topo_get_link_type", status);
+#else
     return SmiError("amdsmi_topo_get_link_type", status);
+#endif
   }
   return link_type == AMDSMI_LINK_TYPE_XGMI;
 }
