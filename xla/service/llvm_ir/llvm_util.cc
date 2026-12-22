@@ -67,6 +67,7 @@ limitations under the License.
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "tsl/profiler/lib/scoped_annotation.h"
 #include "xla/layout_util.h"
 #include "xla/literal.h"
 #include "xla/primitive_util.h"
@@ -80,7 +81,6 @@ limitations under the License.
 #include "xla/tsl/platform/logging.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/profiler/lib/scoped_annotation.h"
 
 namespace xla {
 namespace llvm_ir {
@@ -699,6 +699,31 @@ void SetAllowContractOnFpArithmetic(llvm::Module& module) {
           opcode == llvm::Instruction::FSub ||
           opcode == llvm::Instruction::FMul) {
         instruction.setHasAllowContract(true);
+      }
+    }
+  }
+}
+
+void SinkContractableFMulToFAddFSub(llvm::Module& module) {
+  for (llvm::Function& function : module) {
+    for (llvm::Instruction& instruction : llvm::instructions(function)) {
+      const unsigned opcode = instruction.getOpcode();
+      if ((opcode != llvm::Instruction::FAdd &&
+           opcode != llvm::Instruction::FSub) ||
+          !instruction.hasAllowContract()) {
+        continue;
+      }
+      for (llvm::Value* operand : instruction.operands()) {
+        auto* fmul = llvm::dyn_cast<llvm::BinaryOperator>(operand);
+        // `fmul` is an operand of `instruction` and has exactly one use, so it
+        // dominates and (being in the same block) precedes `instruction`.
+        // Moving it forward therefore never disturbs the iteration above.
+        if (fmul != nullptr && fmul->getOpcode() == llvm::Instruction::FMul &&
+            fmul->hasAllowContract() && fmul->hasOneUse() &&
+            fmul->getParent() == instruction.getParent() &&
+            fmul->getNextNode() != &instruction) {
+          fmul->moveBefore(instruction.getIterator());
+        }
       }
     }
   }

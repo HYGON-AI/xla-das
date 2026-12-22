@@ -226,7 +226,7 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
 
   if (IsCublasLtMatmul(instr) || IsCublasLtMatmulF8(instr)) {
     ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_config,
-                     instr.backend_config<GpuBackendConfig>());
+                          instr.backend_config<GpuBackendConfig>());
     const GemmBackendConfig& backend_config = gpu_config.gemm_backend_config();
 
     ABSL_ASSIGN_OR_RETURN(
@@ -236,12 +236,13 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
             target_config().device_description.gpu_compute_capability()));
 
     ABSL_ASSIGN_OR_RETURN(BlasLt::Epilogue epilogue,
-                     AsBlasLtEpilogue(backend_config.epilogue()));
+                          AsBlasLtEpilogue(backend_config.epilogue()));
 
-    ABSL_ASSIGN_OR_RETURN(BlasLt * blas_lt, se::gpu::BlasLt::Get(stream_executor()));
+    ABSL_ASSIGN_OR_RETURN(BlasLt * blas_lt,
+                          se::gpu::BlasLt::Get(stream_executor()));
 
     ABSL_ASSIGN_OR_RETURN(BlasLt::MatmulPlanPtr plan,
-                     blas_lt->GetMatmulPlan(gemm_config, epilogue));
+                          blas_lt->GetMatmulPlan(gemm_config, epilogue));
 
     const Shape& output_shape = instr.shape();
     if (!output_shape.IsTuple() || output_shape.tuple_shapes().empty()) {
@@ -258,7 +259,7 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
     }
 
     ABSL_ASSIGN_OR_RETURN(std::vector<BlasLt::MatmulAlgorithm> algorithms,
-                     plan->GetAlgorithms(max_algorithms, workspace_size));
+                          plan->GetAlgorithms(max_algorithms, workspace_size));
     int num_algorithms = algorithms.size();
     std::vector<std::unique_ptr<BackendConfig>> configs;
     configs.reserve(num_algorithms);
@@ -299,7 +300,8 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
       return std::vector<std::unique_ptr<BackendConfig>>();
     }
 
-    ABSL_ASSIGN_OR_RETURN(BlasLt * blas_lt, se::gpu::BlasLt::Get(stream_executor()));
+    ABSL_ASSIGN_OR_RETURN(BlasLt * blas_lt,
+                          se::gpu::BlasLt::Get(stream_executor()));
     auto plan_or =
         blas_lt->GetMatmulPlan(*gemm_config_or, BlasLt::Epilogue::kDefault);
     if (!plan_or.ok()) {
@@ -313,8 +315,9 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
     if (max_algorithms <= 0) {
       max_algorithms = GemmConfig::kNumAlgorithms;
     }
-    ABSL_ASSIGN_OR_RETURN(std::vector<BlasLt::MatmulAlgorithm> algorithms,
-                     (*plan_or)->GetAlgorithms(max_algorithms, workspace_size));
+    ABSL_ASSIGN_OR_RETURN(
+        std::vector<BlasLt::MatmulAlgorithm> algorithms,
+        (*plan_or)->GetAlgorithms(max_algorithms, workspace_size));
     if (algorithms.empty()) {
       LOG(WARNING) << "hipBLASLt MX: no algorithms found for scaled dot.";
       return std::vector<std::unique_ptr<BackendConfig>>();
@@ -332,9 +335,10 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
     return configs;
   } else if (IsCublasLtGroupedMatmul(instr)) {
     ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_config,
-                     instr.backend_config<GpuBackendConfig>());
+                          instr.backend_config<GpuBackendConfig>());
 
-    ABSL_ASSIGN_OR_RETURN(BlasLt * blas_lt, se::gpu::BlasLt::Get(stream_executor()));
+    ABSL_ASSIGN_OR_RETURN(BlasLt * blas_lt,
+                          se::gpu::BlasLt::Get(stream_executor()));
 
     int64_t workspace_size;
     const GroupedGemmBackendConfig& grouped_config =
@@ -349,10 +353,11 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
             target_config().device_description.gpu_compute_capability()));
 
     ABSL_ASSIGN_OR_RETURN(BlasLt::Epilogue epilogue,
-                     AsBlasLtEpilogue(backend_config.epilogue()));
+                          AsBlasLtEpilogue(backend_config.epilogue()));
 
-    ABSL_ASSIGN_OR_RETURN(BlasLt::MatmulPlanPtr plan,
-                     blas_lt->GetMatmulPlan(grouped_gemm_config, epilogue));
+    ABSL_ASSIGN_OR_RETURN(
+        BlasLt::MatmulPlanPtr plan,
+        blas_lt->GetMatmulPlan(grouped_gemm_config, epilogue));
 
     const Shape& output_shape = instr.shape();
     if (!output_shape.IsTuple() || output_shape.tuple_shapes().empty()) {
@@ -368,7 +373,7 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
     }
 
     ABSL_ASSIGN_OR_RETURN(std::vector<BlasLt::MatmulAlgorithm> algorithms,
-                     plan->GetAlgorithms(max_algorithms, workspace_size));
+                          plan->GetAlgorithms(max_algorithms, workspace_size));
     int num_algorithms = algorithms.size();
     std::vector<std::unique_ptr<BackendConfig>> configs;
     configs.reserve(num_algorithms);
@@ -395,7 +400,16 @@ HipblasLtBackend::GetDefaultConfig(const HloInstruction& instr) {
   auto config = std::make_unique<BackendConfig>();
   auto* gemm_key = config->mutable_gemm();
   gemm_key->set_algorithm(0);
-  if (IsCublasLtMatmul(instr) || IsCublasLtMatmulF8(instr)) {
+  // Standard GEMMs were already lowered into custom calls with a workspace
+  // buffer tuple by GemmRewriter, so we can preserve that allocated workspace
+  // size. In contrast, scaled-dot GEMMs enter this pass as a fusion and are
+  // only lowered to a custom call in ApplyConfig(), so they do not yet have a
+  // workspace buffer in their shape. MX scaled dots on ROCm are currently
+  // supported on gfx950, so we use kGFX950Workspace (matching
+  // GetSupportedConfigs).
+  if (GetScaledDotFromFusion(instr) != nullptr) {
+    gemm_key->set_autotune_workspace_size(GemmConfig::kGFX950Workspace);
+  } else if (IsCublasLtMatmul(instr) || IsCublasLtMatmulF8(instr)) {
     int64_t workspace_size = GemmConfig::kDefaultWorkspace;
     if (instr.shape().IsTuple() && !instr.shape().tuple_shapes().empty()) {
       const Shape& workspace_shape = instr.shape().tuple_shapes().back();
@@ -406,6 +420,9 @@ HipblasLtBackend::GetDefaultConfig(const HloInstruction& instr) {
       }
     }
     gemm_key->set_autotune_workspace_size(workspace_size);
+  } else if (instr.shape().IsTuple() && !instr.shape().tuple_shapes().empty()) {
+    gemm_key->set_autotune_workspace_size(
+        ShapeUtil::ByteSizeOf(instr.shape().tuple_shapes().back()));
   }
   return config;
 }
@@ -420,7 +437,7 @@ absl::Status HipblasLtBackend::ApplyConfig(HloInstruction& instr,
 
   if (IsCublasLtMatmul(instr) || IsCublasLtMatmulF8(instr)) {
     ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_config,
-                     instr.backend_config<GpuBackendConfig>());
+                          instr.backend_config<GpuBackendConfig>());
     GemmBackendConfig& backend_config =
         *gpu_config.mutable_gemm_backend_config();
     backend_config.set_selected_algorithm(gemm_key.algorithm());
@@ -522,7 +539,7 @@ absl::Status HipblasLtBackend::ApplyConfig(HloInstruction& instr,
     return parent->ReplaceInstruction(&instr, gte);
   } else if (IsCublasLtGroupedMatmul(instr)) {
     ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_config,
-                     instr.backend_config<GpuBackendConfig>());
+                          instr.backend_config<GpuBackendConfig>());
     GemmBackendConfig* backend_config =
         gpu_config.mutable_grouped_gemm_backend_config()
             ->mutable_gemm_backend_config();

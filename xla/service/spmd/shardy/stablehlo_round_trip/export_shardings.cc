@@ -32,6 +32,7 @@ limitations under the License.
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/AffineMap.h"
@@ -62,6 +63,7 @@ limitations under the License.
 #include "xla/hlo/ir/mesh_and_axis.h"
 #include "xla/hlo/ir/named_sharding.h"
 #include "xla/hlo/translate/mhlo_to_hlo/type_to_shape.h"
+#include "xla/mlir_hlo/utils/unregistered_attributes.h"
 #include "xla/service/spmd/shardy/constants.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
@@ -108,6 +110,8 @@ void exportFunc(FuncOp funcOp, const SymbolTable& symbolTable,
       };
   std::function<MeshAttr(TensorShardingAttr)> getMeshAttr =
       [&](TensorShardingAttr sharding) {
+        CHECK(sharding) << "null sharding while exporting func @"
+                        << funcOp.getSymName().str();
         return sharding.getMesh(symbolTable);
       };
 
@@ -209,6 +213,57 @@ void exportFunc(FuncOp funcOp, const SymbolTable& symbolTable,
   });
 }
 
+void exportModuleShardingMetadata(ModuleOp moduleOp,
+                                  const SymbolTable& symbolTable,
+                                  OpBuilder& builder, bool enableHloShardingV3,
+                                  bool simplifyReplicatedShardings) {
+  auto getStringAttr = [&](const HloSharding& hloSharding) {
+    return builder.getStringAttr(
+        hloSharding.ToString(/*include_metadata=*/true));
+  };
+  auto toHloSharding = [&](TensorShardingAttr sdySharding) {
+    return convertToHloSharding(
+        sdySharding,
+        [&](TensorShardingAttr sharding) {
+          return sharding.getMesh(symbolTable);
+        },
+        /*manualAxes=*/{}, enableHloShardingV3, simplifyReplicatedShardings);
+  };
+
+  if (auto paramShardingsAttr =
+          moduleOp->getAttrOfType<mlir::sdy::TensorShardingPerValueAttr>(
+              mlir::sdy::kParametersShardingsAttr)) {
+    SmallVector<mlir::Attribute> paramShardingAttrs;
+    paramShardingAttrs.reserve(paramShardingsAttr.size());
+    for (TensorShardingAttr sdySharding : paramShardingsAttr.getShardings()) {
+      paramShardingAttrs.push_back(getStringAttr(toHloSharding(sdySharding)));
+    }
+    moduleOp->setAttr(xla::kMhloSpmdParametersShardings,
+                      builder.getArrayAttr(paramShardingAttrs));
+    moduleOp->removeAttr(mlir::sdy::kParametersShardingsAttr);
+  }
+
+  if (auto outputShardingsAttr =
+          moduleOp->getAttrOfType<mlir::sdy::TensorShardingPerValueAttr>(
+              mlir::sdy::kOutputShardingsAttr)) {
+    ArrayRef<TensorShardingAttr> sdyShardings =
+        outputShardingsAttr.getShardings();
+    HloSharding outputSharding = [&]() {
+      if (sdyShardings.size() == 1) {
+        return toHloSharding(sdyShardings.front());
+      }
+      std::vector<HloSharding> outputHloShardings;
+      outputHloShardings.reserve(sdyShardings.size());
+      llvm::transform(sdyShardings, std::back_inserter(outputHloShardings),
+                      toHloSharding);
+      return HloSharding::FlatTuple(std::move(outputHloShardings));
+    }();
+    moduleOp->setAttr(xla::kMhloSpmdOutputSharding,
+                      getStringAttr(outputSharding));
+    moduleOp->removeAttr(mlir::sdy::kOutputShardingsAttr);
+  }
+}
+
 class ExportStablehloShardingsPass
     : public PassWrapper<ExportStablehloShardingsPass,
                          OperationPass<ModuleOp>> {
@@ -246,38 +301,19 @@ class ExportStablehloShardingsPass
 
     auto builder = OpBuilder::atBlockBegin(&moduleOp.getBodyRegion().front());
 
+    exportModuleShardingMetadata(moduleOp, symbolTable, builder,
+                                 enableHloShardingV3,
+                                 simplifyReplicatedShardings);
+
     for (auto funcOp : moduleOp.getOps<FuncOp>()) {
       exportFunc(funcOp, symbolTable, builder, addMissingShardingToControlFlow,
                  enableHloShardingV3, simplifyReplicatedShardings,
                  clearReverseOpSharding);
     }
 
-    moduleOp.walk([&](stablehlo::CustomCallOp customCall) {
-      // StableHLO doesn't have an equivalent of `erf` and `topk` ops.
-      // If they have a sharding annotation, we need to move it into
-      // `mhlo.attributes`, which StableHLO->MHLO conversion would lift back up.
-      StringRef callTargetName = customCall.getCallTargetName();
-      if (callTargetName != "mhlo.erf" && callTargetName != "mhlo.topk") {
-        return;
-      }
-      // TODO(bartchr): refactor `addFrontendAttribute` to take a key for the
-      // dictionary attribute. Then can re-use the logic instead of duplicating
-      // it here for `kMhloAttributesAttr`.
-      if (auto sdySharding =
-              customCall->getAttrOfType<StringAttr>(kXlaShardingAttr)) {
-        customCall->removeAttr(kXlaShardingAttr);
-        SmallVector<mlir::NamedAttribute> newAttributes(
-            customCall->getAttrOfType<DictionaryAttr>(kMhloAttributesAttr)
-                .getValue());
-        newAttributes.push_back(
-            builder.getNamedAttr(kXlaShardingAttr, sdySharding));
-        customCall->setAttr(kMhloAttributesAttr,
-                            builder.getDictionaryAttr(newAttributes));
-      }
-    });
     // Collect all used mesh names from StableHLO attributes
     llvm::DenseSet<StringRef> usedMeshNames;
-    auto collectMeshesFromReplicaGroups = [&](auto op) {
+    auto collectMeshesFromReplicaGroups = [&](Operation* op) {
       if (auto attr = op->getAttr("replica_groups")) {
         if (auto rgv3 =
                 mlir::dyn_cast<stablehlo::ReplicaGroupMeshAxesAttr>(attr)) {
@@ -292,17 +328,34 @@ class ExportStablehloShardingsPass
       }
     };
 
-    moduleOp.walk(
-        [&](stablehlo::AllGatherOp op) { collectMeshesFromReplicaGroups(op); });
-    moduleOp.walk(
-        [&](stablehlo::AllReduceOp op) { collectMeshesFromReplicaGroups(op); });
-    moduleOp.walk([&](stablehlo::ReduceScatterOp op) {
-      collectMeshesFromReplicaGroups(op);
-    });
-    moduleOp.walk(
-        [&](stablehlo::AllToAllOp op) { collectMeshesFromReplicaGroups(op); });
-    moduleOp.walk([&](stablehlo::CollectiveBroadcastOp op) {
-      collectMeshesFromReplicaGroups(op);
+    moduleOp.walk([&](Operation* op) {
+      if (auto customCall = mlir::dyn_cast<stablehlo::CustomCallOp>(op)) {
+        // StableHLO doesn't have an equivalent of `erf` and `topk` ops.
+        // If they have a sharding annotation, we need to move it into
+        // `mhlo.attributes`, which StableHLO->MHLO conversion would lift back
+        // up.
+        StringRef callTargetName = customCall.getCallTargetName();
+        if (callTargetName == "mhlo.erf" || callTargetName == "mhlo.topk") {
+          // TODO(bartchr): refactor `addFrontendAttribute` to take a key for
+          // the dictionary attribute. Then can re-use the logic instead of
+          // duplicating it here for `kMhloAttributesAttr`.
+          if (auto sdySharding =
+                  customCall->getAttrOfType<StringAttr>(kXlaShardingAttr)) {
+            customCall->removeAttr(kXlaShardingAttr);
+            SmallVector<mlir::NamedAttribute> newAttributes(
+                customCall->getAttrOfType<DictionaryAttr>(kMhloAttributesAttr)
+                    .getValue());
+            newAttributes.push_back(
+                builder.getNamedAttr(kXlaShardingAttr, sdySharding));
+            customCall->setAttr(kMhloAttributesAttr,
+                                builder.getDictionaryAttr(newAttributes));
+          }
+        }
+      } else if (mlir::isa<stablehlo::AllGatherOp, stablehlo::AllReduceOp,
+                           stablehlo::ReduceScatterOp, stablehlo::AllToAllOp,
+                           stablehlo::CollectiveBroadcastOp>(op)) {
+        collectMeshesFromReplicaGroups(op);
+      }
     });
 
     // Remove all mesh symbols that are not used
@@ -386,6 +439,19 @@ NamedSharding convertToNamedSharding(
     std::function<MeshAttr(TensorShardingAttr)> getMeshAttr,
     ArrayRef<StringAttr> manualAxes, bool simplifyReplicatedShardings) {
   MeshAttr sdyMesh = getMeshAttr(sdySharding);
+  // If simplifyReplicatedShardings is enabled, we convert fully replicated,
+  // closed, non-manual, and non-unreduced shardings to
+  // NamedSharding::Replicate(), which is represented as "{mesh[], replicated}".
+  // We do this only during the final export at the end of ShardyXLA pass to
+  // make the final HLO strings much shorter and more human-readable. We must
+  // NOT do this during the initial MLIR-to-HLO export, because preserving the
+  // rank and open/closed dimension states is required for Shardy verification
+  // passes.
+  if (simplifyReplicatedShardings && sdySharding.isFullyReplicated() &&
+      sdySharding.isFullyClosed() && sdySharding.getUnreducedAxes().empty() &&
+      manualAxes.empty() && sdyMesh.getDeviceIds().empty()) {
+    return NamedSharding::Replicate();
+  }
   // If there are no axes, convert to:
   // - maximal sharding if the mesh has a device id
   // - else replicated sharding
@@ -402,20 +468,6 @@ NamedSharding convertToNamedSharding(
           NamedSharding::DimensionSharding({}, dimSharding.getIsClosed()));
     }
     return NamedSharding(Mesh(), dimShardings);
-  }
-
-  // If simplifyReplicatedShardings is enabled, we convert fully replicated,
-  // closed, non-manual, and non-unreduced shardings to
-  // NamedSharding::Replicate(), which is represented as "{mesh[], replicated}".
-  // We do this only during the final export at the end of ShardyXLA pass to
-  // make the final HLO strings much shorter and more human-readable. We must
-  // NOT do this during the initial MLIR-to-HLO export, because preserving the
-  // rank and open/closed dimension states is required for Shardy verification
-  // passes.
-  if (simplifyReplicatedShardings && sdySharding.isFullyReplicated() &&
-      sdySharding.isFullyClosed() && sdySharding.getUnreducedAxes().empty() &&
-      manualAxes.empty()) {
-    return NamedSharding::Replicate();
   }
 
   std::vector<int64_t> axisSizes;
@@ -523,11 +575,6 @@ HloSharding convertToHloSharding(
   if (mesh.getAxes().size() == manualAxes.size()) {
     return HloSharding::Manual();
   }
-  // TODO(b/438306205): Remove this check once we support both unreduced and
-  // manual axes in subgroup sharding.
-  CHECK(sdySharding.getUnreducedAxes().empty() || manualAxes.empty())
-      << "Only one of unreduced and manual axes can be present: "
-      << mlir::sdy::attributeToString(sdySharding);
 
   // Iterate the dim shardings.
   for (auto [index, dimSharding] :

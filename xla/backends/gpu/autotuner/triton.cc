@@ -26,7 +26,6 @@ limitations under the License.
 #include <variant>
 #include <vector>
 
-#include "google/protobuf/any.pb.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -38,6 +37,7 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "google/protobuf/text_format.h"
+#include "triton/Version.h"
 #include "xla/autotuning.pb.h"
 #include "xla/backends/autotuner/codegen_backend.h"
 #include "xla/backends/gpu/autotuner/triton/cost_model_config_optimization.h"
@@ -64,6 +64,7 @@ limitations under the License.
 #include "xla/service/gpu/gpu_float_support.h"
 #include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu/matmul_utils.h"
+#include "xla/service/gpu/mlir_context_pool.h"
 #include "xla/service/gpu/model/triton_emitter_constraints.h"
 #include "xla/service/hlo_cost_analysis.h"
 #include "xla/service/instruction_fusion.h"
@@ -72,7 +73,6 @@ limitations under the License.
 #include "xla/tsl/platform/env.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
-#include "triton/Version.h"
 
 namespace xla {
 namespace gpu {
@@ -95,7 +95,7 @@ bool IsWarpSpecializationAvailable(
 absl::StatusOr<std::vector<CodegenBackend::EstimatedConfig>>
 TritonBackend::GetSupportedConfigsWithEstimates(const HloInstruction& instr) {
   ABSL_ASSIGN_OR_RETURN(std::vector<TritonGemmConfig> gemm_configs,
-                   GetSupportedGemmConfigs(instr));
+                        GetSupportedGemmConfigs(instr));
   if (gemm_configs.empty()) {
     return std::vector<CodegenBackend::EstimatedConfig>();
   }
@@ -106,10 +106,13 @@ TritonBackend::GetSupportedConfigsWithEstimates(const HloInstruction& instr) {
   absl::flat_hash_map<TritonGemmConfig, absl::Duration> estimates_map;
   if (dot_instr != nullptr) {
     const auto* dot = Cast<HloDotInstruction>(dot_instr);
-    ABSL_ASSIGN_OR_RETURN(estimates_map,
-                     EstimateConfigsWithCostModel(
-                         dot, gemm_configs, target_config().device_description,
-                         debug_options(), mlir_context_));
+    ABSL_ASSIGN_OR_RETURN(MlirContextPool::BorrowedObject mlir_context,
+                          mlir_context_pool_->GetOrCreate());
+    ABSL_ASSIGN_OR_RETURN(
+        estimates_map,
+        EstimateConfigsWithCostModel(dot, gemm_configs,
+                                     target_config().device_description,
+                                     debug_options(), mlir_context->get()));
   }
 
   std::vector<CodegenBackend::EstimatedConfig> result;
@@ -131,7 +134,7 @@ TritonBackend::GetSupportedConfigsWithEstimates(const HloInstruction& instr) {
 absl::StatusOr<std::vector<std::unique_ptr<BackendConfig>>>
 TritonBackend::GetSupportedConfigs(const HloInstruction& instr) {
   ABSL_ASSIGN_OR_RETURN(std::vector<TritonGemmConfig> gemm_configs,
-                   GetSupportedGemmConfigs(instr));
+                        GetSupportedGemmConfigs(instr));
   std::vector<std::unique_ptr<BackendConfig>> configs;
   configs.reserve(gemm_configs.size());
   for (const auto& gemm_config : gemm_configs) {
@@ -148,7 +151,7 @@ TritonBackend::GetSupportedGemmConfigs(const HloInstruction& instr) {
     return std::vector<TritonGemmConfig>();
   }
   ABSL_ASSIGN_OR_RETURN(std::vector<TritonGemmConfig> overridden_configs,
-                   GetOverriddenConfigs(&instr));
+                        GetOverriddenConfigs(&instr));
   if (!overridden_configs.empty()) {
     return overridden_configs;
   }
@@ -197,9 +200,11 @@ TritonBackend::GetSupportedConfigsForDot(const HloInstruction* instr) {
         search_space.GenerateConfigs(autotune_warp_specialization);
     std::vector<TritonGemmConfig> candidate_configs =
         search_space.OptimizeConfigSet(all_configs, default_configs);
+    ABSL_ASSIGN_OR_RETURN(MlirContextPool::BorrowedObject mlir_context,
+                          mlir_context_pool_->GetOrCreate());
     return OptimizeConfigsWithCostModel(dot, all_configs, candidate_configs,
                                         target_config().device_description,
-                                        debug_options(), mlir_context_);
+                                        debug_options(), mlir_context->get());
   }
 
   VLOG(1) << "Restricting configs to the default set.";
@@ -259,8 +264,8 @@ TritonBackend::GetOverriddenConfigs(const HloInstruction* instr) {
       debug_options().xla_gpu_gemm_autotuner_override_file();
   if (!override_file.empty()) {
     std::string file_content;
-    ABSL_RETURN_IF_ERROR(tsl::ReadFileToString(tsl::Env::Default(), override_file,
-                                          &file_content));
+    ABSL_RETURN_IF_ERROR(tsl::ReadFileToString(tsl::Env::Default(),
+                                               override_file, &file_content));
     TritonGemmConfigsProto gemm_configs;
     if (!tsl::protobuf::TextFormat::ParseFromString(file_content,
                                                     &gemm_configs)) {
@@ -270,7 +275,7 @@ TritonBackend::GetOverriddenConfigs(const HloInstruction* instr) {
     configs.reserve(gemm_configs.config_size());
     for (const auto& gemm_config : gemm_configs.config()) {
       ABSL_ASSIGN_OR_RETURN(TritonGemmConfig config,
-                       TritonGemmConfig::FromProto(gemm_config));
+                            TritonGemmConfig::FromProto(gemm_config));
       configs.push_back(config);
     }
   }
@@ -279,7 +284,7 @@ TritonBackend::GetOverriddenConfigs(const HloInstruction* instr) {
     CHECK(tsl::protobuf::TextFormat::ParseFromString(
         debug_options().xla_gpu_override_gemm_autotuner(), &gemm_config));
     ABSL_ASSIGN_OR_RETURN(TritonGemmConfig config,
-                     TritonGemmConfig::FromProto(gemm_config));
+                          TritonGemmConfig::FromProto(gemm_config));
     configs.push_back(config);
   }
   return configs;
@@ -304,7 +309,7 @@ absl::Status TritonBackend::ApplyConfig(HloInstruction& instr,
   const AutotuneResult::TritonGemmKey& triton_config_proto = config.triton();
 
   ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_config,
-                   instr.backend_config<GpuBackendConfig>());
+                        instr.backend_config<GpuBackendConfig>());
   FusionBackendConfig& backend_config =
       *gpu_config.mutable_fusion_backend_config();
 
@@ -313,7 +318,8 @@ absl::Status TritonBackend::ApplyConfig(HloInstruction& instr,
   ABSL_RETURN_IF_ERROR(instr.set_backend_config(gpu_config));
 
   // FromProto has validation checks, that's why we call it here.
-  ABSL_RETURN_IF_ERROR(TritonGemmConfig::FromProto(triton_config_proto).status());
+  ABSL_RETURN_IF_ERROR(
+      TritonGemmConfig::FromProto(triton_config_proto).status());
   if (triton_config_proto.split_k() > 1) {
     return absl::InvalidArgumentError(
         "TritonBackend no longer supports split-k (split_k > 1).");
@@ -334,11 +340,14 @@ absl::StatusOr<std::unique_ptr<HloModule>> TritonBackend::RunHloPasses(
     ABSL_RETURN_IF_ERROR(float_normalization.Run(hlo_module.get()).status());
   }
 
+  ABSL_ASSIGN_OR_RETURN(MlirContextPool::BorrowedObject mlir_context,
+                        mlir_context_pool_->GetOrCreate());
+
   HloCostAnalysis::Options priority_fusion_options;
   priority_fusion_options.count_multiple_input_accesses = true;
   PriorityFusion priority_fusion(
       /*thread_pool=*/nullptr, gpu_device_info, alias_info_,
-      priority_fusion_options, mlir_context_);
+      priority_fusion_options, mlir_context->get());
   ABSL_RETURN_IF_ERROR(priority_fusion.Run(hlo_module.get()).status());
 
   // If the priority fusion pass above skipped some instructions, turn them
@@ -346,8 +355,9 @@ absl::StatusOr<std::unique_ptr<HloModule>> TritonBackend::RunHloPasses(
   FusionWrapper fusion_wrapper(gpu_device_info);
   ABSL_RETURN_IF_ERROR(fusion_wrapper.Run(hlo_module.get()).status());
   ConvertTritonGemmConfig convert_triton_gemm_config(gpu_device_info,
-                                                     mlir_context_);
-  ABSL_RETURN_IF_ERROR(convert_triton_gemm_config.Run(hlo_module.get()).status());
+                                                     mlir_context->get());
+  ABSL_RETURN_IF_ERROR(
+      convert_triton_gemm_config.Run(hlo_module.get()).status());
   return hlo_module;
 }
 
@@ -368,12 +378,18 @@ bool TritonBackend::IsSupported(const HloInstruction& instr) {
     auto fusion = Cast<HloFusionInstruction>(&instr);
     std::unique_ptr<HloFusionAdaptor> fusion_adaptor =
         HloFusionAdaptor::ForInstruction(fusion);
+    absl::StatusOr<MlirContextPool::BorrowedObject> mlir_context =
+        mlir_context_pool_->GetOrCreate();
+    if (!mlir_context.ok()) {
+      VLOG(1) << "Failed to borrow MLIRContext: " << mlir_context.status();
+      return false;
+    }
     if (instr.GetModule()
             ->config()
             .debug_options()
             .xla_gpu_experimental_enable_tiling_propagation()) {
-      auto ts =
-          experimental::TilingSpace::Create(*fusion_adaptor, mlir_context_);
+      auto ts = experimental::TilingSpace::Create(*fusion_adaptor,
+                                                  (*mlir_context)->get());
       if (!ts.ok()) {
         VLOG(1) << "Failed to create tiling space: " << ts.status().message();
         return false;
@@ -393,7 +409,7 @@ bool TritonBackend::IsSupported(const HloInstruction& instr) {
     auto device_info = target_config().device_description;
     SymbolicTileAnalysisOrError analysis_or_error =
         SymbolicTileAnalysis::AnalyzeFusion(
-            *fusion_adaptor, mlir_context_,
+            *fusion_adaptor, (*mlir_context)->get(),
             TritonEmitterConstraints::GetBuilder(device_info));
     if (const auto* fusion_decision =
             std::get_if<FusionDecision>(&analysis_or_error)) {

@@ -57,7 +57,7 @@ _DEFAULT_HYHAL_PATH = "/opt/hyhal"
 _HCU_SMI_STAGE = "rocm/rocm_smi"
 
 # Default hermetic ROCm redistributable version
-_DEFAULT_ROCM_DISTRO_VERSION = "rocm_7.13.0_gfx94X"
+_DEFAULT_ROCM_DISTRO_VERSION = "rocm_latest_multiarch"
 
 _TF_ROCM_RBE_DOCKER_IMAGE = "TF_ROCM_RBE_DOCKER_IMAGE"
 _TF_ROCM_RBE_POOL = "TF_ROCM_RBE_POOL"

@@ -15,12 +15,13 @@ limitations under the License.
 
 #include "xla/service/scan_loop_accumulator_input_unification.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <memory>
 #include <optional>
 #include <utility>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/log/log.h"
 #include "xla/hlo/analysis/alias_info.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -662,6 +663,68 @@ TEST_F(ScanLoopAccumulatorInputUnificationTest, SharedLoopBody) {
     out_arr1 = s32[8] get-tuple-element(w_out1), index=2
     out_arr2 = s32[8] get-tuple-element(w_out2), index=2
     ROOT res = s32[8] add(out_arr1, out_arr2)
+  }
+  )";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(kModule));
+  ASSERT_OK_AND_ASSIGN(bool changed,
+                       ScanLoopAccumulatorInputUnification().Run(module.get()));
+  EXPECT_FALSE(changed);
+}
+
+TEST_F(ScanLoopAccumulatorInputUnificationTest,
+       DoNotUnifyWhenSliceAndUpdateDimensionsDiffer) {
+  constexpr char kModule[] = R"(
+  HloModule cross_dim_scan
+
+  inner_body {
+    p = (s32[], s32[4,4], s32[4,4]) parameter(0)
+    iter = s32[] get-tuple-element(p), index=0
+    acc = s32[4,4] get-tuple-element(p), index=1
+    in_arr = s32[4,4] get-tuple-element(p), index=2
+    c0 = s32[] constant(0)
+    c1 = s32[] constant(1)
+    ds = s32[1,4] dynamic-slice(in_arr, iter, c0), dynamic_slice_sizes={1,4}
+    rs = s32[4,1] reshape(ds)
+    dus = s32[4,4] dynamic-update-slice(acc, rs, c0, iter)
+    next_iter = s32[] add(iter, c1)
+    ROOT t = (s32[], s32[4,4], s32[4,4]) tuple(next_iter, dus, in_arr)
+  }
+
+  inner_cond {
+    p = (s32[], s32[4,4], s32[4,4]) parameter(0)
+    iter = s32[] get-tuple-element(p), index=0
+    limit = s32[] constant(4)
+    ROOT cmp = pred[] compare(iter, limit), direction=LT
+  }
+
+  outer_body {
+    op = (s32[], s32[4,4]) parameter(0)
+    o_iter = s32[] get-tuple-element(op), index=0
+    o_arr = s32[4,4] get-tuple-element(op), index=1
+    c0 = s32[] constant(0)
+    c1 = s32[] constant(1)
+    zero_buf = s32[4,4] broadcast(c0), dimensions={}
+    t_init = (s32[], s32[4,4], s32[4,4]) tuple(c0, zero_buf, o_arr)
+    w = (s32[], s32[4,4], s32[4,4]) while(t_init), condition=inner_cond, body=inner_body
+    out_arr = s32[4,4] get-tuple-element(w), index=1
+    next_o_iter = s32[] add(o_iter, c1)
+    ROOT out_t = (s32[], s32[4,4]) tuple(next_o_iter, out_arr)
+  }
+
+  outer_cond {
+    op = (s32[], s32[4,4]) parameter(0)
+    o_iter = s32[] get-tuple-element(op), index=0
+    limit = s32[] constant(1)
+    ROOT cmp = pred[] compare(o_iter, limit), direction=LT
+  }
+
+  ENTRY main {
+    c0 = s32[] constant(0)
+    arr = s32[4,4] constant({{1,2,3,4},{5,6,7,8},{9,10,11,12},{13,14,15,16}})
+    o_init = (s32[], s32[4,4]) tuple(c0, arr)
+    w_out = (s32[], s32[4,4]) while(o_init), condition=outer_cond, body=outer_body
+    ROOT out = s32[4,4] get-tuple-element(w_out), index=1
   }
   )";
 
