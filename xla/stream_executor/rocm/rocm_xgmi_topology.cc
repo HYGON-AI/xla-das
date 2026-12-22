@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2026 The OpenXLA Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -42,9 +46,15 @@ absl::StatusOr<XgmiTopologyInfo> GetRocmXgmiTopology(
   if (hive_id.ok()) {
     info.hive_id = *hive_id;
   } else {
+#if XLA_ROCM_ENABLE_HCU
+    VLOG(2) << "HSL hive ID query failed for " << pci_bus_id << ": "
+            << hive_id.status().message()
+            << "; device may not be in an HSL hive.";
+#else
     VLOG(2) << "xGMI hive ID query failed for " << pci_bus_id << ": "
             << hive_id.status().message()
             << "; device may not be in an xGMI hive.";
+#endif
   }
 
   // Count peers reachable over xGMI by querying the link type to every other
@@ -57,8 +67,13 @@ absl::StatusOr<XgmiTopologyInfo> GetRocmXgmiTopology(
     if (peer == device) continue;
     absl::StatusOr<bool> is_peer = IsXgmiPeer(device, peer);
     if (!is_peer.ok()) {
+#if XLA_ROCM_ENABLE_HCU
+      VLOG(2) << "HSL link type query failed for " << pci_bus_id << ": "
+              << is_peer.status().message();
+#else
       VLOG(2) << "xGMI link type query failed for " << pci_bus_id << ": "
               << is_peer.status().message();
+#endif
       continue;
     }
     if (*is_peer) ++xgmi_links;
@@ -66,10 +81,17 @@ absl::StatusOr<XgmiTopologyInfo> GetRocmXgmiTopology(
 
   info.active_links = xgmi_links;
 
+#if XLA_ROCM_ENABLE_HCU
+  VLOG(1) << "HSL topology for " << pci_bus_id << ": " << xgmi_links
+          << " active HSL links"
+          << " (hive_id=" << info.hive_id << ", num_devices=" << devices.size()
+          << ")";
+#else
   VLOG(1) << "xGMI topology for " << pci_bus_id << ": " << xgmi_links
           << " active xGMI links"
           << " (hive_id=" << info.hive_id << ", num_devices=" << devices.size()
           << ")";
+#endif
 
   return info;
 }

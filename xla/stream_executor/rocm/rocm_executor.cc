@@ -1230,15 +1230,26 @@ RocmExecutor::CreateDeviceDescription(int device_ordinal) {
     absl::StatusOr<gpu::XgmiTopologyInfo> xgmi =
         gpu::GetRocmXgmiTopology(pci_bus_id);
     if (!xgmi.ok()) {
+#if XLA_ROCM_ENABLE_HCU
+      LOG(WARNING) << "Could not determine HSL topology for device "
+                   << device_ordinal << " via SMI: " << xgmi.status().message();
+#else
       LOG(WARNING) << "Could not determine xGMI topology for device "
                    << device_ordinal << " via SMI: " << xgmi.status().message();
+#endif
     } else if (xgmi->active_links > 0) {
       DeviceInterconnectInfo info;
       info.active_links = xgmi->active_links;
       desc.set_device_interconnect_info(info);
+#if XLA_ROCM_ENABLE_HCU
+      VLOG(1) << "Device " << device_ordinal << ": detected "
+              << xgmi->active_links << " active HSL links"
+              << " (hive_id=" << xgmi->hive_id << ")";
+#else
       VLOG(1) << "Device " << device_ordinal << ": detected "
               << xgmi->active_links << " active xGMI links"
               << " (hive_id=" << xgmi->hive_id << ")";
+#endif
     }
   }
 

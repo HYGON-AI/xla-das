@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2026 The OpenXLA Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -129,7 +133,11 @@ absl::StatusOr<uint64_t> QueryHiveId(SmiDeviceHandle device) {
   if (rsmi_status_t status =
           rsmi_dev_xgmi_hive_id_get(ToDeviceIndex(device), &hive_id);
       status != RSMI_STATUS_SUCCESS) {
+#if XLA_ROCM_ENABLE_HCU
+    return SmiError("rsmi_dev_hsl_hive_id_get", status);
+#else
     return SmiError("rsmi_dev_xgmi_hive_id_get", status);
+#endif
   }
   return hive_id;
 }
