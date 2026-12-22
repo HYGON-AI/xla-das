@@ -41,22 +41,22 @@ absl::StatusOr<ncclDataType_t> ToNcclDataType(
     stream_executor::RocmComputeCapability rocm_cc) {
   switch (dtype) {
     case F8E5M2:
-#if TF_ROCM_VERSION >= 70000
-      return rocm_cc.has_ocp_fp8_support() ? ncclFloat8e5m2 : ncclInt8;
-#elif defined(RCCL_FLOAT8)
-      return rocm_cc.has_ocp_fp8_support() ? ncclFp8E5M2 : ncclInt8;
-#else
-      if (is_reduction_op) {
-        return absl::UnimplementedError(
-            "FP8 reductions require RCCL native FP8 data types");
-      }
-      return ncclInt8;
-#endif  // TF_ROCM_VERSION >= 70000
     case F8E4M3FN:
+      // DTK ships RCCL builds whose FP8 data types depend on the RCCL release:
+      // TF_ROCM_VERSION >= 70000 exposes the ncclFloat8* names, older builds
+      // either expose the ncclFp8* names behind RCCL_FLOAT8 or have no native
+      // FP8 type at all. Without a native type, fall back to ncclInt8 and
+      // reject reduction operations.
 #if TF_ROCM_VERSION >= 70000
-      return rocm_cc.has_ocp_fp8_support() ? ncclFloat8e4m3 : ncclInt8;
+      if (rocm_cc.has_ocp_fp8_support()) {
+        return dtype == F8E5M2 ? ncclFloat8e5m2 : ncclFloat8e4m3;
+      }
+      [[fallthrough]];
 #elif defined(RCCL_FLOAT8)
-      return rocm_cc.has_ocp_fp8_support() ? ncclFp8E4M3 : ncclInt8;
+      if (rocm_cc.has_ocp_fp8_support()) {
+        return dtype == F8E5M2 ? ncclFp8E5M2 : ncclFp8E4M3;
+      }
+      [[fallthrough]];
 #else
       if (is_reduction_op) {
         return absl::UnimplementedError(
@@ -64,10 +64,16 @@ absl::StatusOr<ncclDataType_t> ToNcclDataType(
       }
       return ncclInt8;
 #endif  // TF_ROCM_VERSION >= 70000
-    case S8:
     case F8E5M2FNUZ:
     case F8E4M3FNUZ:
     case F8E8M0FNU:
+      if (is_reduction_op) {
+        return InvalidArgument(
+            "Unsupported data type for reduction operation: %s",
+            primitive_util::LowercasePrimitiveTypeName(dtype));
+      }
+      [[fallthrough]];
+    case S8:
       return ncclInt8;
     case PRED:
     case U8:

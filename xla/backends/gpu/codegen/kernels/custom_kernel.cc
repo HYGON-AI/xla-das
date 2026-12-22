@@ -16,18 +16,20 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
 
+#include "absl/base/nullability.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
+#include "xla/backends/gpu/runtime/kernel_spec_table.h"
 #include "xla/stream_executor/kernel_spec.h"
 #include "xla/stream_executor/launch_dim.h"
-#include "xla/tsl/platform/statusor.h"
 
 namespace xla::gpu {
 
@@ -98,18 +100,28 @@ absl::StatusOr<CustomKernelProto> CustomKernel::ToProto() const {
 
 absl::StatusOr<CustomKernel> CustomKernel::FromProto(
     const CustomKernelProto& proto,
-    const std::optional<se::KernelLoaderSpec::SymbolResolver>&
-        symbol_resolver) {
+    const std::optional<se::KernelLoaderSpec::SymbolResolver>& symbol_resolver,
+    KernelSpecTable* absl_nullable kernel_spec_table) {
   ABSL_ASSIGN_OR_RETURN(
       se::KernelLoaderSpec kernel_spec,
-      se::KernelLoaderSpec::FromProto(proto.kernel_spec(), symbol_resolver));
+      [&]() -> absl::StatusOr<se::KernelLoaderSpec> {
+        ABSL_ASSIGN_OR_RETURN(se::KernelLoaderSpec raw_spec,
+                              se::KernelLoaderSpec::FromProto(
+                                  proto.kernel_spec(), symbol_resolver));
+        if (kernel_spec_table == nullptr) {
+          return std::move(raw_spec);
+        }
+        ABSL_ASSIGN_OR_RETURN(int32_t index,
+                              kernel_spec_table->Intern(std::move(raw_spec)));
+        return kernel_spec_table->Get(index);
+      }());
   ABSL_ASSIGN_OR_RETURN(se::BlockDim block_dims,
-                   se::BlockDim::FromProto(proto.block_dims()));
+                        se::BlockDim::FromProto(proto.block_dims()));
   ABSL_ASSIGN_OR_RETURN(se::ThreadDim thread_dims,
-                   se::ThreadDim::FromProto(proto.thread_dims()));
+                        se::ThreadDim::FromProto(proto.thread_dims()));
   if (proto.has_cluster_dim()) {
     ABSL_ASSIGN_OR_RETURN(se::ClusterDim cluster_dims,
-                     se::ClusterDim::FromProto(proto.cluster_dim()));
+                          se::ClusterDim::FromProto(proto.cluster_dim()));
     return CustomKernel(proto.name(), std::move(kernel_spec), block_dims,
                         thread_dims, cluster_dims, proto.shared_memory_bytes());
   }

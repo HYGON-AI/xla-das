@@ -142,6 +142,14 @@ class SdyRoundTripShardMapExportPass
             auto shardingOp = stablehlo::CustomCallOp::create(
                 rewriter, loc, globalOperand.getType(), globalOperand);
             shardingOp.setCallTargetName(kShardingCustomCallTargetName);
+            // Import reads the global in shardings back off these wrappers, so
+            // they have to survive the HLO round trip intact. Without a side
+            // effect a wrapper of a zero-element tensor is replaced by a
+            // constant (see `ZeroSizedHloElimination`, which likewise spares
+            // the side-effecting `xla.sdy.GlobalToLocalShape`), which would
+            // lose that operand's sharding. The side effect also stops CSE from
+            // merging wrappers that carry different shardings.
+            shardingOp.setHasSideEffect(true);
             shardingOp->setAttr(mlir::sdy::kShardingAttr,
                                 sdy::TensorShardingPerValueAttr::get(
                                     moduleOp.getContext(), inSharding));

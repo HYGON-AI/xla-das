@@ -42,6 +42,7 @@ limitations under the License.
 #include "xla/service/gpu/gpu_executable_run_options.h"
 #include "xla/stream_executor/command_buffer.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/gpu_init.h"
 #include "xla/stream_executor/platform_manager.h"
 #include "xla/stream_executor/semantic_version.h"
@@ -64,6 +65,10 @@ bool IsAtLeastCuda12900(const se::StreamExecutor* executor) {
   }
   return std::min(desc.driver_version(), desc.compile_time_toolkit_version()) >=
          se::SemanticVersion(12, 9, 0);
+}
+
+bool IsROCm(const se::StreamExecutor* executor) {
+  return executor->GetDeviceDescription().gpu_compute_capability().IsRocm();
 }
 
 bool HasEnoughGpus(int num_devices) {
@@ -152,7 +157,7 @@ absl::Status SetupCollectiveThunksDevice(
   }
 
   ABSL_ASSIGN_OR_RETURN(state.collective_cliques,
-                   AcquireCollectiveCliques(params, clique_requests));
+                        AcquireCollectiveCliques(params, clique_requests));
 
   Thunk::InitializeParams init_params;
   init_params.executor = state.executor;
@@ -202,9 +207,9 @@ absl::Status RecordCommandBufferCreate(
 
   Command::RecordParams record_params = {state.state_manager};
   ABSL_ASSIGN_OR_RETURN(state.command,
-                   thunk.Record(execute_params, record_params,
-                                Command::RecordCreate{/*dependencies=*/{}},
-                                state.command_buffer.get()));
+                        thunk.Record(execute_params, record_params,
+                                     Command::RecordCreate{/*dependencies=*/{}},
+                                     state.command_buffer.get()));
   if (state.command == nullptr) {
     return absl::InternalError("Record(create) returned null command node");
   }
@@ -221,9 +226,9 @@ absl::Status RecordCommandBufferUpdate(
 
   ABSL_RETURN_IF_ERROR(state.command_buffer->Update());
   ABSL_ASSIGN_OR_RETURN(const se::CommandBuffer::Command* updated_command,
-                   thunk.Record(execute_params, record_params,
-                                Command::RecordUpdate{state.command},
-                                state.command_buffer.get()));
+                        thunk.Record(execute_params, record_params,
+                                     Command::RecordUpdate{state.command},
+                                     state.command_buffer.get()));
 
   if (updated_command != state.command) {
     return absl::InternalError(
@@ -249,7 +254,8 @@ absl::Status FillDeviceBuffer(se::Stream& stream, se::DeviceAddressBase buffer,
 absl::StatusOr<std::vector<float>> ReadDeviceBuffer(
     se::Stream& stream, se::DeviceAddressBase buffer, int64_t length) {
   std::vector<float> data(length);
-  ABSL_RETURN_IF_ERROR(stream.Memcpy(data.data(), buffer, sizeof(float) * length));
+  ABSL_RETURN_IF_ERROR(
+      stream.Memcpy(data.data(), buffer, sizeof(float) * length));
   ABSL_RETURN_IF_ERROR(stream.BlockHostUntilDone());
   return data;
 }

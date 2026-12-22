@@ -19,7 +19,9 @@
 // 1. Every op carries a native `sdy.sharding` that describes its own result:
 //    - a `@Sharding` custom call per operand holds the global in-shardings,
 //      making the reshard `sdy.manual_computation` performs implicitly on entry
-//      explicit;
+//      explicit. It is side-effecting so that the HLO round trip cannot drop it
+//      (see `ZeroSizedHloElimination` for a zero-element operand) or CSE two
+//      wrappers carrying different shardings;
 //    - `GlobalToLocalShape` and the body call op hold the local shardings plus
 //      typed `xla.sdy.manual_axes`;
 //    - `LocalToGlobalShape` holds the global out-shardings.
@@ -36,9 +38,11 @@ sdy.mesh @mesh_1 = <["a"=2, "b"=2, "c"=2, "d"=2]>
 // CHECK-LABEL: func @single_manual_comp
 func.func @single_manual_comp(%arg0: tensor<8x16xf32> {sdy.sharding = #sdy.sharding<@mesh_0, [{"a", ?}, {"b", ?}]>}, %arg1: tensor<16x32xf32> {sdy.sharding = #sdy.sharding<@mesh_0, [{"b", ?}, {?}]>}) -> (tensor<8x32xf32> {sdy.sharding = #sdy.sharding<@mesh_0, [{"a"}, {}]>}) {
   // CHECK-NEXT: %[[SHARDING_0:.*]] = stablehlo.custom_call @Sharding(%arg0)
+  // CHECK-SAME:   has_side_effect = true
   // CHECK-SAME{LITERAL}: sdy.sharding = #sdy.sharding_per_value<[<mesh<["a"=4, "b"=2]>, [{"a"}, {"b"}]>]>
   // CHECK-SAME:   (tensor<8x16xf32>) -> tensor<8x16xf32>
   // CHECK-NEXT: %[[SHARDING_1:.*]] = stablehlo.custom_call @Sharding(%arg1)
+  // CHECK-SAME:   has_side_effect = true
   // CHECK-SAME{LITERAL}: sdy.sharding = #sdy.sharding_per_value<[<mesh<["a"=4, "b"=2]>, [{"b"}, {}], replicated={"a"}>]>
   // CHECK-SAME:   (tensor<16x32xf32>) -> tensor<16x32xf32>
   // CHECK-NEXT: %[[GLOBAL_TO_LOCAL:.*]]:2 = stablehlo.custom_call @xla.sdy.GlobalToLocalShape(%[[SHARDING_0]], %[[SHARDING_1]])

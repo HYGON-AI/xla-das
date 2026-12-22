@@ -19,6 +19,9 @@ limitations under the License.
 
 #include "xla/tools/multihost_hlo_runner/functional_hlo_runner.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
@@ -27,9 +30,6 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include "xla/tests/xla_test_backend_predicates.h"
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -46,6 +46,10 @@ limitations under the License.
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "tsl/platform/path.h"
+#include "tsl/platform/platform.h"
+#include "tsl/platform/protobuf.h"
+#include "xla/client/executable_build_options.h"
 #include "xla/debug_options_flags.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -55,6 +59,7 @@ limitations under the License.
 #include "xla/pjrt/maybe_owning_mlir_module.h"
 #include "xla/pjrt/mlir_to_hlo.h"
 #include "xla/pjrt/pjrt_client.h"
+#include "xla/pjrt/pjrt_compiler.h"
 #include "xla/pjrt/pjrt_executable.h"
 #include "xla/pjrt/plugin/xla_gpu/xla_gpu_allocator_config.h"
 #include "xla/pjrt/plugin/xla_gpu/xla_gpu_client_options.h"
@@ -70,6 +75,7 @@ limitations under the License.
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/platform_manager.h"
 #include "xla/tests/test_utils.h"
+#include "xla/tests/xla_test_backend_predicates.h"
 #include "xla/tools/multihost_hlo_runner/create_client.h"
 #include "xla/tools/multihost_hlo_runner/hlo_input_output_format.h"
 #include "xla/tools/multihost_hlo_runner/profiler_interface.h"
@@ -85,9 +91,6 @@ limitations under the License.
 #include "xla/tsl/util/command_line_flags.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/path.h"
-#include "tsl/platform/platform.h"
-#include "tsl/platform/protobuf.h"
 
 namespace xla {
 namespace {
@@ -457,6 +460,42 @@ TEST_F(FunctionalHloRunnerTest, Sharded2Devices) {
       {GetHloPath("sharded_2_devices.hlo")}, InputFormat::kText));
 }
 
+TEST_F(FunctionalHloRunnerTest, ExecutionProfileIsNotWrittenByMultipleDevices) {
+#ifndef ABSL_HAVE_THREAD_SANITIZER
+  GTEST_SKIP() << "TSan-only regression test";
+#endif
+
+  if (test::DeviceTypeIs(test::kCpu)) {
+    GTEST_SKIP() << "GPU-only test";
+  }
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<xla::PjRtClient> client,
+                       GetPjRtClient());
+
+  constexpr int kRequiredDeviceCount = 2;
+  const int kDeviceCount = client->device_count();
+  if (kDeviceCount < kRequiredDeviceCount) {
+    GTEST_SKIP() << "Requires " << kRequiredDeviceCount
+                 << " devices, but found only " << kDeviceCount;
+  }
+
+  FunctionalHloRunner::RawCompileOptions raw_compile_options;
+  raw_compile_options.num_replicas = 1;
+  raw_compile_options.num_partitions = 2;
+  std::vector<ExecutionProfile> profiles;
+  FunctionalHloRunner::RunningOptions running_options;
+  running_options.execution_profiles = &profiles;
+  running_options.module_argument_mode =
+      FunctionalHloRunner::ModuleArgumentMode::kUninitialized;
+
+  EXPECT_OK(FunctionalHloRunner::LoadAndRunAndDump(
+      *client,
+      /*preproc_options=*/{}, raw_compile_options, running_options,
+      {GetHloPath("sharded_2_devices.hlo")}, InputFormat::kText));
+  ASSERT_EQ(profiles.size(), 1);
+  EXPECT_GT(profiles[0].compute_time_ns(), 0);
+}
+
 TEST_F(FunctionalHloRunnerTest, UseZerosAsInputs) {
   TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<xla::PjRtClient> client,
                           GetPjRtClient());
@@ -689,7 +728,7 @@ TEST_F(FunctionalHloRunnerTest, WhileKnownTripCountGetsCapped) {
 namespace {
 absl::StatusOr<std::string> GetExpectedBackendFingerprint() {
   ABSL_ASSIGN_OR_RETURN(std::string platform_name,
-                   PlatformUtil::CanonicalPlatformName("gpu"));
+                        PlatformUtil::CanonicalPlatformName("gpu"));
   if (platform_name == "rocm") {
     // The HCU autotuner add rocBLAS so change the backend finger.
     return "4224411583";
@@ -714,12 +753,18 @@ TEST_F(FunctionalHloRunnerTest, ShardedAutotuningWorks) {
 
   tsl::setenv("TF_CPP_VMODULE", "autotuner_pass=2,autotuner=2",
               /*overwrite=*/true);
+  // Pick the coordination service port dynamically: a hard-coded port makes
+  // the test fail whenever anything else on the machine happens to hold it.
+  const int coordination_port = tsl::testing::PickUnusedPortOrDie();
+
   tsl::SubProcess child[kNumNodes];
   for (int node_id = 0; node_id < kNumNodes; ++node_id) {
     std::vector<std::string> argv;
     argv.push_back(binary_name);
     argv.push_back("--xla_gpu_shard_autotuning");
     argv.push_back(absl::StrFormat("--node_id=%d", node_id));
+    argv.push_back(
+        absl::StrFormat("--coordination_port=%d", coordination_port));
     if (!tsl::kIsOpenSource) {
       argv.push_back("--logtostderr");
       argv.push_back("--vmodule=autotuner_pass=2,autotuner=2");
@@ -740,15 +785,17 @@ TEST_F(FunctionalHloRunnerTest, ShardedAutotuningWorks) {
   }
 }
 
-absl::Status ShardedAutotuningWorksTestBody(const int node_id) {
+absl::Status ShardedAutotuningWorksTestBody(const int node_id,
+                                            const int coordination_port) {
   GpuClientOptions gpu_options;
   gpu_options.node_id = node_id;
   gpu_options.num_nodes = kNumNodes;
   gpu_options.allowed_devices = {node_id};
   ABSL_ASSIGN_OR_RETURN(
       PjRtEnvironment env,
-      xla::GetPjRtEnvironmentForGpu("127.0.0.1:12345", gpu_options,
-                                    /*init_timeout=*/absl::Seconds(120)));
+      xla::GetPjRtEnvironmentForGpu(
+          absl::StrFormat("127.0.0.1:%d", coordination_port), gpu_options,
+          /*init_timeout=*/absl::Seconds(120)));
   TF_RET_CHECK(env.kv_store != nullptr);
   TF_RET_CHECK(env.client->device_count() == kNumNodes);
   TF_RET_CHECK(env.client->addressable_device_count() == 1);
@@ -766,7 +813,8 @@ absl::Status ShardedAutotuningWorksTestBody(const int node_id) {
           /*use_gpu_count_workaround=*/false)
           .status());
   if (node_id == 0) {
-    ABSL_ASSIGN_OR_RETURN(std::string backend_fp, GetExpectedBackendFingerprint());
+    ABSL_ASSIGN_OR_RETURN(std::string backend_fp,
+                          GetExpectedBackendFingerprint());
     bool use_new_format =
         xla::GetDebugOptionsFromFlags().xla_gpu_use_new_autotune_cache_format();
     std::string key_prefix =
@@ -1269,6 +1317,40 @@ TEST(FunctionalHloRunnerTest, RespectUseSpmdPartitioning) {
       compile_options.executable_build_options.use_spmd_partitioning());
 }
 
+TEST(FunctionalHloRunnerTest, CreateCompileOptionsFromTopologyMatchesClient) {
+  FunctionalHloRunner::RawCompileOptions raw_compile_options;
+  raw_compile_options.num_replicas = 1;
+  raw_compile_options.num_partitions = 1;
+  raw_compile_options.hlo_passes_mode =
+      FunctionalHloRunner::HloPassesMode::kRunXLABackendOnly;
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<xla::PjRtClient> client,
+                       GetPjRtClient());
+  ASSERT_OK_AND_ASSIGN(const PjRtTopologyDescription* topology,
+                       client->GetTopologyDescription());
+
+  ASSERT_OK_AND_ASSIGN(
+      CompileOptions from_client,
+      FunctionalHloRunner::CreateCompileOptions(*client, raw_compile_options));
+  ASSERT_OK_AND_ASSIGN(CompileOptions from_topology,
+                       FunctionalHloRunner::CreateCompileOptions(
+                           *topology, raw_compile_options));
+
+  const ExecutableBuildOptions& client_build_options =
+      from_client.executable_build_options;
+  const ExecutableBuildOptions& topology_build_options =
+      from_topology.executable_build_options;
+  EXPECT_EQ(topology_build_options.num_replicas(),
+            client_build_options.num_replicas());
+  EXPECT_EQ(topology_build_options.num_partitions(),
+            client_build_options.num_partitions());
+  EXPECT_TRUE(topology_build_options.run_backend_only());
+  ASSERT_TRUE(client_build_options.has_device_assignment());
+  ASSERT_TRUE(topology_build_options.has_device_assignment());
+  EXPECT_EQ(topology_build_options.device_assignment().ToString(),
+            client_build_options.device_assignment().ToString());
+}
+
 TEST_F(FunctionalHloRunnerTest, DumpsUnoptimizedHLOInUnoptimizedSnapshot) {
   // Unoptimized snapshots are only supported in the GPU PjRt plugins.
   if (test::DeviceTypeIs(test::kCpu)) {
@@ -1402,16 +1484,20 @@ int main(int argc, char* argv[]) {
   // Save name of binary so that it may invoke itself.
   xla::binary_name = argv[0];
   int node_id = -1;
+  int coordination_port = 0;
   std::vector<tsl::Flag> flag_list = {
       tsl::Flag("node_id", &node_id,
                 "Node ID for ShardedAutotuningWorks test."),
+      tsl::Flag("coordination_port", &coordination_port,
+                "Coordination service port for ShardedAutotuningWorks test."),
   };
   xla::AppendDebugOptionsFlags(&flag_list);
   std::string usage = tsl::Flags::Usage(argv[0], flag_list);
   tsl::Flags::Parse(&argc, argv, flag_list);
   testing::InitGoogleTest(&argc, argv);
   if (node_id >= 0) {
-    absl::Status status = xla::ShardedAutotuningWorksTestBody(node_id);
+    absl::Status status =
+        xla::ShardedAutotuningWorksTestBody(node_id, coordination_port);
     if (!status.ok()) {
       LOG(ERROR) << status;
       return 1;

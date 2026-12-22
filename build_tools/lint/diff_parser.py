@@ -14,7 +14,6 @@
 # ============================================================================
 """Parses diffs into hunks."""
 import dataclasses
-import os
 import re
 import subprocess
 from typing import Generator, Iterable, TypeVar
@@ -97,7 +96,7 @@ def parse_hunks(diff: str) -> list[Hunk]:
 
   for file, raw_hunks in batch(raw_per_file_hunks, 2):
     # ignore initial empty match
-    hunks = re.split(hunk_header_pattern, raw_hunks, re.MULTILINE)[1:]
+    hunks = re.split(hunk_header_pattern, raw_hunks)[1:]
     for start, length, body in batch(hunks, 3):
       lines = body.split("\n")
       lines = lines if lines[-1] else lines[:-1]  # trim empty line
@@ -108,9 +107,8 @@ def parse_hunks(diff: str) -> list[Hunk]:
 
 def get_git_diff_stdout() -> str:
   """Run git diff with appropriate arguments and capture stdout as a str."""
-  base_ref = os.environ.get("BASE_REF", "main")
   proc = subprocess.run(
-      ["git", "diff", f"origin/{base_ref}", "HEAD"],
+      ["git", "diff", "origin/main", "HEAD"],
       capture_output=True,
       check=True,
       text=True,

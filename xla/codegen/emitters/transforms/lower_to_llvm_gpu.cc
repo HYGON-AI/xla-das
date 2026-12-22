@@ -19,6 +19,7 @@ limitations under the License.
 #include <memory>
 #include <string>
 
+#include "google/protobuf/text_format.h"
 #include "llvm/Support/LogicalResult.h"
 #include "mlir/Conversion/AMDGPUToROCDL/AMDGPUToROCDL.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
@@ -42,8 +43,8 @@ limitations under the License.
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"  // IWYU pragma: keep
-#include "mlir/Dialect/LLVMIR/NVVMDialect.h"  // IWYU pragma: keep
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"   // IWYU pragma: keep
+#include "mlir/Dialect/LLVMIR/NVVMDialect.h"   // IWYU pragma: keep
 #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"  // IWYU pragma: keep
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -53,14 +54,13 @@ limitations under the License.
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
-#include "google/protobuf/text_format.h"
+#include "tsl/platform/protobuf.h"  // IWYU pragma: keep
 #include "xla/codegen/device_spec.h"
 #include "xla/codegen/emitters/transforms/lower_to_llvm_common.h"
 #include "xla/codegen/emitters/transforms/lowering_utils.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/device_description.pb.h"
 #include "xla/tsl/platform/logging.h"
-#include "tsl/platform/protobuf.h"  // IWYU pragma: keep
 
 namespace xla {
 namespace emitters {
@@ -251,19 +251,18 @@ class LowerToLLVMGPUPass
       if (device_spec_.IsAmdGpu()) {
         std::string chipset =
             device_spec_.gpu().rocm_compute_capability().gfx_version();
-        llvm::FailureOr<mlir::amdgpu::Chipset> maybeChipset =
-            mlir::amdgpu::Chipset::parse(chipset);
-        if (mlir::failed(maybeChipset)) {
+        llvm::FailureOr<mlir::ROCDL::TargetInfo> targetInfo =
+            mlir::ROCDL::TargetInfo::get(chipset);
+        if (mlir::failed(targetInfo)) {
           mlir::emitError(mlir::UnknownLoc::get(&getContext()),
-                          "Invalid chipset name: " + chipset);
+                          "Invalid chipset/target name: " + chipset);
           return mlir::failure();
         }
         mlir::populateGpuToROCDLConversionPatterns(
-            converter, patterns, mlir::gpu::amd::Runtime::Unknown,
-            *maybeChipset);
+            converter, patterns, mlir::gpu::amd::Runtime::Unknown, *targetInfo);
         mlir::configureGpuToROCDLConversionLegality(target);
         mlir::populateAMDGPUToROCDLConversionPatterns(converter, patterns,
-                                                      *maybeChipset);
+                                                      *targetInfo);
         // Higher benefit than the default MathToROCDL patterns so these win for
         // scalar bf16 ops.
         mlir::PatternBenefit benefit(2);
