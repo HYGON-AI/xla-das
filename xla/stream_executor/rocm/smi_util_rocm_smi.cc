@@ -130,8 +130,13 @@ absl::StatusOr<PcieLinkStatus> QueryPcieLinkStatus(SmiDeviceHandle device) {
 }
 
 absl::StatusOr<uint64_t> QueryPeakMemoryBandwidthGbps(SmiDeviceHandle) {
+#if XLA_ROCM_ENABLE_HCU
+  return absl::UnimplementedError(
+      "rocm-smi cannot report peak VRAM bandwidth; hy-smi can");
+#else
   return absl::UnimplementedError(
       "rocm-smi cannot report peak VRAM bandwidth; amd-smi (ROCm 7.13+) can");
+#endif
 }
 
 absl::StatusOr<uint64_t> QueryHiveId(SmiDeviceHandle device) {

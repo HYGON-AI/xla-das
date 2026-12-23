@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2026 The OpenXLA Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -82,7 +86,11 @@ int64_t GetRocmMemoryBandwidth(absl::string_view pci_bus_id,
   if (absl::IsUnimplemented(status)) {
     VLOG(1) << reason << "is implemented for ROCm < 7.13.";
   } else if (absl::IsUnavailable(status)) {
+#if XLA_ROCM_ENABLE_HCU
+    LOG(WARNING) << reason << "is available from hy-smi/firmware.";
+#else
     LOG(WARNING) << reason << "is available from amd-smi/firmware.";
+#endif
   } else {
     LOG(WARNING) << reason;
   }

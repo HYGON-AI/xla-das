@@ -365,11 +365,28 @@ rocm_lib_import(
 # xla/stream_executor/rocm/BUILD.
 rocm_lib_import(
     name = "amdsmi",
-    data = glob(["%{rocm_root}/lib/libamd_smi.so*"]),
-    interface_library = "%{rocm_root}/lib/libamd_smi.so",
+    data = glob(["amd_smi/lib/libamd_smi.so*"]),
+    interface_library = "amd_smi/lib/libamd_smi.so",
     deps = [
+        ":amdsmi_headers",
+        ":amdsmi_headers_includes",
         ":system_libs",
     ],
+)
+
+cc_library(
+    name = "amdsmi_headers",
+    hdrs = glob(["amd_smi/include/**"]),
+    include_prefix = "rocm",
+    strip_include_prefix = "amd_smi",
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "amdsmi_headers_includes",
+    hdrs = glob(["amd_smi/include/**"]),
+    strip_include_prefix = "amd_smi/include",
+    visibility = ["//visibility:private"],
 )
 
 cc_library(
@@ -395,8 +412,39 @@ rocm_lib_import(
 )
 
 cc_import(
-    name = "hsakmt",
+    name = "hsakmt_import",
     static_library = "%{rocm_root}/lib/libhsakmt.a",
+)
+
+cc_library(
+    name = "hsakmt",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":hsakmt_import",
+        ":drm",
+    ],
+)
+
+# DTK ships libhydrm instead of the TheRock rocm_sysdeps libdrm copies.
+cc_library(
+    name = "drm",
+    linkopts = [
+        "-L%{hyhal_root}/lib",
+        "-lhydrm",
+        "-Wl,-rpath,%{hyhal_root}/lib",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "drm_amdgpu",
+    actual = ":drm",
+)
+
+# DTK ships no numa library, so the host numactl-libs provides it.
+cc_library(
+    name = "numa",
+    linkopts = ["-lnuma"],
     visibility = ["//visibility:public"],
 )
 
@@ -593,32 +641,6 @@ cc_library(
             "-Wl,-rpath,/opt/rocm/lib/rocm_sysdeps/lib",
         ],
     }),
-)
-
-# System libraries bundled by TheRock ROCm under lib/rocm_sysdeps/lib, exposed
-# as real link targets (not just runtime data) so consumers like MORI's
-# libhsakmt.a resolve drm/numa symbols against the ROCm-shipped copies instead
-# of the host's /usr/lib. Requires a TheRock layout (hermetic distribution or a
-# TheRock-based local ROCm); classic ROCm installs do not ship rocm_sysdeps.
-rocm_lib_import(
-    name = "drm",
-    data = [":system_libs_data"],
-    interface_library = "%{rocm_root}/lib/rocm_sysdeps/lib/libdrm.so",
-    deps = [":system_libs"],
-)
-
-rocm_lib_import(
-    name = "drm_amdgpu",
-    data = [":system_libs_data"],
-    interface_library = "%{rocm_root}/lib/rocm_sysdeps/lib/libdrm_amdgpu.so",
-    deps = [":system_libs"],
-)
-
-rocm_lib_import(
-    name = "numa",
-    data = [":system_libs_data"],
-    interface_library = "%{rocm_root}/lib/rocm_sysdeps/lib/libnuma.so",
-    deps = [":system_libs"],
 )
 
 filegroup(
