@@ -1,6 +1,5 @@
 # Test-related settings.
 
-common:rocm_base --test_verbose_timeout_warnings
 common:rocm_base --test_timeout=920,2400,7200,9600
 
 # Backend-agnostic RBE settings. Shared by rocm_rbe (EngFlow) and
@@ -30,6 +29,8 @@ build:rocm_rbe --extra_execution_platforms="@local_config_rocm//rocm:linux_x64"
 build:rocm_rbe --platforms="@local_config_rocm//rocm:linux_x64"
 build:rocm_rbe --tls_client_certificate="/data/temp-rbe-cert.crt"
 build:rocm_rbe --tls_client_key="/data/temp-rbe-cert.key"
+# Link locally: large links exceed EngFlow's action input/output limits.
+build:rocm_rbe --strategy=CppLink=local
 
 # Buildbarn (bb-rbe.amd.com) RBE backend. Shared by rocm_rbe_dev (mTLS
 # client certs) and rocm_rbe_internal (JWS bearer tokens); do not put
@@ -66,15 +67,20 @@ build:rocm_rbe_dynamic --experimental_local_execution_delay=1000
 build:rocm_rbe_dynamic --remote_download_minimal
 build:rocm_rbe_dynamic --local_resources=cpu=HOST_CPUS
 
+build:ci_repo_cache --repository_cache=/bazel-repo-cache/repo
+
 build:tsan --strip=never
 build:tsan --copt -fsanitize=thread
 build:tsan --copt -g
 build:tsan --copt -fno-omit-frame-pointer
 build:tsan --linkopt -fsanitize=thread
 build:tsan --linkopt -g
+build:tsan --copt -O1
 build:tsan --run_under=//build_tools/rocm:sanitizer_wrapper
+build:tsan --repo_env=GLOBAL_SYMBOLS_TO_VERSION="llvm::*,LLVM*"
 
 build:asan --run_under=//build_tools/rocm:sanitizer_wrapper
+build:asan --repo_env=GLOBAL_SYMBOLS_TO_VERSION="llvm::*,LLVM*"
 
 build:ci_single_gpu --config=rocm_base
 
@@ -86,6 +92,8 @@ build:ci_multi_gpu --experimental_guard_against_concurrent_changes
 build:ci_multi_gpu --test_env=HIP_VISIBLE_DEVICES=0,1,2,3
 
 build:ci_rocm_cpu --jobs=50
+
+build:no_flaky --config=rocm_base
 
 test:xla_sgpu -- \
 //xla/... \

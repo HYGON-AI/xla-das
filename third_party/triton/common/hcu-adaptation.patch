@@ -1,58 +1,20 @@
-# Modified by Hygon Information Technology Co., Ltd., 2026.
-# HCU adaptation and the BUILD plumbing the fork archive lacks; self-contained.
-
 diff --git a/BUILD b/BUILD
 new file mode 100644
-index 0000000..8bb5568
+index 000000000..f4cf3611c
 --- /dev/null
 +++ b/BUILD
-@@ -0,0 +1,1421 @@
-+# This package imports OpenAI's Triton (https://github.com/triton-lang/triton).
-+
-+# copybara:uncomment load("@rules:copybara.bzl", "copybara_config_test")
+@@ -0,0 +1,1271 @@
 +load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
 +load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library", "td_library")
-+# copybara:uncomment load("//tools/build_defs/license:license.bzl", "license")
 +
-+# See go/triton-sla.
 +package(
-+    # copybara:uncomment_begin
-+    # default_applicable_licenses = [":license"],
-+    # default_compatible_with = [# "@build-target"],
-+    # default_visibility = [
-+        # # Add your project here if you need to depend on Triton's C++ sources.
-+        # # Add a point of contact we can reach out to when needed in the comment.
-+        # #
-+        # # If you need to use the Python frontend, add your project to
-+        # # //third_party/py/triton/BUILD instead.
-+        # #
-+        # # By adding your project here, you agree to the Triton SLA:  go/triton-sla
-+        # "//third_party/py/jax:__subpackages__",  # cjfj@
-+        # "//third_party/tensorflow/compiler/xla:__subpackages__",  # bchetioui@
-+        # "@xla-experimental//gpu:__subpackages__",  # csigg@
-+        # "@xla-experimental//tools/triton:__subpackages__",  # vwbaker@
-+        # "//third_party/py/enzyme_ad:__subpackages__",  # wmoses@
-+        # # Triton-internal visibility
-+        # "@triton//:__subpackages__",
-+    # ],
-+    # copybara:uncomment_end_and_comment_begin
 +    default_visibility = ["//visibility:public"],
-+    # copybara:comment_end
-+    # TODO(csigg): fix and remove
 +    features = [
 +        "-parse_headers",
 +        "-use_header_modules",
 +    ],
 +)
-+
-+# copybara:uncomment_begin
-+# license(name = "license")
-+#
-+# licenses(["notice"])
-+#
-+# exports_files(["LICENSE"])
-+# copybara:uncomment_end
 +
 +config_setting(
 +    name = "compiler_is_msvc",
@@ -62,13 +24,11 @@ index 0000000..8bb5568
 +    },
 +)
 +
-+# TODO(csigg): fix, enable error upstream, remove.
 +_no_unused_variable = select({
 +    ":compiler_is_msvc": [],
 +    "//conditions:default": ["-std=c++20", "-Wno-unused-variable"],
 +})
 +
-+# generate version.h for building TritonPluginUtils
 +genrule(
 +    name = "triton_version_h_gen",
 +    srcs = [
@@ -187,7 +147,6 @@ index 0000000..8bb5568
 +
 +gentbl_cc_library(
 +    name = "triton_combine_inc_gen",
-+    # The generated file is #included without relative path.
 +    strip_include_prefix = "lib/Dialect/Triton/Transforms",
 +    tbl_outs = {"lib/Dialect/Triton/Transforms/TritonCombine.inc": ["--gen-rewriters"]},
 +    tblgen = "@llvm-project//mlir:mlir-tblgen",
@@ -197,7 +156,6 @@ index 0000000..8bb5568
 +
 +gentbl_cc_library(
 +    name = "triton_canonicalize_inc_gen",
-+    # The generated file is #included without relative path.
 +    strip_include_prefix = "lib/Dialect/Triton/IR",
 +    tbl_outs = {"lib/Dialect/Triton/IR/TritonCanonicalize.inc": ["--gen-rewriters"]},
 +    tblgen = "@llvm-project//mlir:mlir-tblgen",
@@ -596,8 +554,6 @@ index 0000000..8bb5568
 +        "lib/Dialect/TritonGPU/Transforms/TargetInfo.cpp",
 +        "lib/Dialect/TritonInstrument/IR/*.cpp",
 +        "lib/Dialect/TritonNvidiaGPU/IR/*.cpp",
-+        # There are so many interdependencies between Dialect and Analysis that we're just compiling
-+        # everything in a single unit.
 +        "lib/Analysis/*.cpp",
 +    ]) + [
 +        "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",  # Avoid circular dependency.
@@ -614,8 +570,6 @@ index 0000000..8bb5568
 +        "include/triton/Dialect/TritonGPU/IR/*.h",
 +        "include/triton/Dialect/TritonInstrument/IR/*.h",
 +        "include/triton/Dialect/TritonNvidiaGPU/IR/*.h",
-+        # There are so many interdependencies between Dialect and Analysis that we're just compiling
-+        # everything in a single unit.
 +        "include/triton/Analysis/*.h",
 +    ]) + [
 +        "include/triton/Dialect/Triton/IR/AttrDefs.h.inc",
@@ -624,8 +578,6 @@ index 0000000..8bb5568
 +        "include/triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h",  # Avoid circular dependency.
 +        "include/triton/Dialect/TritonGPU/Transforms/DescriptorMemoryLayouts.h",  # Avoid circular dependency.
 +        "include/triton/Dialect/TritonGPU/Transforms/Utility.h",  # Avoid circular dependency.
-+        # What is this lone header doing rooted under Conversion? Best to add it to Dialect, but
-+        # it would be better if upstream moved it there.
 +        "include/triton/Conversion/MLIRTypes.h",
 +        "include/triton/Dialect/TritonInstrument/Transforms/ConSanTargetHooks.h",
 +    ],
@@ -714,7 +666,6 @@ index 0000000..8bb5568
 +            "lib/Dialect/Triton/Transforms/*.cpp",
 +        ],
 +        exclude = [
-+            # Included in TritonGPUTransforms to avoid circular dependency
 +            "lib/Dialect/Triton/Transforms/LoopPeeling.cpp",
 +        ],
 +    ),
@@ -723,7 +674,6 @@ index 0000000..8bb5568
 +            "include/triton/Dialect/Triton/Transforms/*.h",
 +        ],
 +        exclude = [
-+            # Included in TritonGPUTransforms to avoid circular dependency
 +            "include/triton/Dialect/Triton/Transforms/LoopPeeling.h",
 +        ],
 +    ),
@@ -859,9 +809,6 @@ index 0000000..8bb5568
 +            "lib/Dialect/TritonGPU/Transforms/Utility.cpp",
 +        ],
 +    ) + [
-+        # TritonTransforms target depends on TritonGPUTransforms. But some files
-+        # in TritonGPUTransforms depend on the headers in TritonTransforms, so
-+        # we need to include them here to avoid circular dependency.
 +        "lib/Dialect/Triton/Transforms/LoopPeeling.cpp",
 +        "lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionBuilder.cpp",
 +        "lib/Dialect/TritonGPU/Transforms/WarpSpecialization/Partition.cpp",
@@ -877,9 +824,6 @@ index 0000000..8bb5568
 +            "include/triton/Dialect/TritonGPU/Transforms/Utility.h",
 +        ],
 +    ) + [
-+        # TritonTransforms target depends on TritonGPUTransforms. But some files
-+        # in TritonGPUTransforms depend on the headers in TritonTransforms, so
-+        # we need to include them here to avoid circular dependency.
 +        "include/triton/Dialect/Triton/Transforms/LoopPeeling.h",
 +        "lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionAttrs.h",
 +    ],
@@ -973,10 +917,6 @@ index 0000000..8bb5568
 +    ],
 +)
 +
-+# The files in `lib/Conversion/TritonInstrumentToLLVM/` require NVIDIA-specific
-+# components (e.g. PTXBuilder) from `TritonNVIDIAGPUToLLVM`, which creates
-+# a circular dependency with `TritonGPUToLLVM`. We avoid the cyclic dependency
-+# by building these sources together with `TritonNVIDIAGPUToLLVM`.
 +filegroup(
 +    name = "instrument_to_llvm_srcs",
 +    srcs = glob(["lib/Conversion/TritonInstrumentToLLVM/**/*.cpp"]),
@@ -1018,7 +958,6 @@ index 0000000..8bb5568
 +        [
 +            "lib/Dialect/TritonNvidiaGPU/Transforms/*.cpp",
 +        ],
-+        # The file included into TritonDialects target which this target depends on.
 +        exclude = [
 +            "lib/Dialect/TritonNvidiaGPU/Transforms/ClusterBarrierMbarAllocator.cpp",
 +            "lib/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.cpp",
@@ -1030,7 +969,6 @@ index 0000000..8bb5568
 +            "include/triton/Dialect/TritonNvidiaGPU/Transforms/*.h",
 +            "lib/Dialect/TritonNvidiaGPU/Transforms/*.h",
 +        ],
-+        # The file included into TritonDialects target which this target depends on.
 +        exclude = [
 +            "include/triton/Dialect/TritonNvidiaGPU/Transforms/ClusterBarrierMbarAllocator.h",
 +            "include/triton/Dialect/TritonNvidiaGPU/Transforms/Passes.h",
@@ -1332,155 +1270,46 @@ index 0000000..8bb5568
 +        "//third_party/hcu:TritonHCUToLLVM",
 +        "//third_party/hcu:TritonHCUTransforms",
 +        ":AllPassesAndDialects",
-+        # "@abseil-cpp//absl/base",
 +        "@llvm-project//mlir:MlirOptLib",
 +        "@triton//third_party/amd:TestAMDAnalysis",
 +        "@triton//third_party/proton:ProtonIR",
-+        # "@addr2line",  # fixdeps: keep
 +    ],
 +)
+diff --git a/include/triton/Analysis/AxisInfo.h b/include/triton/Analysis/AxisInfo.h
+index 4e5971486..ea3ea8b77 100644
+--- a/include/triton/Analysis/AxisInfo.h
++++ b/include/triton/Analysis/AxisInfo.h
+@@ -224,5 +224,6 @@ protected:
+       Operation *op, const RegionSuccessor & /*successor*/,
+       ValueRange /*nonSuccessorInputs*/,
+-      ArrayRef<dataflow::Lattice<AxisInfo> *> argLattices) override;
++      ArrayRef<dataflow::Lattice<AxisInfo> *> argLattices,
++      GetLatticeFn /*getLattice*/) override;
+-
 +
-+cc_binary(
-+    name = "triton-llvm-opt",
-+    srcs = [
-+        "bin/triton-llvm-opt.cpp",
-+        "lib/Target/LLVMIR/LLVMPasses.h",
-+    ],
-+    deps = [
-+        ":TritonLLVMIR",
-+        # "@abseil-cpp//absl/base",
-+        "@llvm-project//llvm:CodeGen",
-+        "@llvm-project//llvm:Core",
-+        "@llvm-project//llvm:IRReader",
-+        "@llvm-project//llvm:Option",
-+        "@llvm-project//llvm:Passes",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//llvm:TargetParser",
-+        # "@addr2line",  # fixdeps: keep
-+    ],
-+)
-+
-+# See go/triton-debug for usage.
-+cc_binary(
-+    name = "triton-reduce",
-+    srcs = ["bin/triton-reduce.cpp"],
-+    deps = [
-+        ":AllPassesAndDialects",
-+        "@llvm-project//mlir:MlirReduceLib",
-+        "@triton//python:ir",
-+        "@triton//third_party/amd:TestAMDAnalysis",
-+        "@triton//third_party/amd:TritonAMDGPU",
-+        "@triton//third_party/amd:TritonAMDGPUToLLVM",
-+    ],
-+)
-+
-+cc_binary(
-+    name = "triton-tensor-layout",
-+    srcs = ["bin/triton-tensor-layout.cpp"],
-+    deps = [
-+        ":AllPassesAndDialects",
-+        ":TritonDialects",
-+        # "@abseil-cpp//absl/base",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//mlir:AsmParser",
-+        "@llvm-project//mlir:IR",
-+        "@triton//third_party/amd:TestAMDAnalysis",
-+        # "@addr2line",  # fixdeps: keep
-+    ],
-+)
-+
-+# copybara:uncomment_begin
-+# copybara_config_test(
-+#     name = "copybara_config_test",
-+#     config = "copy.bara.sky",
-+#     deps = [
-+#         # "@copybara/testing:all_bara_sky",
-+#         "@triton//:leakr_badwords.dic",
-+#         "@triton//patches:patch_files",
-+#         "//third_party/xla:copybara_library",
-+#         "@xla//third_party/triton:patch_files",
-+#     ],
-+# )
-+# copybara:uncomment_end
-+
-+filegroup(
-+    name = "metadata-file",
-+    srcs = ["METADATA"],
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(include = ["**/*"]),
-+    data = [
-+        "@triton//python:all-files",
-+        "@triton//python/test:all-files",
-+        "@triton//python/tutorials:all-files",
-+        "@triton//test:all-files",
-+        "@triton//third_party/amd:all-files",
-+        "@triton//third_party/amd/backend:all-files",
-+        "@triton//third_party/f2reduce:all-files",
-+        "@triton//third_party/nvidia:all-files",
-+        "@triton//third_party/nvidia/backend:all-files",
-+        "@triton//third_party/nvidia/language/cuda:all-files",
-+        "@triton//third_party/proton:all-files",
-+        "@triton//third_party/proton/proton:all-files",
-+        "@triton//third_party/proton/test:all-files",
-+        "@triton//unittest:all-files",
-+    ],
-+)
-diff --git a/REPO.bazel b/REPO.bazel
-new file mode 100644
-index 0000000..8b13789
---- /dev/null
-+++ b/REPO.bazel
-@@ -0,0 +1 @@
-+
-diff --git a/WORKSPACE b/WORKSPACE
-new file mode 100644
-index 0000000..8b13789
---- /dev/null
-+++ b/WORKSPACE
-@@ -0,0 +1 @@
-+
+   void
 diff --git a/include/triton/Dialect/Distributed/IR/DistributedDialect.td b/include/triton/Dialect/Distributed/IR/DistributedDialect.td
-index ee6112e913..f60bc8671f 100644
+index ee6112e91..f60bc8671 100644
 --- a/include/triton/Dialect/Distributed/IR/DistributedDialect.td
 +++ b/include/triton/Dialect/Distributed/IR/DistributedDialect.td
-@@ -28,2 +28,3 @@ include "mlir/IR/OpBase.td"
+@@ -28,3 +28,4 @@ include "mlir/IR/OpBase.td"
  def Distributed_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
    let name = "distributed";
-diff --git a/include/triton/Dialect/Gluon/IR/GluonDialect.td b/include/triton/Dialect/Gluon/IR/GluonDialect.td
-index ce33863baa..9b4f0fed35 100644
---- a/include/triton/Dialect/Gluon/IR/GluonDialect.td
-+++ b/include/triton/Dialect/Gluon/IR/GluonDialect.td
-@@ -18,2 +18,3 @@ def Gluon_Dialect : Dialect {
-   let useDefaultAttributePrinterParser = 1;
-+  let useStrictPropertiesInAssemblyFormat = 0;
- }
-diff --git a/include/triton/Dialect/SIMT/IR/SIMTDialect.td b/include/triton/Dialect/SIMT/IR/SIMTDialect.td
-index 9cbbe6ffa9..50cf9a22df 100644
---- a/include/triton/Dialect/SIMT/IR/SIMTDialect.td
-+++ b/include/triton/Dialect/SIMT/IR/SIMTDialect.td
-@@ -28,2 +28,3 @@ include "mlir/IR/OpBase.td"
- def SIMT_Dialect : Dialect {
-+  let useStrictPropertiesInAssemblyFormat = 0;
-   let name = "simt";
+   let cppNamespace = "::mlir::triton::distributed";
 diff --git a/include/triton/Dialect/Triton/IR/TritonDialect.td b/include/triton/Dialect/Triton/IR/TritonDialect.td
-index d1f3f7a39e..dd9df929b6 100644
+index d1f3f7a39..7130f501f 100644
 --- a/include/triton/Dialect/Triton/IR/TritonDialect.td
 +++ b/include/triton/Dialect/Triton/IR/TritonDialect.td
-@@ -54,2 +54,3 @@ def Triton_Dialect : Dialect {
-   let useDefaultTypePrinterParser = 1;
+@@ -6,2 +6,3 @@ include "mlir/IR/OpBase.td"
+ def Triton_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
+   let name = "tt";
 diff --git a/include/triton/Dialect/Triton/IR/TritonOps.td b/include/triton/Dialect/Triton/IR/TritonOps.td
-index 0a204f9..6ea89c6 100644
+index 0a204f90f..6ea89c688 100644
 --- a/include/triton/Dialect/Triton/IR/TritonOps.td
 +++ b/include/triton/Dialect/Triton/IR/TritonOps.td
-@@ -1288,8 +1288,8 @@ def CallOp : TT_Op<"call", [CallOpInterface, /*MemRefsNormalizable, */DeclareOpI
- }
- 
+@@ -1290,5 +1290,5 @@ def CallOp : TT_Op<"call", [CallOpInterface, /*MemRefsNormalizable, */DeclareOpI
  def FuncOp : TT_Op<"func", [
 -    AffineScope, AutomaticAllocationScope, CallableOpInterface,
 -    FunctionOpInterface, IsolatedFromAbove, OpAsmOpInterface,
@@ -1488,38 +1317,36 @@ index 0a204f9..6ea89c6 100644
 +    SymbolVisibility, FunctionOpInterface, IsolatedFromAbove, OpAsmOpInterface,
      HasParent<"ModuleOp">
  ]> {
-   let summary = "An operation with a name containing a single `SSACFG` region";
 diff --git a/include/triton/Dialect/TritonGPU/IR/TritonGPUDialect.td b/include/triton/Dialect/TritonGPU/IR/TritonGPUDialect.td
-index 7863c089a1..99623ed157 100644
+index 7863c089a..4b739452e 100644
 --- a/include/triton/Dialect/TritonGPU/IR/TritonGPUDialect.td
 +++ b/include/triton/Dialect/TritonGPU/IR/TritonGPUDialect.td
-@@ -37,2 +37,3 @@ def TritonGPU_Dialect : Dialect {
-   let useDefaultAttributePrinterParser = 1;
+@@ -6,2 +6,3 @@ include "mlir/IR/OpBase.td"
+ def TritonGPU_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
+   let name = "ttg";
 diff --git a/include/triton/Dialect/TritonInstrument/IR/TritonInstrumentDialect.td b/include/triton/Dialect/TritonInstrument/IR/TritonInstrumentDialect.td
-index 6a7f3eed62..7bf5910409 100644
+index 6a7f3eed6..7b43de979 100644
 --- a/include/triton/Dialect/TritonInstrument/IR/TritonInstrumentDialect.td
 +++ b/include/triton/Dialect/TritonInstrument/IR/TritonInstrumentDialect.td
-@@ -8,2 +8,3 @@ def TritonInstrument_Dialect : Dialect {
-   let cppNamespace = "::mlir::triton::instrument";
+@@ -6,3 +6,4 @@ include "mlir/IR/OpBase.td"
+ def TritonInstrument_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
+   let name = "tti";
+   let cppNamespace = "::mlir::triton::instrument";
 diff --git a/include/triton/Dialect/TritonNvidiaGPU/IR/TritonNvidiaGPUDialect.td b/include/triton/Dialect/TritonNvidiaGPU/IR/TritonNvidiaGPUDialect.td
-index 6f949181b7..286b99a1d0 100644
+index 6f949181b..6bb1e25be 100644
 --- a/include/triton/Dialect/TritonNvidiaGPU/IR/TritonNvidiaGPUDialect.td
 +++ b/include/triton/Dialect/TritonNvidiaGPU/IR/TritonNvidiaGPUDialect.td
-@@ -46,2 +46,3 @@ def TritonNvidiaGPU_Dialect : Dialect {
-   let useDefaultTypePrinterParser = 1;
+@@ -27,2 +27,3 @@ include "mlir/IR/OpBase.td"
+ def TritonNvidiaGPU_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
+   let name = "ttng";
 diff --git a/include/triton/Tools/Sys/GetEnv.h b/include/triton/Tools/Sys/GetEnv.h
-index 0b5162d..1070f02 100644
+index 0b5162d82..1070f0273 100644
 --- a/include/triton/Tools/Sys/GetEnv.h
 +++ b/include/triton/Tools/Sys/GetEnv.h
-@@ -74,8 +74,8 @@ inline const std::set<std::string> CACHE_NEUTRAL_ENV_VARS = {
- namespace tools {
- 
+@@ -76,5 +76,5 @@ namespace tools {
  inline void assertIsRecognized(const std::string &env) {
 -  bool is_invalidating = CACHE_INVALIDATING_ENV_VARS.contains(env.c_str());
 -  bool is_neutral = CACHE_NEUTRAL_ENV_VARS.contains(env.c_str());
@@ -1527,33 +1354,85 @@ index 0b5162d..1070f02 100644
 +  bool is_neutral = CACHE_NEUTRAL_ENV_VARS.find(env) != CACHE_NEUTRAL_ENV_VARS.end();
    std::string errmsg = env + "is not recognized. "
                               "Please add it to triton/Tools/Sys/GetEnv.h";
-   assert((is_invalidating || is_neutral) && errmsg.c_str());
+diff --git a/lib/Analysis/AxisInfo.cpp b/lib/Analysis/AxisInfo.cpp
+index 9b6029bea..8f0bedc88 100644
+--- a/lib/Analysis/AxisInfo.cpp
++++ b/lib/Analysis/AxisInfo.cpp
+@@ -1252,5 +1252,6 @@ void AxisInfoAnalysis::visitNonControlFlowArguments(
+     Operation *op, const RegionSuccessor & /*successor*/,
+     ValueRange /*nonSuccessorInputs*/,
+-    ArrayRef<dataflow::Lattice<AxisInfo> *> argLattices) {
++    ArrayRef<dataflow::Lattice<AxisInfo> *> argLattices,
++    GetLatticeFn /*getLattice*/) {
+   if (auto forOp = dyn_cast<scf::ForOp>(op)) {
+     visitForOpInductionVar(forOp, argLattices);
+diff --git a/lib/Conversion/TritonDistributedToLLVM/AMD/ConvertAMDDistributedToLLVM.cpp b/lib/Conversion/TritonDistributedToLLVM/AMD/ConvertAMDDistributedToLLVM.cpp
+index 22b68ce29..6b74ed3c7 100644
+--- a/lib/Conversion/TritonDistributedToLLVM/AMD/ConvertAMDDistributedToLLVM.cpp
++++ b/lib/Conversion/TritonDistributedToLLVM/AMD/ConvertAMDDistributedToLLVM.cpp
+@@ -30,5 +30,5 @@
+ #include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
+ #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
+-#include "mlir/Dialect/AMDGPU/Utils/Chipset.h"
++#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
+ #include "mlir/Dialect/Arith/Transforms/Passes.h"
+ #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+@@ -152,14 +152,14 @@ struct ConvertAMDDistributedToLLVM
+     mlir::cf::populateControlFlowToLLVMConversionPatterns(typeConverter,
+                                                           patterns);
+-    FailureOr<mlir::amdgpu::Chipset> maybeChipset =
+-        mlir::amdgpu::Chipset::parse(this->arch);
+-    if (failed(maybeChipset)) {
++    FailureOr<mlir::ROCDL::TargetInfo> maybeTargetInfo =
++        mlir::ROCDL::TargetInfo::get(this->arch);
++    if (failed(maybeTargetInfo)) {
+       emitError(UnknownLoc::get(&getContext()),
+-                "Invalid AMDGPU chipset name: " + this->arch);
++                "Invalid target chipset name: " + this->arch);
+       return signalPassFailure();
+     }
+     // Native lowering patterns
+     mlir::populateGpuToROCDLConversionPatterns(
+-        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeChipset);
++        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeTargetInfo);
+-
++
+     // Distributed ops
 diff --git a/lib/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVM.cpp b/lib/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVM.cpp
-index 2308201..4be41f2 100644
+index 230820186..4be41f28d 100644
 --- a/lib/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVM.cpp
 +++ b/lib/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVM.cpp
-@@ -269,6 +269,7 @@ struct ElementwiseInlineAsmOpConversion
-                            /*constraints=*/op.getConstraints(),
+@@ -270,4 +270,5 @@ struct ElementwiseInlineAsmOpConversion
                             /*has_side_effects=*/!op.getPure(),
                             /*is_align_stack=*/false, LLVM::TailCallKind::None,
 +                           /*convergent=*/false,
                             /*asm_dialect=*/
                             LLVM::AsmDialectAttr::get(rewriter.getContext(),
-                                                      LLVM::AsmDialect::AD_ATT),
-@@ -417,6 +418,7 @@ struct InlineAsmOpConversion
-     auto call = LLVM::InlineAsmOp::create(
+@@ -418,3 +419,4 @@ struct InlineAsmOpConversion
          rewriter, loc, returnType, operands, op.getAsmString(),
          op.getConstraints(), !op.getPure(), false, LLVM::TailCallKind::None,
 +        /*convergent=*/false,
          LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT), ArrayAttr());
- 
-     SmallVector<Value> elements;
+diff --git a/lib/Conversion/TritonGPUToLLVM/WarpSpecializeUtility.cpp b/lib/Conversion/TritonGPUToLLVM/WarpSpecializeUtility.cpp
+index f4c4094e1..1de1c4acf 100644
+--- a/lib/Conversion/TritonGPUToLLVM/WarpSpecializeUtility.cpp
++++ b/lib/Conversion/TritonGPUToLLVM/WarpSpecializeUtility.cpp
+@@ -369,7 +369,7 @@ static void disableLICM(LLVM::BrOp latchBr) {
+   MLIRContext *ctx = b.getContext();
+   auto licmMD = LLVM::LoopLICMAttr::get(ctx, b.getBoolAttr(true), {});
+-  auto loopMD =
+-      LLVM::LoopAnnotationAttr::get(b.getContext(), {}, {}, {}, {}, {}, licmMD,
+-                                    {}, {}, {}, {}, {}, {}, {}, {}, {});
++  auto loopMD = LLVM::LoopAnnotationAttr::get(b.getContext(), {}, {}, {}, {},
++                                              {}, {}, licmMD, {}, {}, {}, {},
++                                              {}, {}, {}, {}, {}, {});
+   latchBr.setLoopAnnotationAttr(loopMD);
+ }
 diff --git a/lib/Dialect/TritonGPU/IR/Dialect.cpp b/lib/Dialect/TritonGPU/IR/Dialect.cpp
-index 6790d15..96b6690 100644
+index 6790d15df..96b6690de 100644
 --- a/lib/Dialect/TritonGPU/IR/Dialect.cpp
 +++ b/lib/Dialect/TritonGPU/IR/Dialect.cpp
-@@ -3762,13 +3762,6 @@ struct TritonGPUInferLayoutInterface
-       // Verify that the operands are supported on the selected MMA version.
+@@ -3763,10 +3763,3 @@ struct TritonGPUInferLayoutInterface
        if (!supportMMA(dotOp, mmaResEncoding.getVersionMajor()))
          return op->emitError("unsupported MMA version");
 -      // MMAv2 distributes K over four lanes, each owning kWidth contiguous
@@ -1564,46 +1443,37 @@ index 6790d15..96b6690 100644
 -          getShapePerCTA(aType).back() < 4 * aEncoding.getKWidth())
 -        return op->emitError("MMA operand layout requires K >= 4 * kWidth");
      }
- 
-     return verifyWmmaCGACompatibility(op, aEncoding, bEncoding,
 diff --git a/lib/Dialect/TritonGPU/IR/Ops.cpp b/lib/Dialect/TritonGPU/IR/Ops.cpp
-index ca5f69d..3580502 100644
+index ca5f69dd9..35805022b 100644
 --- a/lib/Dialect/TritonGPU/IR/Ops.cpp
 +++ b/lib/Dialect/TritonGPU/IR/Ops.cpp
-@@ -87,6 +87,8 @@ bool isConvertTrivial(ConvertLayoutOp op) {
-   auto dstType = op.getType();
+@@ -88,4 +88,6 @@ bool isConvertTrivial(ConvertLayoutOp op) {
    auto srcEncoding = srcType.getEncoding();
    auto dstEncoding = dstType.getEncoding();
 +  if (!srcEncoding || !dstEncoding)
 +    return false;
    return cast<DialectInferLayoutInterface>(&srcEncoding.getDialect())
        ->verifyLayoutsAreEqual(srcType.getShape(), srcEncoding, dstEncoding, {})
-       .succeeded();
 diff --git a/lib/Dialect/TritonGPU/Transforms/AccelerateMatmul.cpp b/lib/Dialect/TritonGPU/Transforms/AccelerateMatmul.cpp
-index 40ab990..60f9475 100644
+index 40ab9902d..60f947526 100644
 --- a/lib/Dialect/TritonGPU/Transforms/AccelerateMatmul.cpp
 +++ b/lib/Dialect/TritonGPU/Transforms/AccelerateMatmul.cpp
-@@ -19,6 +19,7 @@
- #include "triton/Dialect/TritonGPU/Transforms/DecomposeScaledBlocked.h"
+@@ -20,4 +20,5 @@
  #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
  #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 +#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
  #include "triton/Tools/LayoutUtils.h"
  #include "triton/Tools/StrUtil.h"
- #include "llvm/ADT/ArrayRef.h"
-@@ -32,7 +33,7 @@ namespace gpu {
- namespace {
- 
+@@ -34,4 +35,4 @@ namespace {
  static bool isUnsupportedMMAv5Int8Dot(int computeCapability, DotOp op) {
 -  if (computeCapability != 103)
 +  if (nvidia_gpu::TargetFeatures(computeCapability).supportsI8Tcgen05MMA())
      return false;
    auto aElemTy = op.getA().getType().getElementType();
-   auto bElemTy = op.getB().getType().getElementType();
-@@ -960,21 +961,32 @@ public:
-     RankedTensorType oldScaleAType = dotOp.getAScale().getType();
+@@ -961,12 +962,23 @@ public:
      RankedTensorType oldScaleBType = dotOp.getBScale().getType();
- 
+-
++
 -    Attribute scaleEncoding =
 -        triton::nvidia_gpu::TensorMemoryScalesEncodingAttr::get(context,
 -                                                                CGALayout);
@@ -1629,88 +1499,71 @@ index 40ab990..60f9475 100644
 +          createTmemScaleOperand(dotOp.getAScale(), scaleAEncoding,
                                   tensorMemorySpace, numWarps, loc, rewriter);
      }
-     Value scaleB =
-         tryCreateTmemCopyCompatibleScaleOperand(dotOp.getBScale(), rewriter);
+@@ -975,5 +987,5 @@ public:
      if (!scaleB) {
        scaleB =
 -          createTmemScaleOperand(dotOp.getBScale(), scaleEncoding,
 +          createTmemScaleOperand(dotOp.getBScale(), scaleBEncoding,
                                   tensorMemorySpace, numWarps, loc, rewriter);
      }
- 
 diff --git a/lib/Dialect/TritonGPU/Transforms/Utility.cpp b/lib/Dialect/TritonGPU/Transforms/Utility.cpp
-index e2f1ecf..ce125dc 100644
+index e2f1ecfdc..ce125dc71 100644
 --- a/lib/Dialect/TritonGPU/Transforms/Utility.cpp
 +++ b/lib/Dialect/TritonGPU/Transforms/Utility.cpp
-@@ -318,7 +318,7 @@ std::string GraphDumper::emitEdge(const std::string &srcId,
- 
+@@ -319,5 +319,5 @@ std::string GraphDumper::emitEdge(const std::string &srcId,
  std::string GraphDumper::emitValueNode(Value value) const {
    NodeInfo info = onValue(value);
 -  if (!info.contains("label")) {
 +  if (info.find("label") == info.end()) {
      std::string shapeStr = getShapeStr(value.getType());
      if (auto arg = mlir::dyn_cast<BlockArgument>(value))
-       info["label"] =
-@@ -331,7 +331,7 @@ std::string GraphDumper::emitValueNode(Value value) const {
- 
+@@ -332,5 +332,5 @@ std::string GraphDumper::emitValueNode(Value value) const {
  std::string GraphDumper::emitOperationNode(Operation *op) const {
    NodeInfo info = onOperation(op);
 -  if (!info.contains("label"))
 +  if (info.find("label") == info.end())
      info["label"] = op->getName().getStringRef().str();
    return emitNode(getUniqueId(op), info);
- }
 diff --git a/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp b/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp
-index bdf129c..ed6ba01 100644
+index bdf129c6a..ed6ba0123 100644
 --- a/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp
 +++ b/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp
-@@ -340,7 +340,7 @@ void deserializeManualPartitions(Operation *region, Graph *graph) {
-             cast<DenseI32ArrayAttr>(op->getAttr(kPartitionAttrName))
+@@ -341,5 +341,5 @@ void deserializeManualPartitions(Operation *region, Graph *graph) {
                  .asArrayRef();
          for (auto id : partitionIds) {
 -          if (!manual_partitions.contains(id)) {
 +          if (manual_partitions.find(id) == manual_partitions.end()) {
              auto partition = graph->addPartition();
              partition->addFlag(Flags::MANUAL);
-             manual_partitions[id] = partition;
-@@ -1213,7 +1213,7 @@ void duplicateCheapOps(Graph *graph, std::string funcName,
-                 } else if (child->getPartition() == startPartition) {
+@@ -1214,5 +1214,5 @@ void duplicateCheapOps(Graph *graph, std::string funcName,
                    // found a path, set all nodes on the path to the partition
                    node->addPartition(startPartition);
 -                  while (parentMap.contains(node)) {
 +                  while (parentMap.find(node) != parentMap.end()) {
                      node = parentMap[node];
                      node->addPartition(startPartition);
-                   }
 diff --git a/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionSchedulingUtility.cpp b/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionSchedulingUtility.cpp
-index 4d669bc..48add12 100644
+index 4d669bcb9..48add1236 100644
 --- a/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionSchedulingUtility.cpp
 +++ b/lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionSchedulingUtility.cpp
-@@ -200,7 +200,7 @@ void visualize(std::string key, std::string filename, std::string title,
-       tools::getBoolEnv("TRITON_PARTITION_SCHEDULING_DUMP_LOOP_ONLY");
- 
+@@ -202,4 +202,4 @@ void visualize(std::string key, std::string filename, std::string title,
    static std::map<std::string, int> keys;
 -  if (!keys.contains(key)) {
 +  if (keys.find(key) == keys.end()) {
      keys[key] = 0;
    }
-   auto idx = keys[key];
 diff --git a/lib/Dialect/TritonGPU/Transforms/WarpSpecializationHCU/DataPartition.cpp b/lib/Dialect/TritonGPU/Transforms/WarpSpecializationHCU/DataPartition.cpp
-index 3974c12..82ee6a9 100644
+index 3974c1229..82ee6a9f8 100644
 --- a/lib/Dialect/TritonGPU/Transforms/WarpSpecializationHCU/DataPartition.cpp
 +++ b/lib/Dialect/TritonGPU/Transforms/WarpSpecializationHCU/DataPartition.cpp
-@@ -2759,7 +2759,8 @@ static bool doDeepCleanup(triton::FuncOp &funcOp,
- 
+@@ -2760,4 +2760,5 @@ static bool doDeepCleanup(triton::FuncOp &funcOp,
      LLVM_DEBUG({
        LDBG("prior to loop arg deletion:");
 -      funcOp.dump();
 +      funcOp->print(llvm::errs(), mlir::OpPrintingFlags().useLocalScope());
 +    llvm::errs() << "\n";
      });
- 
-     // delete block arguments
-@@ -2812,7 +2813,8 @@ static bool doDataPartition(triton::FuncOp &funcOp,
-   rewriteRematerializedOps(funcOp, partitionScheme);
+@@ -2813,5 +2814,6 @@ static bool doDataPartition(triton::FuncOp &funcOp,
    LLVM_DEBUG({
      LDBG("After rewriting rematerialized Ops:");
 -    funcOp.dump();
@@ -1718,9 +1571,7 @@ index 3974c12..82ee6a9 100644
 +    llvm::errs() << "\n";
      LDBG("\n");
      LDBG(" Final parition scheme:\n");
-     partitionScheme.dump();
-@@ -2831,7 +2833,8 @@ static bool doDataPartition(triton::FuncOp &funcOp,
-     // clean up
+@@ -2832,5 +2834,6 @@ static bool doDataPartition(triton::FuncOp &funcOp,
      LLVM_DEBUG({
        LDBG("prior to clean up:");
 -      funcOp.dump();
@@ -1728,19 +1579,14 @@ index 3974c12..82ee6a9 100644
 +    llvm::errs() << "\n";
      });
      SmallVector<Operation *> opsToDelete;
-     for (auto op : partitionScheme.ops) {
-@@ -2846,7 +2849,8 @@ static bool doDataPartition(triton::FuncOp &funcOp,
- 
+@@ -2847,4 +2850,5 @@ static bool doDataPartition(triton::FuncOp &funcOp,
    LLVM_DEBUG({
      LDBG("prior to final cleanup:");
 -    funcOp.dump();
 +    funcOp->print(llvm::errs(), mlir::OpPrintingFlags().useLocalScope());
 +    llvm::errs() << "\n";
    });
- 
-   // Make sure original ops are not used
-@@ -2861,7 +2865,8 @@ static bool doDataPartition(triton::FuncOp &funcOp,
-   // Make sure original ops are not used
+@@ -2862,5 +2866,6 @@ static bool doDataPartition(triton::FuncOp &funcOp,
    LLVM_DEBUG({
      LDBG("after partition");
 -    funcOp.dump();
@@ -1748,69 +1594,44 @@ index 3974c12..82ee6a9 100644
 +    llvm::errs() << "\n";
      LDBG("\n");
    });
- 
 diff --git a/lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp b/lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp
-index e9d3c42..5a14185 100644
+index e9d3c429a..5a14185ab 100644
 --- a/lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp
 +++ b/lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp
-@@ -890,7 +890,7 @@ private:
-           if (!callee || callee.isExternal()) {
+@@ -891,5 +891,5 @@ private:
              call->emitError("ConSan cannot summarize an unresolved or external "
                              "callee in function @")
 -                << func.getName();
 +                << func.getSymName();
              return WalkResult::interrupt();
            }
-         }
-@@ -945,7 +945,7 @@ private:
-           return WalkResult::advance();
- 
+@@ -947,4 +947,4 @@ private:
          op->emitError("ConSan cannot summarize ")
 -            << op->getName() << " in non-entry function @" << func.getName()
 +            << op->getName() << " in non-entry function @" << func.getSymName()
              << "; inline the function before ConSan or keep its body limited "
                 "to register/global-memory operations and compiler-owned "
-                "shared scratch";
 diff --git a/lib/Tools/LinearLayout.cpp b/lib/Tools/LinearLayout.cpp
-index 71572ef..0cfe705 100644
+index 71572ef02..0cfe7059f 100644
 --- a/lib/Tools/LinearLayout.cpp
 +++ b/lib/Tools/LinearLayout.cpp
-@@ -1189,7 +1189,7 @@ LinearLayout::getFreeVariableMasks() const {
-   for (StringAttr dim : getInDimNames()) {
+@@ -1190,5 +1190,5 @@ LinearLayout::getFreeVariableMasks() const {
      int32_t mask = 0;
      for (int i = 0; i < getInDimSizeLog2(dim); i++, c++) {
 -      if (!basicVars.contains(c)) {
 +      if (basicVars.find(c) == basicVars.end()) {
          mask |= (1 << i);
        }
-     }
 diff --git a/python/BUILD b/python/BUILD
 new file mode 100644
-index 0000000..351ff1d
+index 000000000..82d53d2d2
 --- /dev/null
 +++ b/python/BUILD
-@@ -0,0 +1,214 @@
-+# NOTE: Do not depend on any targets from this directory,
-+# but use //third_party/py/triton instead.
-+
+@@ -0,0 +1,32 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
-+load("@xla//third_party/rules_python/python:py_extension.bzl", "py_extension")
-+load("@local_config_cuda//cuda:build_defs.bzl", "cuda_library")
-+load("@pybind11_bazel//:build_defs.bzl", "pybind_extension")
 +
 +package(
-+    # copybara:uncomment_begin
-+    # default_applicable_licenses = ["@triton//:license"],
-+    # default_compatible_with = [
-+        # # "@build-target",
-+    # ],
-+    # default_visibility = [
-+        # "//third_party/py/triton:__pkg__",
-+        # "@triton//python:__subpackages__",
-+    # ],
-+    # copybara:uncomment_end_and_comment_begin
 +    default_visibility = ["//visibility:public"],
-+    # copybara:comment_end
 +)
 +
 +exports_files(["conftest.py"])
@@ -1839,868 +1660,13 @@ index 0000000..351ff1d
 +        "@triton//:TritonGPUToLLVM",
 +    ],
 +)
-+
-+cc_library(
-+    name = "gsan",
-+    srcs = ["triton/experimental/gsan/src/gsan_testing.cc"],
-+    hdrs = ["triton/experimental/gsan/src/GSan.h"],
-+    copts = ["-fexceptions"],
-+    features = ["-use_header_modules"],
-+    includes = [".."],
-+    visibility = ["@triton//:__subpackages__"],
-+    deps = [
-+        "//third_party/nanobind",
-+        "//third_party/python_runtime:headers",
-+    ],
-+)
-+
-+pybind_extension(
-+    name = "gsan_allocator",
-+    srcs = [
-+        "triton/experimental/gsan/src/GSan.h",
-+        "triton/experimental/gsan/src/GSanAllocator.cc",
-+    ],
-+    copts = select({
-+        "@triton//:compiler_is_msvc": [],
-+        "//conditions:default": [
-+            "-Wno-unused-variable",
-+        ],
-+    }),
-+    deps = [
-+        # "@libcuda",
-+        "@local_config_cuda//cuda:cuda_headers",
-+        "@local_config_cuda//cuda:cuda_runtime",
-+    ],
-+)
-+
-+cuda_library(
-+    name = "gsan_ll_lib",
-+    srcs = ["triton/experimental/gsan/src/GSanLibrary.cu"],
-+    hdrs = [
-+        "triton/experimental/gsan/src/GSan.h",
-+        "triton/experimental/gsan/src/Hash.cuh",
-+    ],
-+    compatible_with = [
-+        # Keeping in a separate line for copybara to replace.
-+        # "@build-target",
-+    ],
-+    copts = [
-+        "-emit-llvm",
-+        "--cuda-device-only",
-+        "--no-cuda-gpu-arch=all",
-+        "--cuda-gpu-arch=sm_80",
-+        "-fcuda-flush-denormals-to-zero",
-+    ],
-+    linkstatic = 1,
-+)
-+
-+genrule(
-+    name = "gsan_ll",
-+    srcs = [":gsan_ll_lib"],
-+    outs = ["gsan.ll"],
-+    cmd = "$(AR) xo $$(echo $(SRCS) | tr ' ' '\\n' | grep libgsan_ll_lib.a) && " +
-+          "$(location @llvm-project//llvm:llvm-dis) GSanLibrary.*o -o $(OUTS)",
-+    toolchains = ["//tools/cpp:toolchain_type"],
-+    tools = ["@llvm-project//llvm:llvm-dis"],
-+    visibility = [
-+        "//third_party/py/triton:__subpackages__",
-+        "@triton//:__subpackages__",
-+    ],
-+)
-+
-+py_extension(
-+    name = "libtriton",
-+    srcs = [
-+        "src/gluon_ir.cc",
-+        "src/interpreter.cc",
-+        "src/ir.cc",
-+        "src/linear_layout.cc",
-+        "src/llvm.cc",
-+        "src/main.cc",
-+        "src/passes.cc",
-+        "src/specialize.cc",
-+    ],
-+    copts = [
-+        "-fexceptions",
-+        "-DTRITON_BACKENDS_TUPLE=(nvidia)",
-+        "-Wno-string-conversion",
-+    ],
-+    features = ["-use_header_modules"],
-+    deps = [
-+        ":gsan",
-+        ":ir",
-+        ":passes",
-+        "@llvm-project//llvm:Analysis",
-+        "@llvm-project//llvm:CodeGen",
-+        "@llvm-project//llvm:Core",
-+        "@llvm-project//llvm:IPO",
-+        "@llvm-project//llvm:IRReader",
-+        "@llvm-project//llvm:InstCombine",
-+        "@llvm-project//llvm:Instrumentation",
-+        "@llvm-project//llvm:Linker",
-+        "@llvm-project//llvm:MC",
-+        "@llvm-project//llvm:Passes",
-+        "@llvm-project//llvm:Plugins",
-+        "@llvm-project//llvm:Scalar",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//llvm:Target",
-+        "@llvm-project//llvm:config",
-+        "@llvm-project//mlir:BuiltinToLLVMIRTranslation",
-+        "@llvm-project//mlir:BytecodeWriter",
-+        "@llvm-project//mlir:ControlFlowDialect",
-+        "@llvm-project//mlir:ConversionPasses",
-+        "@llvm-project//mlir:IR",
-+        "@llvm-project//mlir:IndexDialect",
-+        "@llvm-project//mlir:LLVMDialect",
-+        "@llvm-project//mlir:LLVMIRTransforms",
-+        "@llvm-project//mlir:LLVMToLLVMIRTranslation",
-+        "@llvm-project//mlir:NVVMToLLVMIRTranslation",
-+        "@llvm-project//mlir:Parser",
-+        "@llvm-project//mlir:Pass",
-+        "@llvm-project//mlir:ROCDLDialect",
-+        "@llvm-project//mlir:Support",
-+        "@llvm-project//mlir:ToLLVMIRTranslation",
-+        "@llvm-project//mlir:Transforms",
-+        "@llvm-project//mlir:UBDialect",
-+        "//third_party/nanobind",
-+        "//third_party/python_runtime:headers",
-+        "@triton//:AllPassesAndDialects",
-+        "@triton//:Dump",
-+        "@triton//:GetEnv",
-+        "@triton//:GluonTransforms",
-+        "@triton//:TritonDialects",
-+        "@triton//:TritonGPUToLLVM",
-+        "@triton//:TritonGPUTransforms",
-+        "@triton//:TritonHSACO",
-+        "@triton//:TritonInstrumentTransforms",
-+        "@triton//:TritonLLVMIR",
-+        "@triton//:TritonNvidiaGPUTransforms",
-+        "@triton//:TritonPTX",
-+        "@triton//:TritonPluginUtils",
-+        "@triton//:TritonToTritonGPU",
-+        "@triton//:TritonToTritonGPUPasses",
-+        "@triton//:TritonTools",
-+        "@triton//:TritonTransforms",
-+        "@triton//:triton_version",
-+        "@triton//third_party/amd:TDMUtility",
-+        "@triton//third_party/amd:TritonAMDGPU",
-+        "@triton//third_party/amd:TritonAMDGPUTransforms",
-+        "@triton//third_party/nvidia:triton_nvidia",
-+        "@triton//third_party/proton:ProtonIR",
-+    ],
-+)
-+
-+filegroup(
-+    name = "py_files",
-+    srcs = glob(
-+        include = ["triton/**/*.py"],
-+    ),
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
-diff --git a/python/test/BUILD b/python/test/BUILD
-new file mode 100644
-index 0000000..1ffe3ca
---- /dev/null
-+++ b/python/test/BUILD
-@@ -0,0 +1,428 @@
-+load("//third_party/py/pytest:pytest_defs.bzl", "pytest_multi_tests", "pytest_test")
-+
-+package(
-+    default_applicable_licenses = ["@triton//:license"],
-+)
-+
-+_requires_gpu_sm80 = [
-+    "config-cuda-only",
-+    "requires-gpu-sm80",
-+]
-+
-+_requires_gpu_sm90 = [
-+    "config-cuda-only",
-+    "requires-gpu-sm90",
-+]
-+
-+_requires_gpu_sm100 = [
-+    "config-cuda-only",
-+    "requires-gpu-sm100-only",
-+]
-+
-+_requires_gpu_sm100_full = [
-+    "config-cuda-only",
-+    "requires-gpu-sm100-full-only",
-+]
-+
-+_requires_config_cuda = select(
-+    {"@rules_cuda//cuda:is_enabled": []},
-+    no_match_error = "Requires --config=cuda",
-+)
-+
-+_conftest = [
-+    "conftest.py",
-+    "@triton//python:conftest.py",
-+]
-+
-+_asan_needs_extra_link_memory = select({
-+    "//tools/cpp:asan_build": {"cpp_link.mem": "20g"},
-+    "//conditions:default": None,
-+})
-+
-+DEVICELESS_TARGETS = [
-+    # go/keep-sorted start
-+    "unit/language/test_compile_only.py",
-+    "unit/language/test_frontend.py",
-+    "unit/language/test_mxfp.py",
-+    "unit/plugins/test_plugin.py",
-+    "unit/runtime/test_specialize.py",
-+    "unit/test_filecheck.py",
-+    "unit/tools/test_linear_layout.py",
-+    "unit/tools/test_slice_kernel.py",
-+    "unit/tools/test_stable_toposort.py",
-+    # go/keep-sorted end
-+]
-+
-+EXCLUDE_TESTS = [
-+    # failing tests
-+    "unit/language/test_subprocess.py",  # TODO(b/320224484): fix failing test
-+    "unit/tools/test_aot.py",  # TODO(b/320224484): fix failing test
-+    "unit/tools/test_disasm.py",  # TODO(b/320224484): fix failing test
-+    "unit/runtime/test_blaslt.py",  # TODO(b/346755023): fix failing test
-+    "unit/test_debug.py",  # TODO(b/374733875): fix failing test. Also see b/374733872.
-+    # As of Feb 2026, there is no plan to support Gluon in g3. There is no harm in running them,
-+    # but fixing failures is not a priority, so it's OK to disable them.
-+    "gluon/test_consan.py",
-+    "gluon/test_core.py",  # Disabled because of b/486813140, could be PTXAS bug.
-+    "gluon/test_frontend.py",
-+    "gluon/test_lowerings.py",
-+
-+    # valueless internally
-+    "backend/test_device_backend.py",  # we run backends differently in g3
-+    "unit/language/test_reproducer.py",  # this is not an actual test, but a tool for running reproducers
-+    "unit/test_knobs.py",  # testing binary and file path utilites, which do not work in google's environment
-+    "unit/test_perf_warning.py",  # No backtraces in non-debug builds.
-+    "unit/runtime/test_build.py",  # this tests OSS launcher, we implement this differently in g3
-+    "unit/runtime/test_no_torch_dispatch.py",  # we run tests differently in g3 & we only use torch in g3 for testing, see third_party/py/triton/google/BUILD
-+
-+    # requires 2 GPUs to run
-+    "unit/runtime/test_peer_access.py",  # this requires 2 GPUs to run, we have a separate target for it
-+
-+    # sharded tests
-+    "unit/language/test_core.py",  # this test is huge and we shard it separately
-+    "unit/runtime/test_driver.py",  # Some of the test cases does not use the
-+    # device and thus suite fails with go/forge-accel-or-fail. We run it as a
-+    # single shard to avoid this.
-+    "unit/runtime/test_cache_determinism.py",  # Only 2 test cases, so sharding causes go/forge-accel-or-fail on empty shards. We run it as a single shard.
-+] + DEVICELESS_TARGETS  # targets that don't require a GPU to run
-+
-+B200_FULL_GPU_ONLY_TESTS = [
-+    "unit/language/test_matmul.py",  # TODO(b/462585714):this test fails when run on B200 MIGs
-+    "gsan/test_gsan.py",  # TODO(b/495776594): these tests complain about misaligned access on B200.
-+    "gsan/test_gsan_failures.py",
-+]
-+
-+test_suite(
-+    name = "a100_tests",
-+    tests = [
-+        ":ampere",
-+        ":unit/language/test_core_a100",
-+        ":unit/runtime/test_cache_determinism_a100",
-+        ":unit/runtime/test_driver_a100",
-+    ],
-+)
-+
-+test_suite(
-+    name = "h100_tests",
-+    tests = [
-+        ":hopper",
-+        ":unit/language/test_core_h100",
-+        ":unit/runtime/test_cache_determinism_h100",
-+        ":unit/runtime/test_driver_h100",
-+        ":unit/runtime/test_peer_access_h100_x2",
-+    ],
-+)
-+
-+test_suite(
-+    name = "b200_tests",
-+    tests = [
-+        ":blackwell",
-+        ":blackwell_full",
-+        ":unit/language/test_core_b200",
-+        ":unit/runtime/test_cache_determinism_b200",
-+        ":unit/runtime/test_driver_b200",
-+        ":unit/runtime/test_peer_access_b200_x2",
-+    ],
-+)
-+
-+# Runs all python tests on A100.
-+pytest_multi_tests(
-+    name = "ampere",
-+    size = "large",
-+    srcs = _conftest + [
-+        "unit/language/test_core.py",
-+        "unit/language/test_mxfp.py",
-+    ],
-+    exec_properties = _asan_needs_extra_link_memory,
-+    g3_multiprocessing = True,
-+    name_suffix = "_a100",
-+    shard_count = 10,
-+    tags = _requires_gpu_sm80,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = glob(
-+        include = ["**/test_*.py"],
-+        exclude = EXCLUDE_TESTS,
-+    ),
-+    deps = [
-+        "@llvm-project//llvm:FileCheck",
-+        "//third_party/py/expecttest",
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+# Runs all python tests on H100.
-+pytest_multi_tests(
-+    name = "hopper",
-+    size = "large",
-+    srcs = _conftest + [
-+        "unit/language/test_core.py",
-+        "unit/language/test_mxfp.py",
-+    ],
-+    exec_properties = _asan_needs_extra_link_memory,
-+    g3_multiprocessing = True,
-+    name_suffix = "_h100",
-+    shard_count = 10,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = glob(
-+        include = ["**/test_*.py"],
-+        exclude = EXCLUDE_TESTS,
-+    ),
-+    deps = [
-+        "@llvm-project//llvm:FileCheck",
-+        "//third_party/py/expecttest",
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+# Shard test_core more on H100, as it is otherwise very slow to run.
-+pytest_test(
-+    name = "unit/language/test_core_h100",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    shard_count = 40,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/language/test_core.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+# Shard test_core more on A100, as it is otherwise very slow to run.
-+pytest_test(
-+    name = "unit/language/test_core_a100",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    shard_count = 40,
-+    tags = _requires_gpu_sm80,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/language/test_core.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_test(
-+    name = "unit/runtime/test_driver_a100",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    # Some of the test cases does not use the device and thus suite fails with go/forge-accel-or-fail.
-+    # We run it as a single shard to avoid this.
-+    shard_count = 1,
-+    tags = _requires_gpu_sm80,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_driver.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_test(
-+    name = "unit/runtime/test_driver_h100",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    # Some of the test cases does not use the device and thus suite fails with go/forge-accel-or-fail.
-+    # We run it as a single shard to avoid this.
-+    shard_count = 1,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_driver.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_test(
-+    name = "unit/runtime/test_driver_b200",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    # Some of the test cases does not use the device and thus suite fails with go/forge-accel-or-fail.
-+    # We run it as a single shard to avoid this.
-+    shard_count = 1,
-+    tags = _requires_gpu_sm100,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_driver.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_test(
-+    name = "unit/runtime/test_cache_determinism_a100",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    shard_count = 1,
-+    tags = _requires_gpu_sm80,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_cache_determinism.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_test(
-+    name = "unit/runtime/test_cache_determinism_h100",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    shard_count = 1,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_cache_determinism.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_test(
-+    name = "unit/runtime/test_cache_determinism_b200",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    shard_count = 1,
-+    tags = _requires_gpu_sm100,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_cache_determinism.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_test(
-+    name = "deviceless",
-+    srcs = _conftest + [
-+        "unit/plugins/custom_stages.py",
-+    ],
-+    exec_properties = _asan_needs_extra_link_memory,
-+    tests = DEVICELESS_TARGETS,
-+    deps = [
-+        "@llvm-project//llvm:FileCheck",
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+# Runs all python tests on B200.
-+pytest_multi_tests(
-+    name = "blackwell",
-+    size = "large",
-+    srcs = _conftest + [
-+        "unit/language/test_core.py",
-+        "unit/language/test_mxfp.py",
-+    ],
-+    exec_properties = _asan_needs_extra_link_memory,
-+    g3_multiprocessing = True,
-+    name_suffix = "_b200",
-+    shard_count = 10,
-+    tags = _requires_gpu_sm100,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = glob(
-+        include = ["**/test_*.py"],
-+        exclude = EXCLUDE_TESTS + B200_FULL_GPU_ONLY_TESTS,
-+    ),
-+    deps = [
-+        "@llvm-project//llvm:FileCheck",
-+        "//third_party/py/expecttest",
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+pytest_multi_tests(
-+    name = "blackwell_full",
-+    size = "large",
-+    srcs = _conftest + [
-+        "unit/language/test_core.py",
-+        "unit/language/test_mxfp.py",
-+    ],
-+    exec_properties = _asan_needs_extra_link_memory,
-+    g3_multiprocessing = True,
-+    name_suffix = "_b200",
-+    shard_count = 10,
-+    tags = _requires_gpu_sm100_full,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = glob(
-+        include = B200_FULL_GPU_ONLY_TESTS,
-+    ),
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+# Shard test_core more on B200, as it is otherwise very slow to run.
-+pytest_test(
-+    name = "unit/language/test_core_b200",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    shard_count = 40,
-+    tags = _requires_gpu_sm100,
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/language/test_core.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+# Requires 2 GPUs to run.
-+pytest_test(
-+    name = "unit/runtime/test_peer_access_h100_x2",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    tags = [
-+        "config-cuda-only",
-+        "requires-gpu-sm90-full:2",
-+    ],
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_peer_access.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+# Requires 2 GPUs to run.
-+pytest_test(
-+    name = "unit/runtime/test_peer_access_b200_x2",
-+    size = "large",
-+    srcs = _conftest,
-+    exec_properties = _asan_needs_extra_link_memory,
-+    tags = [
-+        "config-cuda-only",
-+        "requires-gpu-sm100-full:2",
-+    ],
-+    target_compatible_with = _requires_config_cuda,
-+    tests = ["unit/runtime/test_peer_access.py"],
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
-diff --git a/python/tutorials/BUILD b/python/tutorials/BUILD
-new file mode 100644
-index 0000000..ce8ad41
---- /dev/null
-+++ b/python/tutorials/BUILD
-@@ -0,0 +1,193 @@
-+load("@rules_python//python:defs.bzl", "py_library")
-+load("@rules_python//python:defs.bzl", "py_test")
-+
-+package(
-+    default_applicable_licenses = ["@triton//:license"],
-+)
-+
-+_requires_gpu_sm90 = [
-+    "config-cuda-only",
-+    "requires-gpu-sm90",
-+]
-+
-+_requires_gpu_sm100 = [
-+    "config-cuda-only",
-+    "requires-gpu-sm100-full",
-+    "notap",  # Blackwell support is experimental on Forge and requires special flags.
-+    "manual",  # Blackwell support is experimental on Forge and requires special flags.
-+]
-+
-+_requires_config_cuda = select(
-+    {"@rules_cuda//cuda:is_enabled": []},
-+    no_match_error = "Requires --config=cuda",
-+)
-+
-+# Package some of these tests that can be used as modules into a library, so we can use the kernel
-+# implementations elsewhere.
-+py_library(
-+    name = "kernels",
-+    testonly = True,  # Has pytest as a dependency
-+    srcs = [
-+        "06-fused-attention.py",
-+        "09-persistent-matmul.py",
-+        "10-block-scaled-matmul.py",
-+    ],
-+    strict_deps = False,
-+    visibility = ["//third_party/py/triton:__subpackages__"],
-+    deps = [
-+        "//third_party/py/pytest",
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+        "//third_party/py/triton/profiler",
-+    ],
-+)
-+
-+py_test(
-+    name = "01-vector-add",
-+    srcs = ["01-vector-add.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "02-fused-softmax",
-+    srcs = ["02-fused-softmax.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "03-matrix-multiplication",
-+    srcs = ["03-matrix-multiplication.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "04-low-memory-dropout",
-+    srcs = ["04-low-memory-dropout.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "05-layer-norm",
-+    srcs = ["05-layer-norm.py"],
-+    strict_deps = False,
-+    # Test is 2% flaky b/497760029
-+    tags = _requires_gpu_sm90 + ["notap"],
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "06-fused-attention",
-+    timeout = "long",  # 900s
-+    srcs = ["06-fused-attention.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/pytest",
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "07-extern-functions",
-+    srcs = ["07-extern-functions.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90 + [
-+        # Can't find libdevice.10.bc
-+        "manual",
-+        "notap",
-+    ],
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "08-grouped-gemm",
-+    srcs = ["08-grouped-gemm.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+py_test(
-+    name = "09-persistent-matmul",
-+    timeout = "long",  # 900s
-+    srcs = ["09-persistent-matmul.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+        "//third_party/py/triton/profiler",
-+    ],
-+)
-+
-+py_test(
-+    name = "10-block-scaled-matmul",
-+    srcs = ["10-block-scaled-matmul.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm100,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+        "//third_party/py/triton/profiler",
-+    ],
-+)
-+
-+py_test(
-+    name = "11-programmatic-dependent-launch",
-+    srcs = ["11-programmatic-dependent-launch.py"],
-+    strict_deps = False,
-+    tags = _requires_gpu_sm90,
-+    target_compatible_with = _requires_config_cuda,
-+    deps = [
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+    ],
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
 diff --git a/test/BUILD b/test/BUILD
 new file mode 100644
-index 0000000..1a26baf
+index 000000000..c0791ee92
 --- /dev/null
 +++ b/test/BUILD
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,62 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
-+
-+# copybara:uncomment_begin
-+# load("//third_party/llvm/build_defs:lit.bzl", "glob_lit_tests")
-+# load("//tools/build_defs/build_test:build_test.bzl", "build_test")
-+# 
-+# package(
-+#     default_applicable_licenses = ["@triton//:license"],
-+#     default_compatible_with = [# "@build-target"],
-+#     default_visibility = ["@triton//:__subpackages__"],
-+# )
-+# 
-+# glob_lit_tests(
-+#     name = "all_tests",
-+#     data = [
-+#         "@llvm-project//llvm:FileCheck",
-+#         "@llvm-project//llvm:llc",
-+#         "@llvm-project//llvm:not",
-+#         "@llvm-project//llvm:opt",
-+#         "@llvm-project//llvm:split-file",
-+#         "@llvm-project//mlir:mlir-translate",
-+#         "@triton//:triton-llvm-opt",
-+#         "@triton//:triton-opt",
-+#         "@triton//:triton-tensor-layout",
-+#     ],
-+#     driver = "@llvm-project//mlir:run_lit.sh",
-+#     exclude = [
-+#         "Conversion/amd/dedup-by-constancy.mlir",  # AMD-specific, broken
-+#         "Conversion/amd/wmma-v2-shortcut.mlir",  # AMD-specific, broken on it's first integeration.
-+#         "TritonGPU/amd/amd-instruction-sched.mlir",  # AMD-specific, broken with -debug-only.
-+#         "TritonGPU/optimize_epilogue.mlir",  # TODO: b/346283526 - AMD-specific, triggering UBSAN
-+#         "Conversion/allocate_warp_groups.mlir",  # warpGroupStartIds order is wrong, b/418732604
-+#         # TODO(b/478678840): Re-enable when https://github.com/triton-lang/triton/commit/6559dea9d66c20590b4a7aa0cafa850b55269a1e lands.
-+#         "TritonGPU/amd/amd-range-analysis.mlir",
-+#         "TritonGPU/amd/amd-schedule-hint.mlir",
-+#     ],
-+#     test_file_exts = [
-+#         "mlir",
-+#         "ll",
-+#     ],
-+# )
-+# 
-+# build_test(
-+#     name = "build_test",
-+#     allow_empty_target = True,
-+#     targets = [
-+#         "@triton//:TritonDialects",
-+#         "@triton//:TritonGPUToLLVM",
-+#         "@triton//:TritonGPUTransforms",
-+#         "@triton//:TritonLLVMIR",
-+#         "@triton//:TritonPTX",
-+#         "@triton//:TritonToTritonGPU",
-+#         "@triton//:TritonTools",
-+#         "@triton//:TritonTransforms",
-+#         "@triton//:triton-opt",
-+#     ],
-+# )
-+# copybara:uncomment_end
 +
 +cc_library(
 +    name = "TritonTestAnalysis",
@@ -2764,29 +1730,17 @@ index 0000000..1a26baf
 +)
 diff --git a/third_party/amd/BUILD b/third_party/amd/BUILD
 new file mode 100644
-index 0000000..4eee232
+index 000000000..f4325ff66
 --- /dev/null
 +++ b/third_party/amd/BUILD
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,372 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
 +load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library", "td_library")
 +
 +package(
-+    # copybara:uncomment_begin
-+    # default_applicable_licenses = ["@triton//:license"],
-+    # default_compatible_with = [# "@build-target"],
-+    # default_visibility = [
-+        # "//third_party/py/enzyme_ad:__subpackages__",
-+        # "//third_party/tensorflow/compiler/xla/backends/gpu/codegen/triton:__subpackages__",
-+        # "//third_party/tensorflow/compiler/xla/backends/gpu/tests:__subpackages__",
-+        # "@triton//:__subpackages__",
-+    # ],
-+    # copybara:uncomment_end_and_comment_begin
 +    default_visibility = ["//visibility:public"],
-+    # copybara:comment_end
 +)
 +
-+# TODO(csigg): fix, enable error upstream, remove.
 +_no_unused_variable = select({
 +    "@triton//:compiler_is_msvc": [],
 +    "//conditions:default": ["-std=c++20", "-Wno-unused-variable"],
@@ -2926,8 +1880,6 @@ index 0000000..4eee232
 +        [
 +            "lib/TritonAMDGPUToLLVM/**/*.h",
 +            "lib/TritonAMDGPUToLLVM/**/*.cpp",
-+            # TritonAMDGPUToLLVM and TritonAMDGPUDialectToLLVM have interdependencies, easiest way to
-+            # deal with circular dependencies is to just compile both in a single unit.
 +            "lib/TritonAMDGPUDialectToLLVM/**/*.h",
 +            "lib/TritonAMDGPUDialectToLLVM/**/*.cpp",
 +        ],
@@ -2936,8 +1888,6 @@ index 0000000..4eee232
 +            "lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h",
 +            "lib/TritonAMDGPUToLLVM/OptimizeLDSUtility.*",
 +            "lib/TritonAMDGPUToLLVM/OptimizeLDSUsage.*",
-+            # TDMUtility is also used by both TritonAMDGPU and TritonAMDGPUToLLVM that would cause
-+            # circular dependencies. Moved TDMUtility to its own target.
 +            "lib/TritonAMDGPUToLLVM/BufferOpsEmitter.h",
 +            "lib/TritonAMDGPUToLLVM/TDMUtility.*",
 +            "lib/TritonAMDGPUToLLVM/SchedInstructions.cpp",
@@ -3158,23 +2108,14 @@ index 0000000..4eee232
 +)
 diff --git a/third_party/amd/backend/BUILD b/third_party/amd/backend/BUILD
 new file mode 100644
-index 0000000..cb5d033
+index 000000000..7d4db5f4f
 --- /dev/null
 +++ b/third_party/amd/backend/BUILD
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,37 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
 +
 +package(
-+    # copybara:uncomment_begin
-+    # default_applicable_licenses = ["@triton//:license"],
-+    # default_compatible_with = [# "@build-target"],
-+    # default_visibility = [
-+        # "//third_party/py/triton:__subpackages__",
-+        # "@triton//:__subpackages__",
-+    # ],
-+    # copybara:uncomment_end_and_comment_begin
 +    default_visibility = ["//visibility:public"],
-+    # copybara:comment_end
 +)
 +
 +filegroup(
@@ -3209,32 +2150,29 @@ index 0000000..cb5d033
 +    "include/TDMCommon.h",
 +])
 diff --git a/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUDialect.td b/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUDialect.td
-index a8ebb676b9..5f5d81eeb6 100644
+index a8ebb676b..65b2f1811 100644
 --- a/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUDialect.td
 +++ b/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUDialect.td
-@@ -39,2 +39,3 @@ def TritonAMDGPU_Dialect : Dialect {
-   let useDefaultAttributePrinterParser = 1;
+@@ -29,3 +29,4 @@ include "mlir/IR/OpBase.td"
+ def TritonAMDGPU_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
+   let name = "amdg";
+   let cppNamespace = "::mlir::triton::amdgpu";
 diff --git a/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td b/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td
-index 97c2427..f1f16d2 100644
+index 97c242739..f1f16d232 100644
 --- a/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td
 +++ b/third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td
-@@ -826,7 +826,7 @@ def LocalLoadPackedTransposedOp : TT_AMDGPU_Op<"local_load_packed_transposed", [
- }
- 
+@@ -828,4 +828,4 @@ def LocalLoadPackedTransposedOp : TT_AMDGPU_Op<"local_load_packed_transposed", [
  def MatrixLoadToLocalOp : TT_AMDGPU_Op<"matrix_load_to_local", [
 -    GlobalToLocalCopyTrait, AttrSizedOperandSegments,
 +    AttrSizedOperandSegments,
      DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
    let summary = "matrix load from global memory to local memory";
-   let description = [{
 diff --git a/third_party/amd/lib/Analysis/RangeAnalysis.cpp b/third_party/amd/lib/Analysis/RangeAnalysis.cpp
-index fb4f4b4..a61360e 100644
+index fb4f4b4d9..ee14d1bd0 100644
 --- a/third_party/amd/lib/Analysis/RangeAnalysis.cpp
 +++ b/third_party/amd/lib/Analysis/RangeAnalysis.cpp
-@@ -314,13 +314,16 @@ TritonIntegerRangeAnalysis::maybeGetTripCount(LoopLikeOpInterface loop) {
-   // loop can run. Over-estimating is safe because extra backedges only widen
+@@ -315,10 +315,13 @@ TritonIntegerRangeAnalysis::maybeGetTripCount(LoopLikeOpInterface loop) {
    // loop carried values; under-estimating is not. Loops which may not run at
    // all are handled by always propagating the init args.
 -  int64_t tripCount = llvm::divideCeilSigned(
@@ -3254,10 +2192,7 @@ index fb4f4b4..a61360e 100644
 +    return {};
 +  return tripCount.getSExtValue();
  }
- 
- bool isEmptyInitializedRange(ConstantIntRanges rv) {
-@@ -386,11 +389,16 @@ int64_t
- TritonIntegerRangeAnalysis::getTotalLoopTripCount(LoopLikeOpInterface loop) {
+@@ -387,8 +390,13 @@ TritonIntegerRangeAnalysis::getTotalLoopTripCount(LoopLikeOpInterface loop) {
    SmallVector<LoopLikeOpInterface> loops{loop};
    getEnclosingLoops(*loop, loops);
 -  return std::accumulate(loops.begin(), loops.end(), (int64_t)1,
@@ -3276,66 +2211,59 @@ index fb4f4b4..a61360e 100644
 +  }
 +  return total;
  }
- 
- int64_t
-diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpSpecializeToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpSpecializeToLLVM.cpp
-index 4c2cfc734a..f48a5d3d14 100644
---- a/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpSpecializeToLLVM.cpp
-+++ b/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpSpecializeToLLVM.cpp
-@@ -4,2 +4,3 @@
- #include "Utility.h"
-+#include "llvm/Support/AMDGPUAddrSpace.h"
- #include "mlir/Analysis/TopologicalSortUtils.h"
-@@ -51,3 +52,3 @@ public:
-   Type getBarrierHandleType(MLIRContext *ctx) const override {
--    return LLVM::LLVMPointerType::get(ctx, targetInfo.getSharedAddressSpace());
-+    return LLVM::LLVMPointerType::get(ctx, llvm::AMDGPUAS::BARRIER);
-   }
-@@ -82,3 +83,3 @@ public:
-           nbarAttr.getValue(), /*value=*/Attribute(), /*alignment=*/0,
--          targetInfo.getSharedAddressSpace());
-+          llvm::AMDGPUAS::BARRIER);
-       // Add initializer region that returns 'poison'
+@@ -755,3 +763,4 @@ void TritonIntegerRangeAnalysis::visitRegionSuccessors(
+     auto valueToLattices = [&](Value v) { return getLatticeElement(v); };
++    auto getLattice = [&](Value v) { return getLatticeElementFor(point, v); };
+     unsigned firstIndex = 0;
+     if (inputs.size() != lattices.size()) {
+@@ -767,5 +776,5 @@ void TritonIntegerRangeAnalysis::visitRegionSuccessors(
+         visitNonControlFlowArguments(branch, parentSuccessor,
+                                      nonSuccessorInputs,
+-                                     nonSuccessorInputLattices);
++                                     nonSuccessorInputLattices, getLattice);
+       } else {
+         if (!inputs.empty())
+@@ -779,5 +788,5 @@ void TritonIntegerRangeAnalysis::visitRegionSuccessors(
+         visitNonControlFlowArguments(branch, RegionSuccessor(region),
+                                      nonSuccessorInputs,
+-                                     nonSuccessorInputLattices);
++                                     nonSuccessorInputLattices, getLattice);
+       }
+     }
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp
-index 23ae49f..b7b7117 100644
+index 23ae49f55..b7b7117b0 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp
-@@ -152,6 +152,7 @@ struct DotOpMFMAConversionHelper {
-                rewriter, loc, acc.getType(), ValueRange{acc},
+@@ -153,4 +153,5 @@ struct DotOpMFMAConversionHelper {
                 /*asm_string=*/"", constraints, /*has_side_effects=*/false,
                 /*is_align_stack=*/false, LLVM::TailCallKind::None,
 +               /*convergent=*/false,
                 LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT),
                 /*operand_attrs=*/ArrayAttr())
-         ->getResult(0);
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/GCNAsmFormat.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/GCNAsmFormat.cpp
-index 9cb5225..6ad1ac0 100644
+index 9cb5225fb..6ad1ac04b 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/GCNAsmFormat.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/GCNAsmFormat.cpp
-@@ -83,6 +83,7 @@ mlir::Value GCNBuilder::launch(RewriterBase &rewriter, Location loc, Type resTy,
-       hasSideEffect,                          // has_side_effects
+@@ -84,4 +84,5 @@ mlir::Value GCNBuilder::launch(RewriterBase &rewriter, Location loc, Type resTy,
        isAlignStack,                           // is_align_stack
        LLVM::TailCallKind::None,
 +      /*convergent=*/false,
        LLVM::AsmDialectAttr::get(ctx,
                                  LLVM::AsmDialect::AD_ATT), // asm_dialect
-       ArrayAttr::get(ctx, attrs)                           // operand_attrs
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp
-index 1cc4e43..4e16d70 100644
+index 1cc4e4366..4e16d70cb 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp
-@@ -835,7 +835,8 @@ struct UTCWarmupOpConversion
-         rewriter, loc, rewriter.getI32Type(), ValueRange{offsets.front(), rsrc},
+@@ -836,5 +836,6 @@ struct UTCWarmupOpConversion
          "buffer_load_dword $0, $1, $2, 0 offen", "=v,v,s,~{memory}",
          /*has_side_effects=*/true, /*is_align_stack=*/false,
 -        LLVM::TailCallKind::None, asmDialect, ArrayAttr::get(ctx, {}));
 +        LLVM::TailCallKind::None, /*convergent=*/false, asmDialect,
 +        ArrayAttr::get(ctx, {}));
- 
+-
++
      Type resultTy = getTypeConverter()->convertType(op.getResult().getType());
-     Value packed =
-@@ -869,7 +870,8 @@ struct UTCWarmupConsumeOpConversion
-     LLVM::InlineAsmOp::create(
+@@ -870,5 +871,6 @@ struct UTCWarmupConsumeOpConversion
          rewriter, loc, TypeRange{}, ValueRange{values.front()}, "", "v",
          /*has_side_effects=*/true, /*is_align_stack=*/false,
 -        LLVM::TailCallKind::None, asmDialect, ArrayAttr::get(ctx, {}));
@@ -3343,13 +2271,11 @@ index 1cc4e43..4e16d70 100644
 +        ArrayAttr::get(ctx, {}));
      rewriter.eraseOp(op);
      return success();
-   }
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/MembarUtility.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/MembarUtility.cpp
-index 74740e6..d428576 100644
+index 74740e655..d42857606 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/MembarUtility.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/MembarUtility.cpp
-@@ -14,7 +14,8 @@ namespace {
- bool filterAsyncLocalLoadsDependencies(Operation *op1, Operation *op2,
+@@ -15,5 +15,6 @@ bool filterAsyncLocalLoadsDependencies(Operation *op1, Operation *op2,
                                         Allocation *allocation) {
    auto isAsyncLoad = [](Operation *op) {
 -    return op->hasTrait<mlir::OpTrait::GlobalToLocalCopyTrait>();
@@ -3357,13 +2283,11 @@ index 74740e6..d428576 100644
 +           isa<triton::amdgpu::MatrixLoadToLocalOp>(op);
    };
    auto isLocalLoadWithAsyncWaitToken = [](Operation *op) {
-     // Scale Buffer hazards are separate; this token orders the LDS read only.
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/MemoryOpToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/MemoryOpToLLVM.cpp
-index b39ac55..8c2e18a 100644
+index b39ac5510..8c2e18a66 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/MemoryOpToLLVM.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/MemoryOpToLLVM.cpp
-@@ -677,9 +677,30 @@ private:
- ///   Vmcnt = Waitcnt[15:10]                       (gfx11)
+@@ -678,7 +678,28 @@ private:
  ///   Expcnt = Waitcnt[2:0]                        (gfx11)
  ///   Lgkmcnt = Waitcnt[9:4]                       (gfx11)
 -static FailureOr<unsigned> encodeWaitcnt(llvm::AMDGPU::IsaVersion isaVersion,
@@ -3395,85 +2319,84 @@ index b39ac55..8c2e18a 100644
 +  if (isaMajor == 9) {
      vmcnt = std::min(63u, vmcnt);
      unsigned expcnt = 0x7;
-     lgkmcnt = std::min(15u, lgkmcnt);
-@@ -688,7 +709,7 @@ static FailureOr<unsigned> encodeWaitcnt(llvm::AMDGPU::IsaVersion isaVersion,
-     unsigned otherCnts = (expcnt << 4) | (lgkmcnt << 8);
+@@ -689,5 +710,5 @@ static FailureOr<unsigned> encodeWaitcnt(llvm::AMDGPU::IsaVersion isaVersion,
      return lowBits | highBits | otherCnts;
    }
 -  if (isaVersion.Major == 10) {
 +  if (isaMajor == 10) {
      vmcnt = std::min(63u, vmcnt);
      unsigned expcnt = 0x7;
-     lgkmcnt = std::min(63u, lgkmcnt);
-@@ -697,7 +718,7 @@ static FailureOr<unsigned> encodeWaitcnt(llvm::AMDGPU::IsaVersion isaVersion,
-     unsigned otherCnts = (expcnt << 4) | (lgkmcnt << 8);
+@@ -698,5 +719,5 @@ static FailureOr<unsigned> encodeWaitcnt(llvm::AMDGPU::IsaVersion isaVersion,
      return lowBits | highBits | otherCnts;
    }
 -  if (isaVersion.Major == 11) {
 +  if (isaMajor == 11) {
      vmcnt = std::min(63u, vmcnt);
      unsigned expcnt = 0x7;
-     lgkmcnt = std::min(63u, lgkmcnt);
-@@ -716,9 +737,9 @@ struct MemoryCounterWaitOpConversion
-   LogicalResult
+@@ -717,7 +738,7 @@ struct MemoryCounterWaitOpConversion
    matchAndRewrite(amdgpu::MemoryCounterWaitOp op, OpAdaptor adaptor,
                    ConversionPatternRewriter &rewriter) const override {
 -    auto isaVersion = targetInfo.getIsaVersion();
 +    unsigned isaMajor = getIsaMajorVersion(targetInfo);
- 
+-
++
 -    if (isaVersion.Major >= 12) {
 +    if (isaMajor >= 12) {
        Location loc = op.getLoc();
        if (std::optional<int> ds = adaptor.getDs())
-         ROCDL::WaitDscntOp::create(rewriter, loc, *ds);
-@@ -751,7 +772,7 @@ struct MemoryCounterWaitOpConversion
-       vmcnt = getVal(store);
+@@ -752,5 +773,5 @@ struct MemoryCounterWaitOpConversion
      }
- 
+-
++
 -    FailureOr<unsigned> waitcnt = encodeWaitcnt(isaVersion, vmcnt, ds);
 +    FailureOr<unsigned> waitcnt = encodeWaitcnt(isaMajor, vmcnt, ds);
      if (failed(waitcnt))
        return op.emitOpError("unsupported chipset");
- 
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp
-index 8f01968..f8e779c 100644
+index 8f01968dc..f8e779c39 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp
-@@ -36,7 +36,7 @@ Value sequenceGroup0(RewriterBase &rewriter, Location loc, Value group0) {
-              rewriter, loc, group0.getType(), ValueRange{group0},
+@@ -37,5 +37,5 @@ Value sequenceGroup0(RewriterBase &rewriter, Location loc, Value group0) {
               /*asm_string=*/"", /*constraints=*/"=s,0",
               /*has_side_effects=*/true, /*is_align_stack=*/false,
 -             LLVM::TailCallKind::None,
 +             LLVM::TailCallKind::None, /*convergent=*/false,
               LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT),
               /*operand_attrs=*/ArrayAttr::get(ctx, {}))
-       .getRes();
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp
-index 334d8ea71c..80ff891e46 100644
+index 334d8ea71..80ff891e4 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp
-@@ -229,4 +229,4 @@ Value TargetInfo::loadRelaxed(RewriterBase &rewriter, Location loc, Value ptr,
+@@ -228,6 +228,6 @@ Value TargetInfo::loadRelaxed(RewriterBase &rewriter, Location loc, Value ptr,
+             rewriter, loc, valueTy, ptr, alignment, /*isVolatile=*/false,
              /*isNonTemporal=*/false, /*isInvariant=*/false,
 -            /*isInvariantGroup=*/false, LLVM::AtomicOrdering::monotonic,
 -            getAtomicSyncScope(scope));
 +            /*isInvariantGroup=*/false, /*isNoundef=*/false,
 +            LLVM::AtomicOrdering::monotonic, getAtomicSyncScope(scope));
          return SmallVector<Value>{loaded};
-@@ -767,2 +767,3 @@ void TargetInfo::assertFail(RewriterBase &rewriter, Location loc,
+       });
+@@ -766,4 +766,5 @@ void TargetInfo::assertFail(RewriterBase &rewriter, Location loc,
+       /*has_side_effects=*/true, /*is_align_stack=*/false,
        LLVM::TailCallKind::None,
 +      /*convergent=*/false,
        LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT),
+       /*operand_attrs=*/ArrayAttr::get(ctx, {}));
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp
-index 07fab7f1dc..16d8c68996 100644
+index 07fab7f1d..16d8c6899 100644
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp
-@@ -16,3 +16,3 @@
+@@ -15,5 +15,5 @@
+ #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
  #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 -#include "mlir/Dialect/AMDGPU/Utils/Chipset.h"
 +#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
  #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-@@ -230,5 +230,5 @@ struct ConvertTritonAMDGPUToLLVM
- 
+ #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+@@ -229,7 +229,7 @@ struct ConvertTritonAMDGPUToLLVM
+                                                      patterns, commonBenefit);
+-
++
 -    FailureOr<mlir::amdgpu::Chipset> maybeChipset =
 -        mlir::amdgpu::Chipset::parse(this->gfxArch);
 -    if (failed(maybeChipset)) {
@@ -3481,17 +2404,32 @@ index 07fab7f1dc..16d8c68996 100644
 +        mlir::ROCDL::TargetInfo::get(this->gfxArch);
 +    if (failed(maybeTargetInfo)) {
        emitError(UnknownLoc::get(&getContext()),
-@@ -239,3 +239,3 @@ struct ConvertTritonAMDGPUToLLVM
+                 "Invalid AMDGPU chipset name: " + this->gfxArch);
+@@ -238,5 +238,5 @@ struct ConvertTritonAMDGPUToLLVM
+     // Native lowering patterns
      mlir::populateGpuToROCDLConversionPatterns(
 -        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeChipset);
 +        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeTargetInfo);
- 
+-
++
+     mlir::cf::populateControlFlowToLLVMConversionPatterns(typeConverter,
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/UniformityAnalysis.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/UniformityAnalysis.cpp
+index 94d69b5fb..52ac264f9 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/UniformityAnalysis.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/UniformityAnalysis.cpp
+@@ -168,5 +168,6 @@ public:
+       Operation *op, const RegionSuccessor &successor,
+       ValueRange nonSuccessorInputs,
+-      ArrayRef<UniformityLattice *> nonSuccessorInputLattices) override {
++      ArrayRef<UniformityLattice *> nonSuccessorInputLattices,
++      GetLatticeFn /*getLattice*/) override {
+     // We don't model region-branch op induction variables specially.
+     setAllToEntryStates(nonSuccessorInputLattices);
 diff --git a/third_party/amd/lib/TritonAMDGPUTransforms/InThreadTranspose.cpp b/third_party/amd/lib/TritonAMDGPUTransforms/InThreadTranspose.cpp
-index 404a0fe..769c812 100644
+index 404a0fe47..769c81247 100644
 --- a/third_party/amd/lib/TritonAMDGPUTransforms/InThreadTranspose.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUTransforms/InThreadTranspose.cpp
-@@ -513,7 +513,8 @@ findReachableSMemOps(ttg::LocalLoadOp root) {
-         smemOperand = candidate->getOperand(0);
+@@ -514,5 +514,6 @@ findReachableSMemOps(ttg::LocalLoadOp root) {
        } else if (isa<ttg::LocalLoadOp, ttg::LocalDeallocOp>(candidate)) {
          smemOperand = candidate->getOperand(0);
 -      } else if (candidate->hasTrait<mlir::OpTrait::GlobalToLocalCopyTrait>()) {
@@ -3499,44 +2437,22 @@ index 404a0fe..769c812 100644
 +                 candidate->hasTrait<mlir::OpTrait::GlobalToLocalCopyTrait>()) {
          // InTheadTranspose cannot be used with direct-to-lds loads
          LDBG(" skip because of direct-to-lds load");
-         return failure();
 diff --git a/third_party/f2reduce/BUILD b/third_party/f2reduce/BUILD
 new file mode 100644
-index 0000000..4a34a93
+index 000000000..d3b2eebcc
 --- /dev/null
 +++ b/third_party/f2reduce/BUILD
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,19 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
-+# copybara:uncomment load("//tools/build_defs/license:license.bzl", "license")
 +
 +package(
-+    # copybara:uncomment_begin
-+    # default_applicable_licenses = ["@triton//:license"],
-+    # default_compatible_with = [# "@build-target"],
-+    # default_visibility = [
-+        # "@triton//:__subpackages__",
-+    # ],
-+    # copybara:uncomment_end_and_comment_begin
 +    default_visibility = ["//visibility:public"],
-+    # copybara:comment_end
 +)
-+
-+# copybara:uncomment_begin
-+# license(
-+#     name = "license",
-+#     license_text = "LICENCE.txt",
-+# )
-+#
-+# licenses(["notice"])
-+#
-+# exports_files(["LICENCE.txt"])
-+# copybara:uncomment_end
 +
 +cc_library(
 +    name = "f2reduce",
 +    srcs = ["f2reduce.cpp"],
 +    hdrs = ["f2reduce.h"],
-+    # copybara:uncomment strip_include_prefix = "/third_party/triton",
 +)
 +
 +filegroup(
@@ -3548,10 +2464,10 @@ index 0000000..4a34a93
 +)
 diff --git a/third_party/hcu/BUILD b/third_party/hcu/BUILD
 new file mode 100644
-index 0000000..351ab66
+index 000000000..21577f812
 --- /dev/null
 +++ b/third_party/hcu/BUILD
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,184 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
 +load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library", "td_library")
 +
@@ -3605,7 +2521,6 @@ index 0000000..351ab66
 +    deps = [":td_files"],
 +)
 +
-+# Expose header-only BufferLds helpers to TritonAMDGPUToLLVM without cycles.
 +cc_library(
 +    name = "BufferLdsHeaders",
 +    hdrs = _buffer_lds_hdrs,
@@ -3620,7 +2535,6 @@ index 0000000..351ab66
 +    ],
 +)
 +
-+# HCU passes linked directly into XLA's Triton compilation pipeline.
 +cc_library(
 +    name = "TritonHCUTransforms",
 +    srcs = glob([
@@ -3739,38 +2653,57 @@ index 0000000..351ab66
 +    ],
 +)
 diff --git a/third_party/hcu/lib/TritonHCUToLLVM/ConvertWarpSpecializeToLLVM.cpp b/third_party/hcu/lib/TritonHCUToLLVM/ConvertWarpSpecializeToLLVM.cpp
-index 48f0e33e24..6a2e391c28 100644
+index 48f0e33e2..95be2ac38 100644
 --- a/third_party/hcu/lib/TritonHCUToLLVM/ConvertWarpSpecializeToLLVM.cpp
 +++ b/third_party/hcu/lib/TritonHCUToLLVM/ConvertWarpSpecializeToLLVM.cpp
-@@ -4,3 +4,3 @@
+@@ -3,5 +3,5 @@
+ #include "mlir/Analysis/TopologicalSortUtils.h"
  #include "mlir/Conversion/GPUToROCDL/GPUToROCDLPass.h"
 -#include "mlir/Dialect/AMDGPU/Utils/Chipset.h"
 +#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
  #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-@@ -799,3 +799,3 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
+ #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
+@@ -473,6 +473,7 @@ static void rewritePartitionRegions(WarpSpecializeOp ws, SmallVector<Block *> &s
+     auto licmMD = LLVM::LoopLICMAttr::get(ctx, b.getBoolAttr(true), {});
+     auto loopMD =
+-        LLVM::LoopAnnotationAttr::get(b.getContext(), {}, {}, {}, {}, {}, licmMD,
+-                                      {}, {}, {}, {}, {}, {}, {}, {}, {});
++        LLVM::LoopAnnotationAttr::get(b.getContext(), {}, {}, {}, {}, {}, {},
++                                      licmMD, {}, {}, {}, {}, {}, {}, {}, {},
++                                      {}, {});
+     latchBr.setLoopAnnotationAttr(loopMD);
+   }
+@@ -798,5 +799,5 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
+               /*hasSideEffects=*/true,
                /*isAlignStack=*/false,
 -              LLVM::TailCallKind::None,
 +              LLVM::TailCallKind::None, /*convergent=*/false,
                asmDialect,
-@@ -884,4 +884,5 @@ struct HCUConvertWarpSpecializeToLLVM
+               ArrayAttr::get(ctx, {}));
+@@ -884,7 +885,7 @@ struct HCUConvertWarpSpecializeToLLVM
      // Convert GPU dialect to ROCDL dialect
 -    FailureOr<mlir::amdgpu::Chipset> maybeChipset = mlir::amdgpu::Chipset::parse(this->arch.getValue());
 -    if (failed(maybeChipset)) {
-+    FailureOr<mlir::ROCDL::TargetInfo> maybeTargetInfo =
-+        mlir::ROCDL::TargetInfo::get(this->arch.getValue());
++    FailureOr<mlir::ROCDL::TargetInfo> maybeTargetInfo = mlir::ROCDL::TargetInfo::get(this->arch.getValue());
 +    if (failed(maybeTargetInfo)) {
        emitError(UnknownLoc::get(&getContext()),
-@@ -900,3 +901,3 @@ struct HCUConvertWarpSpecializeToLLVM
+-                "Invalid AMDGPU chipset name: " + this->arch.getValue());
++                "Invalid target chipset name: " + this->arch.getValue());
+       return signalPassFailure();
+     }
+@@ -899,5 +900,5 @@ struct HCUConvertWarpSpecializeToLLVM
+     RewritePatternSet gpuPatterns(&getContext());
      mlir::populateGpuToROCDLConversionPatterns(
 -        typeConverter, gpuPatterns, mlir::gpu::amd::HIP, *maybeChipset);
 +        typeConverter, gpuPatterns, mlir::gpu::amd::HIP, *maybeTargetInfo);
- 
+-
++
+     // Apply GPU to ROCDL conversion
 diff --git a/third_party/hcu/lib/TritonHCUToLLVM/DotOpToLLVM/MMAC.cpp b/third_party/hcu/lib/TritonHCUToLLVM/DotOpToLLVM/MMAC.cpp
-index c49f6a2..916187b 100644
+index c49f6a26b..916187bb8 100644
 --- a/third_party/hcu/lib/TritonHCUToLLVM/DotOpToLLVM/MMAC.cpp
 +++ b/third_party/hcu/lib/TritonHCUToLLVM/DotOpToLLVM/MMAC.cpp
-@@ -222,9 +222,28 @@ struct DotOpMFMAConversionHelper {
-                intrinsicName.compare("rocdl.mmac.f32.16x16x32.fp8.fp8") == 0) {
+@@ -223,7 +223,26 @@ struct DotOpMFMAConversionHelper {
        loweredOp.addOperands({valA, valB, valC, litFlag, ltsFlag});
      } else if (intrinsicName.compare("rocdl.mmac.f32.16x16x8.tf32") == 0) {
 -      auto v2i32Ty = vec_ty(i32_ty, 2);
@@ -3800,64 +2733,66 @@ index c49f6a2..916187b 100644
 +      Value valBi32 = roundF32ToTF32(valB);
        loweredOp.addOperands({valAi32, valBi32, valC, litFlag, ltsFlag});
      } else if (intrinsicName.compare("rocdl.mmac.bf16.16x16x16.f16") == 0 ||
-                intrinsicName.compare("rocdl.mmac.f16.16x16x16.bf16") == 0 ||
 diff --git a/third_party/hcu/lib/TritonHCUToLLVM/ElementwiseOpToLLVMHCU.cpp b/third_party/hcu/lib/TritonHCUToLLVM/ElementwiseOpToLLVMHCU.cpp
-index 4106517..8cdb72d 100644
+index 410651786..0a1829488 100644
 --- a/third_party/hcu/lib/TritonHCUToLLVM/ElementwiseOpToLLVMHCU.cpp
 +++ b/third_party/hcu/lib/TritonHCUToLLVM/ElementwiseOpToLLVMHCU.cpp
-@@ -84,7 +84,7 @@ struct PackedScaleFmaConversion
-                        rewriter, loc,
+@@ -85,5 +85,5 @@ struct PackedScaleFmaConversion
                         LLVM::LLVMStructType::getLiteral(op.getContext(), types),
                         inputs, code, constraints, false, false,
 -                       LLVM::TailCallKind::None,
 +                       LLVM::TailCallKind::None, /*convergent=*/false,
                         LLVM::AsmDialectAttr::get(op.getContext(),
                                                   LLVM::AsmDialect::AD_ATT),
-                        ArrayAttr())
-@@ -3139,10 +3139,10 @@ void populateElementwiseOpToLLVMPatterns(
-   patterns.add<mlir::triton::gpu::ElementwiseOpConversion<triton::PreciseDivFOp,
+@@ -3140,8 +3140,8 @@ void populateElementwiseOpToLLVMPatterns(
                                                            LLVM::FDivOp>>(
        typeConverter, axisInfoAnalysis, benefit);
 -  patterns.add<mlir::triton::gpu::ElementwiseToIntrinsicOpConversion<
 -      triton::ApproxDivFOp>>(typeConverter, axisInfoAnalysis,
 -                             "llvm.amdgcn.fdiv.fast", benefit);
 -
-+  // HCU has no llvm.amdgcn.fdiv.fast; lower approximate division to fdiv.
++  // Use fdiv because HCU lacks fast approximate division.
 +  patterns.add<mlir::triton::gpu::ElementwiseOpConversion<triton::ApproxDivFOp,
 +                                                          LLVM::FDivOp>>(
 +      typeConverter, axisInfoAnalysis, benefit);
    patterns.add<FDivOpConversion>(typeConverter, axisInfoAnalysis,
                                   targetInfo.getISAFamily(),
-                                  targetInfo.getGPUKind(), benefit);
 diff --git a/third_party/hcu/lib/TritonHCUToLLVM/TritonHCUToLLVM.cpp b/third_party/hcu/lib/TritonHCUToLLVM/TritonHCUToLLVM.cpp
-index 3f8c0b79ad..3445b45faf 100644
+index 3f8c0b79a..340e9cd5f 100644
 --- a/third_party/hcu/lib/TritonHCUToLLVM/TritonHCUToLLVM.cpp
 +++ b/third_party/hcu/lib/TritonHCUToLLVM/TritonHCUToLLVM.cpp
-@@ -23,3 +23,3 @@
+@@ -22,5 +22,5 @@
+ #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
  #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 -#include "mlir/Dialect/AMDGPU/Utils/Chipset.h"
 +#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
  #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-@@ -467,5 +467,5 @@ struct ConvertTritonHCUToLLVM
- 
+ #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+@@ -466,7 +466,7 @@ struct ConvertTritonHCUToLLVM
+                                                      patterns, commonBenefit);
+-
++
 -    FailureOr<mlir::amdgpu::Chipset> maybeChipset =
 -        mlir::amdgpu::Chipset::parse(this->arch);
 -    if (failed(maybeChipset)) {
 +    FailureOr<mlir::ROCDL::TargetInfo> maybeTargetInfo =
-+        mlir::ROCDL::TargetInfo::get(this->arch.getValue());
++        mlir::ROCDL::TargetInfo::get(this->arch);
 +    if (failed(maybeTargetInfo)) {
        emitError(UnknownLoc::get(&getContext()),
-@@ -476,3 +476,3 @@ struct ConvertTritonHCUToLLVM
+                 "Invalid AMDGPU chipset name: " + this->arch);
+@@ -475,5 +475,5 @@ struct ConvertTritonHCUToLLVM
+     // Native lowering patterns
      mlir::populateGpuToROCDLConversionPatterns(
 -        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeChipset);
 +        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeTargetInfo);
- 
+-
++
+     mlir::cf::populateControlFlowToLLVMConversionPatterns(typeConverter,
 diff --git a/third_party/hcu/lib/TritonHCUTransforms/AccelerateHCUMatmul.cpp b/third_party/hcu/lib/TritonHCUTransforms/AccelerateHCUMatmul.cpp
-index da9c0c1..ae3079c 100644
+index da9c0c194..ae3079cde 100644
 --- a/third_party/hcu/lib/TritonHCUTransforms/AccelerateHCUMatmul.cpp
 +++ b/third_party/hcu/lib/TritonHCUTransforms/AccelerateHCUMatmul.cpp
-@@ -2317,6 +2317,10 @@ struct TritonHCUAccelerateMatmulPass
-             context, /*mfmaVersion=*/4, matrixInstructionSize, mmacLayout,
+@@ -2318,4 +2318,8 @@ struct TritonHCUAccelerateMatmulPass
              features, unsupportedPacking,
              /*benefit=*/10);
 +      } else {
@@ -3866,77 +2801,18 @@ index da9c0c1..ae3079c 100644
 +                                                    /*benefit=*/3);
        }
        mfmaPatterns.add<::BlockedToMFMA, ::ScaledBlockedToMFMA>(
-           context, getMfmaVersion(isaFamily), matrixInstructionSize, kPack,
 diff --git a/third_party/nvidia/BUILD b/third_party/nvidia/BUILD
 new file mode 100644
-index 0000000..d86ee65
+index 000000000..4216deea3
 --- /dev/null
 +++ b/third_party/nvidia/BUILD
-@@ -0,0 +1,572 @@
+@@ -0,0 +1,513 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
 +load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library", "td_library")
 +
 +package(
-+    # copybara:uncomment_begin
-+    # default_applicable_licenses = ["@triton//:license"],
-+    # default_compatible_with = [# "@build-target"],
-+    # default_visibility = [
-+        # "//third_party/py/enzyme_ad:__subpackages__",
-+        # "//third_party/tensorflow/compiler/xla/backends/gpu:__subpackages__",
-+        # "//third_party/tensorflow/compiler/xla/pjrt:__subpackages__",
-+        # "@triton//:__subpackages__",
-+    # ],
-+    # copybara:uncomment_end_and_comment_begin
 +    default_visibility = ["//visibility:public"],
-+    # copybara:comment_end
 +)
-+
-+# copybara:uncomment_begin
-+# cc_library(
-+#     name = "cublas_headers",
-+#     hdrs = glob([
-+#         "include/*.h",
-+#     ]),
-+#     copts = ["-fexceptions"],
-+#     features = ["-use_header_modules"],
-+#     deps = ["@local_config_cuda//cuda:cuda_headers"],
-+# )
-+#
-+# cc_library(
-+#     name = "triton_nvidia",
-+#     srcs = [
-+#         "triton_nvidia.cc",
-+#     ],
-+#     copts = [
-+#         "-fexceptions",
-+#         "-Wno-sometimes-uninitialized",
-+#     ],
-+#     features = ["-use_header_modules"],
-+#     visibility = [
-+#         "@triton//python:__subpackages__",
-+#     ],
-+#     deps = [
-+#         ":NVGPUDialect",
-+#         ":NVGPUToLLVM",
-+#         ":NVHopperTransforms",
-+#         ":NVWSDialect",
-+#         ":NVWSTransforms",
-+#         ":TritonNVIDIAGPUToLLVM",
-+#         ":cublas_headers",
-+#         "@llvm-project//llvm:Core",
-+#         "@llvm-project//llvm:Support",
-+#         "@llvm-project//mlir:NVVMToLLVMIRTranslation",
-+#         "@llvm-project//mlir:Pass",
-+#         "@llvm-project//mlir:Transforms",
-+#         "//third_party/nanobind",
-+#         "//third_party/python_runtime:headers",
-+#         "@triton//:TritonDialects",
-+#         "@triton//:TritonGPUToLLVM",
-+#         "@triton//:TritonNvidiaGPUTransforms",
-+#         "@triton//python:passes",
-+#     ],
-+# )
-+# copybara:uncomment_end
 +
 +cc_library(
 +    name = "NVGPUToLLVM",
@@ -4005,7 +2881,7 @@ index 0000000..d86ee65
 +        "@llvm-project//llvm:Support",
 +        "@llvm-project//mlir:Analysis",
 +        "@llvm-project//mlir:ArithToLLVM",
-+        "@llvm-project//mlir:ArithTransforms",
++        "@llvm-project//mlir:ArithCommonConversion",
 +        "@llvm-project//mlir:ControlFlowDialect",
 +        "@llvm-project//mlir:ControlFlowToLLVM",
 +        "@llvm-project//mlir:ConversionPasses",
@@ -4281,7 +3157,6 @@ index 0000000..d86ee65
 +        "@llvm-project//mlir:SCFDialect",
 +        "@llvm-project//mlir:Support",
 +        "@llvm-project//mlir:TensorDialect",
-+        # The following is added to make Utility compile
 +        "@triton//:TritonTools",
 +        "@llvm-project//mlir:LLVMCommonConversion",
 +        "@llvm-project//mlir:TransformUtils",
@@ -4445,243 +3320,184 @@ index 0000000..d86ee65
 +    ),
 +    visibility = ["@triton//:__subpackages__"],
 +)
-diff --git a/third_party/nvidia/backend/BUILD b/third_party/nvidia/backend/BUILD
-new file mode 100644
-index 0000000..9b4f7da
---- /dev/null
-+++ b/third_party/nvidia/backend/BUILD
-@@ -0,0 +1,47 @@
-+load("@pybind11_bazel//:build_defs.bzl", "pybind_extension")
-+
-+package(
-+    default_applicable_licenses = ["@triton//:license"],
-+    default_visibility = [
-+        "//third_party/py/triton:__subpackages__",
-+    ],
-+)
-+
-+pybind_extension(
-+    name = "cuda_utils",
-+    srcs = ["driver.c"],
-+    copts = select({
-+        "@triton//:compiler_is_msvc": [],
-+        "//conditions:default": [
-+            "-Wno-unused-variable",
-+            "-Wno-missing-braces",
-+            "-Wno-sometimes-uninitialized",
-+        ],
-+    }),
-+    visibility = [
-+        "@jaxlib/triton:__subpackages__",
-+        "//third_party/py/triton:__subpackages__",
-+    ],
-+    deps = [
-+        # "@libcuda",
-+        "//third_party/absl/cleanup",
-+        "@local_config_cuda//cuda:cuda_headers",
-+        "@local_config_cuda//cuda:cuda_runtime",
-+        "@llvm-project//llvm:Support",
-+    ],
-+)
-+
-+filegroup(
-+    name = "files",
-+    srcs = glob(
-+        include = ["**/*.py"],
-+    ),
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
+diff --git a/third_party/nvidia/hopper/lib/Transforms/WarpSpecialization/WSDataPartition.cpp b/third_party/nvidia/hopper/lib/Transforms/WarpSpecialization/WSDataPartition.cpp
+index 516c78b3c..6e0293f64 100644
+--- a/third_party/nvidia/hopper/lib/Transforms/WarpSpecialization/WSDataPartition.cpp
++++ b/third_party/nvidia/hopper/lib/Transforms/WarpSpecialization/WSDataPartition.cpp
+@@ -1,3 +1,5 @@
+ #include "Utility.h"
++#include "llvm/Support/raw_ostream.h"
++#include "mlir/IR/OperationSupport.h"
+ #include "mlir/Transforms/Passes.h"
+ #include "mlir/Transforms/RegionUtils.h"
+@@ -157,5 +159,6 @@ struct DataPartitionScheme {
+       assert(opPartitionDims.contains(op) && "missing partition dim");
+       LDBG(" dim " << opPartitionDims.at(op) << " " << operand);
+-      op->dump();
++      op->print(llvm::errs(), mlir::OpPrintingFlags().useLocalScope());
++      llvm::errs() << "\n";
+     }
+     LDBG("\n");
+@@ -163,5 +166,6 @@ struct DataPartitionScheme {
+       LDBG(" ops to rematerialize\n");
+       for (auto &op : rematerializedOps) {
+-        op.first->dump();
++        op.first->print(llvm::errs(), mlir::OpPrintingFlags().useLocalScope());
++        llvm::errs() << "\n";
+         LDBG(" along dim ");
+         for (auto &dim : op.second) {
+@@ -174,6 +178,8 @@ struct DataPartitionScheme {
+     if (!opsToSkip.empty()) {
+       LDBG(" ops to skip\n");
+-      for (auto &op : opsToSkip)
+-        op->dump();
++      for (auto& op : opsToSkip) {
++        op->print(llvm::errs(), mlir::OpPrintingFlags().useLocalScope());
++        llvm::errs() << "\n";
++      }
+       LDBG("\n");
+     }
 diff --git a/third_party/nvidia/include/Dialect/NVGPU/IR/NVGPUDialect.td b/third_party/nvidia/include/Dialect/NVGPU/IR/NVGPUDialect.td
-index 95ad790379..07c03ce48c 100644
+index 95ad79037..594ddb72e 100644
 --- a/third_party/nvidia/include/Dialect/NVGPU/IR/NVGPUDialect.td
 +++ b/third_party/nvidia/include/Dialect/NVGPU/IR/NVGPUDialect.td
-@@ -37,2 +37,3 @@ def NVGPU_Dialect : Dialect {
-   ];
+@@ -27,3 +27,4 @@ include "mlir/IR/OpBase.td"
+ def NVGPU_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
+   let name = "nvg";
+   let cppNamespace = "::mlir::triton::nvgpu";
 diff --git a/third_party/nvidia/include/Dialect/NVWS/IR/NVWSDialect.td b/third_party/nvidia/include/Dialect/NVWS/IR/NVWSDialect.td
-index 92cd3718b0..106c9b6b81 100644
+index 92cd3718b..65ccfb4d0 100644
 --- a/third_party/nvidia/include/Dialect/NVWS/IR/NVWSDialect.td
 +++ b/third_party/nvidia/include/Dialect/NVWS/IR/NVWSDialect.td
-@@ -41,2 +41,3 @@ def NVWS_Dialect : Dialect {
-   let useDefaultAttributePrinterParser = 1;
+@@ -27,3 +27,4 @@ include "mlir/IR/OpBase.td"
+ def NVWS_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
-diff --git a/third_party/nvidia/language/cuda/BUILD b/third_party/nvidia/language/cuda/BUILD
-new file mode 100644
-index 0000000..e7e172a
---- /dev/null
-+++ b/third_party/nvidia/language/cuda/BUILD
-@@ -0,0 +1,21 @@
-+package(
-+    default_applicable_licenses = ["@triton//:license"],
-+    default_visibility = [
-+        "//third_party/py/triton:__subpackages__",
-+    ],
-+)
-+
-+filegroup(
-+    name = "files",
-+    srcs = glob(
-+        include = ["**/*.py"],
-+    ),
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
+   let name = "nvws";
+   let cppNamespace = "::mlir::triton::nvws";
 diff --git a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAHelpers.h b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAHelpers.h
-index 22a1e7a..514d75c 100644
+index 22a1e7af2..514d75c68 100644
 --- a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAHelpers.h
 +++ b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAHelpers.h
-@@ -1,9 +1,9 @@
+@@ -1,8 +1,8 @@
  #include "Utility.h"
 +#include "llvm/ADT/bit.h"
  #include "mlir/Support/LLVM.h"
  #include "triton/Dialect/TritonNvidiaGPU/IR/NvmmaSmemAttrs.h"
  #include "triton/Tools/LayoutUtils.h"
- 
+-
++
 -#include <bit>
- 
+-
++
  namespace mlir {
- namespace triton {
-@@ -185,7 +185,7 @@ public:
-       currDesc.leadDimensionBaseOffset = 0;
+@@ -186,5 +186,5 @@ public:
      }
      int32_t smemByteOffsetb128 = smemByteOffsetb8 >> 4;
 -    uint64_t descBits = std::bit_cast<uint64_t>(currDesc) + smemByteOffsetb128;
 +    uint64_t descBits = llvm::bit_cast<uint64_t>(currDesc) + smemByteOffsetb128;
      // Add the base address to the descriptor
      Value low = tb.add(tb.i32_val(uint32_t(descBits)), baseb128);
-     Value high = tb.i32_val(descBits >> 32);
-@@ -280,7 +280,7 @@ private:
-     assert(getReps(ll, shmemTileInv).has_value());
- 
+@@ -282,4 +282,4 @@ private:
      auto desc =
 -        std::bit_cast<SMEMDescriptor>(mmaVersion == 5 ? 1ULL << 46 : 0ULL);
 +        llvm::bit_cast<SMEMDescriptor>(mmaVersion == 5 ? 1ULL << 46 : 0ULL);
      // The lbo / sbo is defined wrt. the 128b elements
      desc.leadDimensionBaseOffset = (lbo * bitwidth / 8) >> 4;
-     desc.strideDimensionBaseOffset = (sbo * bitwidth / 8) >> 4;
 diff --git a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp
-index 8cf90be..f226e9b 100644
+index 8cf90bed9..f226e9b62 100644
 --- a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp
 +++ b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp
-@@ -782,7 +782,7 @@ LogicalResult convertMMA(triton::DotOp op, triton::DotOp::Adaptor adaptor,
- 
+@@ -783,5 +783,5 @@ LogicalResult convertMMA(triton::DotOp op, triton::DotOp::Adaptor adaptor,
    TensorCoreType mmaType = getMmaTypeDot(op, aTensorTy, bTensorTy, dTensorTy);
    const auto &instrMap = isTuring ? mmaInstrPtxTuring : mmaInstrPtxAmpere;
 -  if (!instrMap.contains(mmaType))
 +  if (instrMap.find(mmaType) == instrMap.end())
      return op.emitError(
          "unsupported MMA instruction for the given operand/result types");
- 
-@@ -816,7 +816,7 @@ LogicalResult convertMMADotScaled(triton::DotScaledOp op,
- 
+@@ -817,5 +817,5 @@ LogicalResult convertMMADotScaled(triton::DotScaledOp op,
    TensorCoreType mmaType =
        getMmaTypeDotScaled(op, aTensorTy, bTensorTy, dTensorTy);
 -  if (!mmaInstrPtxScaled.contains(mmaType))
 +  if (mmaInstrPtxScaled.find(mmaType) == mmaInstrPtxScaled.end())
      return op.emitError(
          "unsupported MMA instruction for the given operand/result types");
- 
 diff --git a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv5.cpp b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv5.cpp
-index 1478f10..078b13c 100644
+index 1478f1069..078b13cd3 100644
 --- a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv5.cpp
 +++ b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv5.cpp
-@@ -2,12 +2,12 @@
- #include "MMAHelpers.h"
+@@ -3,4 +3,5 @@
  #include "PatternTritonGPUOpToLLVM.h"
  #include "Utility.h"
 +#include "llvm/ADT/bit.h"
  #include "mlir/Support/LLVM.h"
  #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
- #include "triton/Dialect/TritonNvidiaGPU/IR/NvmmaSmemAttrs.h"
- 
+@@ -9,4 +10,3 @@
  #include <array>
 -#include <bit>
- 
+-
++
  using namespace mlir;
- using namespace mlir::triton;
-@@ -212,7 +212,7 @@ static Value createInstDescriptor(ConversionPatternRewriter &rewriter,
-   if (kSize == 64)
+@@ -213,4 +213,4 @@ static Value createInstDescriptor(ConversionPatternRewriter &rewriter,
      desc.kSize = 1;
- 
+-
++
 -  return b.int_val(32, std::bit_cast<uint32_t>(desc));
 +  return b.int_val(32, llvm::bit_cast<uint32_t>(desc));
  }
- 
- static Value createScaleInstDescriptorFp8(ConversionPatternRewriter &rewriter,
-@@ -278,7 +278,7 @@ static Value createScaleInstDescriptorFp8(ConversionPatternRewriter &rewriter,
-     desc.BScaleFactor *= 2;
+@@ -279,4 +279,4 @@ static Value createScaleInstDescriptorFp8(ConversionPatternRewriter &rewriter,
    }
- 
+-
++
 -  return b.int_val(32, std::bit_cast<uint32_t>(desc));
 +  return b.int_val(32, llvm::bit_cast<uint32_t>(desc));
  }
- 
- static Value createScaleInstDescriptorFp4(
-@@ -324,7 +324,7 @@ static Value createScaleInstDescriptorFp4(
-     // K96 selectors are byte offsets into three (block32) or six (block16)
+@@ -325,5 +325,5 @@ static Value createScaleInstDescriptorFp4(
      // consecutive scales, including across scale words.
      desc.kSizeLower = 1;
 -    return b.int_val(32, std::bit_cast<uint32_t>(desc));
 +    return b.int_val(32, llvm::bit_cast<uint32_t>(desc));
    }
    if (kSize == 128) {
-     desc.kSizeUpper = 1;
-@@ -356,7 +356,7 @@ static Value createScaleInstDescriptorFp4(
-            "MMAv5 with kind=mxf4nvf4 and .block16 only supports SFB_ID 0");
+@@ -357,4 +357,4 @@ static Value createScaleInstDescriptorFp4(
    }
- 
+-
++
 -  return b.int_val(32, std::bit_cast<uint32_t>(desc));
 +  return b.int_val(32, llvm::bit_cast<uint32_t>(desc));
  }
- 
- //===----------------------------------------------------------------------===//
 diff --git a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/PTXAsmFormat.cpp b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/PTXAsmFormat.cpp
-index b3b30c7..d3e0738 100644
+index b3b30c7e1..d3e0738bb 100644
 --- a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/PTXAsmFormat.cpp
 +++ b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/PTXAsmFormat.cpp
-@@ -106,6 +106,7 @@ mlir::Value PTXBuilder::launch(OpBuilder &rewriter, Location loc, Type resTy,
-       hasSideEffect,                          // has_side_effects
+@@ -107,4 +107,5 @@ mlir::Value PTXBuilder::launch(OpBuilder &rewriter, Location loc, Type resTy,
        isAlignStack,                           // is_align_stack
        LLVM::TailCallKind::None,
 +      /*convergent=*/false,
        LLVM::AsmDialectAttr::get(ctx,
                                  LLVM::AsmDialect::AD_ATT), // asm_dialect
-       ArrayAttr::get(ctx, attrs)                           // operand_attrs
+diff --git a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TritonGPUToLLVM.cpp b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TritonGPUToLLVM.cpp
+index 31370bf03..64ebbaf4b 100644
+--- a/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TritonGPUToLLVM.cpp
++++ b/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TritonGPUToLLVM.cpp
+@@ -7,5 +7,5 @@
+ #include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
+ #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
+-#include "mlir/Dialect/Arith/Transforms/Passes.h"
++#include "mlir/Conversion/ArithCommon/CeilFloorDivExpansion.h"
+ #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
+ #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 diff --git a/third_party/proton/BUILD b/third_party/proton/BUILD
 new file mode 100644
-index 0000000..9c88827
+index 000000000..dd592fb65
 --- /dev/null
 +++ b/third_party/proton/BUILD
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,310 @@
 +load("@rules_cc//cc:cc_library.bzl", "cc_library")
-+load("@xla//third_party/rules_python/python:py_extension.bzl", "py_extension")
 +load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library", "td_library")
 +
 +package(
-+    # copybara:uncomment_begin
-+    # default_applicable_licenses = ["@triton//:license"],
-+    # default_compatible_with = [# "@build-target"],
-+    # default_visibility = [
-+        # "@triton//:__subpackages__",
-+    # ],
-+    # copybara:uncomment_end_and_comment_begin
 +    default_visibility = ["//visibility:public"],
-+    # copybara:comment_end
 +)
 +
 +_no_unused_variable = select({
@@ -4987,166 +3803,32 @@ index 0000000..9c88827
 +        "@triton//third_party/nvidia:TritonNVIDIAGPUToLLVM",
 +    ],
 +)
-+
-+genrule(
-+    name = "fixed_triton_proton_cc",
-+    srcs = ["Dialect/triton_proton.cc"],
-+    outs = ["Dialect/triton_proton_fixed.cc"],
-+    cmd = "sed -e 's/PYBIND11_MODULE/NB_MODULE/' -e 's/init_triton_proton(std::move(m))/init_triton_proton(m)/' $< > $@",
-+)
-+
-+py_extension(
-+    name = "triton_proton",
-+    srcs = [
-+        ":fixed_triton_proton_cc",
-+    ],
-+    copts = ["-fexceptions"],
-+    features = ["-use_header_modules"],
-+    visibility = [
-+        "//third_party/py/triton:__subpackages__",
-+    ],
-+    deps = [
-+        ":ProtonAnalysis",
-+        ":ProtonGPUIR",
-+        ":ProtonGPUToLLVM",
-+        ":ProtonGPUTransforms",
-+        ":ProtonIR",
-+        ":ProtonToProtonGPU",
-+        "@llvm-project//mlir:IR",
-+        "@llvm-project//mlir:Pass",
-+        "//third_party/nanobind",
-+        "//third_party/python_runtime:headers",
-+        "@triton//python:ir",
-+        "@triton//python:passes",
-+    ],
-+)
-+
-+cc_library(
-+    name = "instrumentation_metadata_hdr",
-+    includes = ["csrc/include"],
-+    textual_hdrs = ["csrc/include/Profiler/Instrumentation/InstrumentationMetadata.h"],
-+)
-+
-+genrule(
-+    name = "device_type_hdr_gen",
-+    srcs = ["common/include/DeviceType.in"],
-+    outs = ["common/include/DeviceType.h"],
-+    cmd = "sed 's/@BACKEND_DEVICE_TAGS@//g' $< > $@",
-+)
-+
-+genrule(
-+    name = "registered_backends_src_gen",
-+    srcs = ["csrc/lib/Backend/RegisteredBackends.in"],
-+    outs = ["csrc/lib/Backend/RegisteredBackends.cpp"],
-+    cmd = "sed -e 's/@BACKEND_REGISTRATION_HOOKS_FORWARD_DECLS@//g' -e 's/@BACKEND_REGISTRATION_HOOKS@//g' $< > $@",
-+)
-+
-+cc_library(
-+    name = "proton_cxx",
-+    srcs = glob(
-+        [
-+            "csrc/**/*.cpp",
-+            "common/**/*.cpp",
-+        ],
-+        exclude = [
-+            "csrc/lib/Data/Dump/Hatchet.cpp",
-+            "csrc/lib/Data/Dump/HatchetMsgPack.cpp",
-+            "csrc/lib/Data/Dump/TreeDataDump.cpp",
-+        ],
-+    ) + [
-+        ":device_type_hdr_gen",
-+        ":registered_backends_src_gen",
-+    ],
-+    hdrs = glob(
-+        [
-+            "csrc/**/*.h",
-+            "common/**/*.h",
-+        ],
-+        exclude = ["csrc/include/Profiler/Instrumentation/InstrumentationMetadata.h"],
-+    ),
-+    copts = [
-+        "-Wno-reorder-ctor",
-+        "-Wno-implicit-fallthrough",
-+        "-Wno-pessimizing-move",
-+        "-Wno-unused-variable",
-+        "-fexceptions",
-+    ],
-+    features = [
-+        "exceptions",
-+        "-use_header_modules",
-+    ],
-+    includes = [
-+        "common/include",
-+        "csrc/include",
-+        "csrc/lib/Data",
-+    ],
-+    textual_hdrs = [
-+        "csrc/lib/Data/Dump/Hatchet.cpp",
-+        "csrc/lib/Data/Dump/HatchetMsgPack.cpp",
-+        "csrc/lib/Data/Dump/TreeDataDump.cpp",
-+    ],
-+    deps = [
-+        ":instrumentation_metadata_hdr",
-+        "@local_config_cuda//cuda:cuda_headers",
-+        "//third_party/json",
-+        "//third_party/nanobind",
-+        "//third_party/python_runtime:headers",
-+        "@triton//third_party/amd/backend:headers",
-+    ],
-+)
-+
-+py_extension(
-+    name = "libproton",
-+    srcs = ["csrc/Proton.cpp"],
-+    copts = [
-+        "-fexceptions",
-+        "-Wno-pessimizing-move",
-+    ],
-+    features = ["-use_header_modules"],
-+    visibility = [
-+        "//third_party/py/triton:__subpackages__",
-+    ],
-+    deps = [
-+        ":proton_cxx",
-+        "//third_party/nanobind",
-+        "//third_party/python_runtime:headers",
-+    ],
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
-diff --git a/third_party/proton/Dialect/include/Dialect/Proton/IR/ProtonDialect.td b/third_party/proton/Dialect/include/Dialect/Proton/IR/ProtonDialect.td
-index 245f2e09a2..ff63f563de 100644
---- a/third_party/proton/Dialect/include/Dialect/Proton/IR/ProtonDialect.td
-+++ b/third_party/proton/Dialect/include/Dialect/Proton/IR/ProtonDialect.td
-@@ -15,2 +15,3 @@ def Proton_Dialect : Dialect {
-   let dependentDialects = [];
-+  let useStrictPropertiesInAssemblyFormat = 0;
- }
 diff --git a/third_party/proton/Dialect/include/Dialect/ProtonGPU/IR/ProtonGPUDialect.td b/third_party/proton/Dialect/include/Dialect/ProtonGPU/IR/ProtonGPUDialect.td
-index c63baa3856..7e0874754d 100644
+index c63baa385..c27512ffd 100644
 --- a/third_party/proton/Dialect/include/Dialect/ProtonGPU/IR/ProtonGPUDialect.td
 +++ b/third_party/proton/Dialect/include/Dialect/ProtonGPU/IR/ProtonGPUDialect.td
-@@ -24,2 +24,3 @@ def ProtonGPU_Dialect : Dialect {
-   let useDefaultAttributePrinterParser = 1;
+@@ -6,3 +6,4 @@ include "mlir/IR/OpBase.td"
+ def ProtonGPU_Dialect : Dialect {
 +  let useStrictPropertiesInAssemblyFormat = 0;
- }
+   let name = "proton_gpu";
+   let cppNamespace = "::mlir::triton::proton::gpu";
 diff --git a/third_party/proton/Dialect/lib/ProtonGPUToLLVM/ProtonAMDGPUToLLVM/ConvertProtonGPUToLLVM.cpp b/third_party/proton/Dialect/lib/ProtonGPUToLLVM/ProtonAMDGPUToLLVM/ConvertProtonGPUToLLVM.cpp
-index 21da1c015d..6ac306f578 100644
+index 21da1c015..6add08af8 100644
 --- a/third_party/proton/Dialect/lib/ProtonGPUToLLVM/ProtonAMDGPUToLLVM/ConvertProtonGPUToLLVM.cpp
 +++ b/third_party/proton/Dialect/lib/ProtonGPUToLLVM/ProtonAMDGPUToLLVM/ConvertProtonGPUToLLVM.cpp
-@@ -9,3 +9,3 @@
+@@ -8,7 +8,7 @@
+ #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
  #include "mlir/Conversion/GPUToROCDL/GPUToROCDLPass.h"
 -#include "mlir/Dialect/AMDGPU/Utils/Chipset.h"
-+#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
  #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-@@ -67,5 +67,5 @@ struct ConvertProtonAMDGPUToLLVM
- 
+ #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
++#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
+ #include "mlir/Pass/Pass.h"
+ #include "third_party/amd/lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h"
+@@ -66,7 +66,7 @@ struct ConvertProtonAMDGPUToLLVM
+     mlir::arith::populateArithToLLVMConversionPatterns(typeConverter, patterns);
+-
++
 -    FailureOr<mlir::amdgpu::Chipset> maybeChipset =
 -        mlir::amdgpu::Chipset::parse(this->gfxArch);
 -    if (failed(maybeChipset)) {
@@ -5154,232 +3836,11 @@ index 21da1c015d..6ac306f578 100644
 +        mlir::ROCDL::TargetInfo::get(this->gfxArch);
 +    if (failed(maybeTargetInfo)) {
        emitError(UnknownLoc::get(&getContext()),
-@@ -75,3 +75,3 @@ struct ConvertProtonAMDGPUToLLVM
+                 "Invalid AMDGPU chipset name: " + this->gfxArch);
+@@ -74,5 +74,5 @@ struct ConvertProtonAMDGPUToLLVM
+     }
      mlir::populateGpuToROCDLConversionPatterns(
 -        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeChipset);
 +        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeTargetInfo);
      mlir::cf::populateControlFlowToLLVMConversionPatterns(typeConverter,
-diff --git a/third_party/proton/proton/BUILD b/third_party/proton/proton/BUILD
-new file mode 100644
-index 0000000..e7e172a
---- /dev/null
-+++ b/third_party/proton/proton/BUILD
-@@ -0,0 +1,21 @@
-+package(
-+    default_applicable_licenses = ["@triton//:license"],
-+    default_visibility = [
-+        "//third_party/py/triton:__subpackages__",
-+    ],
-+)
-+
-+filegroup(
-+    name = "files",
-+    srcs = glob(
-+        include = ["**/*.py"],
-+    ),
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
-diff --git a/third_party/proton/test/BUILD b/third_party/proton/test/BUILD
-new file mode 100644
-index 0000000..9499e12
---- /dev/null
-+++ b/third_party/proton/test/BUILD
-@@ -0,0 +1,40 @@
-+load("//third_party/py/pytest:pytest_defs.bzl", "pytest_multi_tests")
-+
-+package(
-+    default_applicable_licenses = ["@triton//:license"],
-+)
-+
-+pytest_multi_tests(
-+    name = "all_tests",
-+    tags = ["requires-gpu-sm90"],
-+    target_compatible_with = select(
-+        {"@rules_cuda//cuda:is_enabled": []},
-+        no_match_error = "Requires --config=cuda",
-+    ),
-+    tests = glob(
-+        include = ["test_*.py"],
-+        exclude = [
-+            "test_viewer.py",  # Requires hatchet as dependency, which we do not have imported.
-+            "test_cmd.py",  # Tries to do filepath magic, would need patching to work internally.
-+            "test_override.py",  # Tries to do filepath magic, would need patching to work internally.
-+            "test_profile.py",  # Needs to dlopen cupti, but we only have a static version of it.
-+            "test_api.py",  # Needs to dlopen cupti, but we only have a static version of it.
-+            "test_lib.py",  # Needs to dlopen cupti, but we only have a static version of it.
-+            "test_instrumentation.py",  # Needs to dlopen cupti, but we only have a static version of it.
-+        ],
-+    ),
-+    deps = [
-+        "//third_party/py/pandas",
-+        "//third_party/py/torch:pytorch",
-+        "//third_party/py/triton",
-+        "//third_party/py/triton/profiler",
-+    ],
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
-diff --git a/unittest/BUILD b/unittest/BUILD
-new file mode 100644
-index 0000000..042f663
---- /dev/null
-+++ b/unittest/BUILD
-@@ -0,0 +1,145 @@
-+load("@rules_cc//cc:cc_test.bzl", "cc_test")
-+
-+package(
-+    default_applicable_licenses = ["@triton//:license"],
-+    # default_compatible_with = ["# @build-target"],
-+    default_visibility = ["@triton//:__subpackages__"],
-+)
-+
-+cc_test(
-+    name = "AnalysisTest",
-+    srcs = glob(["Analysis/*.cpp"]),
-+    deps = [
-+        "@com_google_googletest//:gtest_main",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//mlir:Parser",
-+        "@triton//:TritonDialects",
-+        "@triton//:TritonNvidiaGPUTransforms",
-+        "@triton//:TritonTransforms",
-+    ],
-+)
-+
-+cc_test(
-+    name = "DialectTestCatchAll",
-+    srcs = glob(
-+        [
-+            "Dialect/**/*.cpp",
-+        ],
-+        exclude = [
-+            "Dialect/TritonGPU/DialectTest.cpp",
-+            "Dialect/TritonGPU/LinearLayoutConversionsTest.cpp",
-+            "Dialect/TritonGPU/SwizzleTest.cpp",
-+        ],
-+    ),
-+    copts = select({
-+        "@triton//:compiler_is_msvc": [],
-+        "//conditions:default": [
-+            "-Wno-unused-variable",
-+        ],
-+    }),
-+    deps = [
-+        "@com_google_googletest//:gtest_main",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//mlir:AsmParser",
-+        "@llvm-project//mlir:IR",
-+        "@triton//:TritonDialects",
-+        "@triton//:TritonNvidiaGPUTransforms",
-+        "@triton//:TritonTools",
-+        "@triton//:TritonTransforms",
-+    ],
-+)
-+
-+cc_test(
-+    name = "DialectTest",
-+    srcs = [
-+        "Dialect/TritonGPU/DialectTest.cpp",
-+    ],
-+    copts = select({
-+        "@triton//:compiler_is_msvc": [],
-+        "//conditions:default": [
-+            "-Wno-unused-variable",
-+        ],
-+    }),
-+    deps = [
-+        "@com_google_googletest//:gtest_main",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//mlir:AsmParser",
-+        "@llvm-project//mlir:IR",
-+        "@triton//:TritonDialects",
-+        "@triton//:TritonNvidiaGPUTransforms",
-+        "@triton//:TritonTools",
-+        "@triton//:TritonTransforms",
-+    ],
-+)
-+
-+cc_test(
-+    name = "LinearLayoutConversionsTest",
-+    srcs = [
-+        "Dialect/TritonGPU/LinearLayoutConversionsTest.cpp",
-+    ],
-+    copts = select({
-+        "@triton//:compiler_is_msvc": [],
-+        "//conditions:default": [
-+            "-Wno-unused-variable",
-+        ],
-+    }),
-+    deps = [
-+        "@com_google_googletest//:gtest_main",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//mlir:AsmParser",
-+        "@llvm-project//mlir:IR",
-+        "@triton//:TritonDialects",
-+        "@triton//:TritonNvidiaGPUTransforms",
-+        "@triton//:TritonTools",
-+        "@triton//:TritonTransforms",
-+    ],
-+)
-+
-+cc_test(
-+    name = "SwizzleTest",
-+    srcs = [
-+        "Dialect/TritonGPU/SwizzleTest.cpp",
-+    ],
-+    copts = select({
-+        "@triton//:compiler_is_msvc": [],
-+        "//conditions:default": [
-+            "-Wno-unused-variable",
-+        ],
-+    }),
-+    deps = [
-+        "@com_google_googletest//:gtest_main",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//mlir:AsmParser",
-+        "@llvm-project//mlir:IR",
-+        "@llvm-project//mlir:Support",
-+        "@triton//:TritonDialects",
-+        "@triton//:TritonNvidiaGPUTransforms",
-+        "@triton//:TritonTools",
-+        "@triton//:TritonTransforms",
-+    ],
-+)
-+
-+cc_test(
-+    name = "ToolsTest",
-+    srcs = glob(["Tools/*.cpp"]),
-+    copts = select({
-+        "@triton//:compiler_is_msvc": [],
-+        "//conditions:default": [
-+            "-Wno-unused-variable",
-+        ],
-+    }),
-+    deps = [
-+        "@com_google_googletest//:gtest_main",
-+        "@llvm-project//llvm:Support",
-+        "@llvm-project//mlir:Support",
-+        "@triton//:TritonTools",
-+    ],
-+)
-+
-+filegroup(
-+    name = "all-files",
-+    srcs = glob(
-+        include = ["**"],
-+    ),
-+    visibility = ["@triton//:__subpackages__"],
-+)
+                                                           patterns);

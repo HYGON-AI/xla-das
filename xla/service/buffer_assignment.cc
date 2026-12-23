@@ -47,6 +47,7 @@ limitations under the License.
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -1268,6 +1269,9 @@ absl::Status BufferAssignment::CombineTempAllocations(
   // to the same color.
   for (auto it = first_temp_it; it != allocations_.end(); ++it) {
     BufferAllocation& temp_allocation = *it;
+    if (temp_buffer_color.has_value() && temp_allocation.color() == 0) {
+      temp_allocation.set_color(temp_buffer_color.value());
+    }
     BufferValue::Color color = temp_allocation.color();
     int64_t page = temp_allocation.page_id();
     bool has_fixed_offset = false;
@@ -1356,12 +1360,6 @@ absl::Status BufferAssignment::CombineTempAllocations(
         combined_allocation->cross_color_buffers_.end(),
         temp_allocation.cross_color_buffers_.begin(),
         temp_allocation.cross_color_buffers_.end());
-
-    if (temp_buffer_color.has_value()) {
-      if (combined_allocation->color() == 0) {
-        combined_allocation->set_color(temp_buffer_color.value());
-      }
-    }
   }
   // Replace all existing temporary allocations with the new combined
   // allocations.
@@ -1846,20 +1844,32 @@ void BufferAssignment::ToProto(BufferAssignmentProto* proto) const {
         pb->set_color(value->color());
       }
 
-      // Fill buffer aliases.
-      for (const HloValue* alias :
-           alias_analysis().GetBufferContainingValue(*value).values()) {
-        if (alias->instruction() == value->instruction() &&
-            alias->index() == value->index()) {
-          continue;  // skip self-aliases
+      // Fill buffer aliases once per HloBuffer (using the first allocated
+      // HloValue as the canonical source_buffer_id) to avoid O(K^2) all-pairs
+      // serialization when an HloBuffer contains K aliased HloValues.
+      const HloBuffer& buffer =
+          alias_analysis().GetBufferContainingValue(*value);
+      const HloValue* first_allocated_value = nullptr;
+      for (const HloValue* v : buffer.values()) {
+        if (HasAllocation(*v)) {
+          first_allocated_value = v;
+          break;
         }
-        BufferAssignmentProto::BufferAlias* proto_alias =
-            proto->add_buffer_aliases();
-        proto_alias->set_source_buffer_id(value->id());
-        LogicalBufferProto::Location* aloc = proto_alias->mutable_location();
-        aloc->set_instruction_id(alias->instruction()->unique_id());
-        for (int64_t i : alias->index()) {
-          aloc->add_shape_index(i);
+      }
+      if (first_allocated_value == value) {
+        for (const HloValue* alias : buffer.values()) {
+          if (alias->instruction() == value->instruction() &&
+              alias->index() == value->index()) {
+            continue;  // skip self-aliases
+          }
+          BufferAssignmentProto::BufferAlias* proto_alias =
+              proto->add_buffer_aliases();
+          proto_alias->set_source_buffer_id(value->id());
+          LogicalBufferProto::Location* aloc = proto_alias->mutable_location();
+          aloc->set_instruction_id(alias->instruction()->unique_id());
+          for (int64_t i : alias->index()) {
+            aloc->add_shape_index(i);
+          }
         }
       }
     }
@@ -1888,6 +1898,15 @@ MemoryUsageReportProto BufferAssignment::GetMemoryUsageReportProto(
   absl::flat_hash_map<int64_t, std::vector<const BufferAllocation*>>
       allocations_by_color;
   for (const BufferAllocation& allocation : allocations_) {
+    // GatherComputationsByAllocationType marks `to_apply` subcomputations of
+    // ops like reduce, sort, map, and custom-call (including `HostExecute`
+    // host-offload computations whose parameters can be full tensors) as
+    // `is_thread_local`. Their BufferAllocations bypass HeapSimulator and are
+    // never materialized in global device memory (matching
+    // ComputeTotalAllocationBytes and backend allocators).
+    if (allocation.is_thread_local()) {
+      continue;
+    }
     allocations_by_color[allocation.color()].push_back(&allocation);
   }
 
@@ -2097,28 +2116,22 @@ bool BufferAssigner::LiveRangeInterferes(
   DCHECK((assignment->hlo_live_range().total_order_scheduled()));
 
   // An HloValue can hold multiple instruction positions during its lifetime
-  // (e.g. when passed into a while loop tuple or bitcast view).
-  // operand_live_range.end_position points to the last instruction in
-  // schedule order (which may be a tuple instruction inside a loop body).
-  // However, a downstream user instruction might directly consume a
-  // different position of the value (such as the definition instruction
-  // before the loop). Therefore, we must check all positions of the
-  // HloValue to see if any instruction can share its buffer with the user.
+  // (e.g. when passed into a while loop tuple or bitcast view). The user does
+  // not necessarily consume the position at which the live range of the value
+  // ends (which may be a tuple instruction inside a loop body). It may consume
+  // a different position (such as the definition instruction before the loop),
+  // or several positions (such as an instruction and a bitcast of it). All
+  // positions are backed by the same buffer, so the user can only share that
+  // buffer if every position that it consumes allows it.
   auto can_share_as_operand = [&assignment, this](
                                   const HloValue* user_value,
                                   const HloValue* operand_value) {
     if (user_value->instruction()->opcode() == HloOpcode::kCopy) {
       return false;
     }
-    for (const HloPosition& operand_pos : operand_value->positions()) {
-      if (user_value->instruction()->IsUserOf(operand_pos.instruction) &&
-          assignment->dataflow_analysis().CanShareOperandBufferWithUser(
-              operand_pos.instruction, operand_pos.index,
-              user_value->instruction(), user_value->index(), alias_info_)) {
-        return true;
-      }
-    }
-    return false;
+    return assignment->dataflow_analysis().CanShareOperandValueBufferWithUser(
+        *operand_value, user_value->instruction(), user_value->index(),
+        alias_info_);
   };
 
   bool interferes = false;
@@ -2253,6 +2266,13 @@ absl::StatusOr<bool> BufferAssigner::MaybeAssignBuffer(
   if (buffer_lives_out && allocation->size() != buffer_size) {
     VLOG(4) << "Can't assign: buffer " << hlo_buffer
             << "is live out and size not the same as allocation";
+    return false;
+  }
+
+  if (!opts_.allow_reusing_aliased_entry_params_for_temp &&
+      allocation->is_parameter_aliased_with_output()) {
+    VLOG(4) << "Can't assign: reusing aliased parameter allocation for "
+               "temporary buffers is disabled";
     return false;
   }
 
@@ -2459,7 +2479,8 @@ absl::StatusOr<bool> BufferAssigner::AssignSpecialHloBuffer(
 
       allocation->set_entry_computation_parameter(
           instruction->parameter_number(), value->index(), parameter_has_alias);
-      if (parameter_has_alias) {
+      if (parameter_has_alias &&
+          opts_.allow_reusing_aliased_entry_params_for_temp) {
         allocation_manager->RegisterAliasedEntryParameterAllocation(
             allocation->index());
       }
@@ -2859,7 +2880,11 @@ BufferAssigner::SplitBuffersByColor(
     const flat_hash_set<const HloValue*>& buffers) const {
   flat_hash_map<LogicalBuffer::Color, flat_hash_set<const HloValue*>> color_map;
   for (auto buffer : buffers) {
-    color_map[buffer->color()].insert(buffer);
+    LogicalBuffer::Color color = buffer->color();
+    if (opts_.temp_buffer_color.has_value() && color == 0) {
+      color = *opts_.temp_buffer_color;
+    }
+    color_map[color].insert(buffer);
   }
   return color_map;
 }
@@ -3029,7 +3054,9 @@ absl::StatusOr<int64_t> BufferAssigner::ReuseCompatibleTempHeaps(
         return false;
       }
       return values->contains(buffer_value) &&
-             buffer_value->color() == buffer_color &&
+             (buffer_value->color() == buffer_color ||
+              (opts_.temp_buffer_color == buffer_color &&
+               buffer_value->color() == 0)) &&
              live_ranges.contains(buffer_value);
     };
 
@@ -3116,6 +3143,174 @@ absl::StatusOr<int64_t> BufferAssigner::ReuseCompatibleTempHeaps(
   return placed_buffers;
 }
 
+namespace {
+
+// Collects every HloInstruction pointer currently in `module` for membership
+// validation of preset trace positions.
+absl::flat_hash_set<const HloInstruction*> CollectModuleInstructions(
+    const HloModule& module) {
+  absl::flat_hash_set<const HloInstruction*> instructions;
+  for (const HloComputation* computation : module.computations()) {
+    for (const HloInstruction* instruction : computation->instructions()) {
+      instructions.insert(instruction);
+    }
+  }
+  return instructions;
+}
+
+// Validates and resolves an old preset trace buffer ID to its current
+// HloValue::Id using `buffer_id_to_position`, caching lookups in `id_cache`.
+// Requires ValueIsDefinedAt except on kWhile, kConditional, and kParameter ops
+// where OptimizePhiValues can collapse a trivial phi to a single value.
+absl::StatusOr<int64_t> ResolvePresetTraceBufferId(
+    int64_t old_id,
+    const absl::flat_hash_map<int64_t, HloPosition>& buffer_id_to_position,
+    LogicalBuffer::Color color, const HloDataflowAnalysis& dataflow,
+    const absl::flat_hash_set<const HloInstruction*>& module_instructions,
+    absl::flat_hash_map<int64_t, int64_t>& id_cache) {
+  if (auto cached = id_cache.find(old_id); cached != id_cache.end()) {
+    return cached->second;
+  }
+  auto it = buffer_id_to_position.find(old_id);
+  TF_RET_CHECK(it != buffer_id_to_position.end())
+      << "Missing preset trace position for buffer_id " << old_id;
+  const HloPosition& pos = it->second;
+  TF_RET_CHECK(module_instructions.contains(pos.instruction))
+      << "Preset trace position references instruction not in module";
+  TF_RET_CHECK(ShapeUtil::IndexIsValid(pos.instruction->shape(), pos.index))
+      << "Invalid shape index " << pos.index << " for preset trace position on "
+      << pos.instruction->ToString();
+  const HloValue* value = nullptr;
+  if (dataflow.ValueIsDefinedAt(pos.instruction, pos.index)) {
+    value = &dataflow.GetValueDefinedAt(pos.instruction, pos.index);
+  } else {
+    const HloOpcode opcode = pos.instruction->opcode();
+    TF_RET_CHECK(opcode == HloOpcode::kWhile ||
+                 opcode == HloOpcode::kConditional ||
+                 opcode == HloOpcode::kParameter)
+        << "Expected HloValue definition at preset trace position "
+        << pos.ToString();
+    const HloValueSet& value_set =
+        dataflow.GetValueSet(pos.instruction, pos.index);
+    TF_RET_CHECK(value_set.values().size() == 1)
+        << "Expected unique HloValue at preset trace position "
+        << pos.ToString() << ", got " << value_set.values().size();
+    value = &value_set.GetUniqueValue();
+  }
+  TF_RET_CHECK(value->has_color())
+      << "Expected colored HloValue at preset trace position "
+      << pos.ToString();
+  TF_RET_CHECK(value->color() == color)
+      << "Preset trace color mismatch at " << pos.ToString() << ": expected "
+      << color << ", got " << value->color();
+  id_cache.emplace(old_id, value->id());
+  return value->id();
+}
+
+// Tracks liveness and sharing state for one remapped HloValue::Id so collapsed
+// trivial phi events do not double count allocations or create self sharing.
+struct RemappedBufferState {
+  bool live = false;
+  int64_t live_sharers = 0;
+  int64_t dropped_frees = 0;
+  std::optional<int64_t> root;
+};
+
+// Applies one remapped trace event to `states`, rewriting self sharing
+// SHARE_WITH events to ALLOC when the buffer is free. Returns false when the
+// event is a nested reacquisition or its matching FREE and should be dropped.
+bool ApplyRemappedTraceEvent(
+    HeapSimulatorTrace::Event& event, std::optional<int64_t> new_canonical_id,
+    absl::flat_hash_map<int64_t, RemappedBufferState>& states) {
+  const int64_t new_buffer_id = event.buffer_id();
+  // A buffer whose memory is held by a live sharer is never reacquired, so
+  // roots never become sharers and one hop reaches the root.
+  std::optional<int64_t> root;
+  if (new_canonical_id.has_value()) {
+    auto it = states.find(*new_canonical_id);
+    root = it != states.end() && it->second.root.has_value()
+               ? *it->second.root
+               : *new_canonical_id;
+  }
+  RemappedBufferState& state = states[new_buffer_id];
+  if (event.kind() == HeapSimulatorTrace::Event::FREE) {
+    if (state.dropped_frees > 0) {
+      --state.dropped_frees;
+      return false;
+    }
+    const std::optional<int64_t> held_root = state.root;
+    state.live = false;
+    state.root.reset();
+    if (held_root.has_value()) {
+      --states.at(*held_root).live_sharers;
+    }
+    return true;
+  }
+  if (state.live || state.live_sharers > 0) {
+    ++state.dropped_frees;
+    return false;
+  }
+  state.live = true;
+  if (root == new_buffer_id) {
+    event.set_kind(HeapSimulatorTrace::Event::ALLOC);
+    event.clear_share_with_canonical_id();
+  } else if (root.has_value()) {
+    event.set_share_with_canonical_id(*new_canonical_id);
+    state.root = root;
+    ++states[*root].live_sharers;
+  }
+  return true;
+}
+
+// Remaps `buffer_id` and `share_with_canonical_id` in `trace` from preset
+// assignment IDs to current HloValue IDs in `assignment`, validating module
+// membership, shape index, value definition, and `color` via
+// `buffer_id_to_position`. Lazily populates `module_instructions` on first use.
+//
+// Collapsed trivial phis can map multiple old IDs onto one new ID, nesting
+// ALLOC and FREE events or making a SHARE_WITH resolve to its own buffer.
+// Because XProf adds the buffer size on every ALLOC and ComputePeakMemoryImpl
+// rejects self sharing, reacquisitions while a buffer or a live sharer still
+// holds memory are dropped with their matching FREE, and direct self sharing on
+// a freed buffer is rewritten to ALLOC.
+absl::StatusOr<HeapSimulatorTrace> RemapPresetHeapTrace(
+    const HeapSimulatorTrace& trace,
+    const absl::flat_hash_map<int64_t, HloPosition>& buffer_id_to_position,
+    LogicalBuffer::Color color, const BufferAssignment& assignment,
+    std::optional<absl::flat_hash_set<const HloInstruction*>>&
+        module_instructions) {
+  if (!module_instructions.has_value()) {
+    module_instructions = CollectModuleInstructions(assignment.module());
+  }
+  HeapSimulatorTrace remapped_trace = trace;
+  remapped_trace.clear_events();
+  const HloDataflowAnalysis& dataflow = assignment.dataflow_analysis();
+  absl::flat_hash_map<int64_t, int64_t> id_cache;
+  absl::flat_hash_map<int64_t, RemappedBufferState> states;
+  for (const HeapSimulatorTrace::Event& old_event : trace.events()) {
+    HeapSimulatorTrace::Event event = old_event;
+    ABSL_ASSIGN_OR_RETURN(int64_t new_buffer_id,
+                          ResolvePresetTraceBufferId(
+                              event.buffer_id(), buffer_id_to_position, color,
+                              dataflow, *module_instructions, id_cache));
+    event.set_buffer_id(new_buffer_id);
+    std::optional<int64_t> new_canonical_id;
+    if (event.kind() == HeapSimulatorTrace::Event::SHARE_WITH) {
+      ABSL_ASSIGN_OR_RETURN(
+          new_canonical_id,
+          ResolvePresetTraceBufferId(event.share_with_canonical_id(),
+                                     buffer_id_to_position, color, dataflow,
+                                     *module_instructions, id_cache));
+    }
+    if (ApplyRemappedTraceEvent(event, new_canonical_id, states)) {
+      *remapped_trace.add_events() = std::move(event);
+    }
+  }
+  return remapped_trace;
+}
+
+}  // namespace
+
 absl::Status BufferAssigner::AssignPresetBuffers(
     absl::flat_hash_set<const HloBuffer*>* assigned_buffers,
     BufferAssignment* assignment,
@@ -3123,6 +3318,10 @@ absl::Status BufferAssigner::AssignPresetBuffers(
   if (!opts_.preset_assignments) {
     return absl::OkStatus();
   }
+
+  // Populated lazily if an active preset color has both trace events and
+  // position mappings, so dangling HloInstruction* entries fail cleanly.
+  std::optional<absl::flat_hash_set<const HloInstruction*>> module_instructions;
 
   // Create an allocation for each preset color.
   absl::flat_hash_map<LogicalBuffer::Color, BufferAllocation*>
@@ -3137,8 +3336,20 @@ absl::Status BufferAssigner::AssignPresetBuffers(
         color,
         assignment->NewEmptyAllocation(color_and_info.second.size, color));
     BufferAllocation* inserted_allocation = inserted.first->second;
-    inserted_allocation->AddHeapTrace(
-        color_and_info.second.heap_simulator_trace);
+    const auto& buffer_id_to_position =
+        color_and_info.second.buffer_id_to_position;
+    if (buffer_id_to_position.empty() ||
+        color_and_info.second.heap_simulator_trace.events().empty()) {
+      inserted_allocation->AddHeapTrace(
+          color_and_info.second.heap_simulator_trace);
+    } else {
+      ABSL_ASSIGN_OR_RETURN(
+          HeapSimulatorTrace remapped_trace,
+          RemapPresetHeapTrace(color_and_info.second.heap_simulator_trace,
+                               buffer_id_to_position, color, *assignment,
+                               module_instructions));
+      inserted_allocation->AddHeapTrace(std::move(remapped_trace));
+    }
     VLOG(3) << "Created preset buffer allocation "
             << inserted_allocation->index()
             << ", color: " << inserted_allocation->color()
@@ -3579,7 +3790,9 @@ absl::Status BufferAssigner::AssignBuffersFromHeapSimulator(
     }
     for (const auto& [value, chunk] : heap_result.chunk_map) {
       TF_RET_CHECK(
-          opts_.can_use_allocation(value->color(), allocation->color()))
+          opts_.can_use_allocation(value->color(), allocation->color()) ||
+          (opts_.temp_buffer_color == allocation->color() &&
+           value->color() == 0))
           << "Buffer color " << value->color() << " for buffer " << *value
           << " cannot use temp allocation color " << allocation->color() << ".";
       ABSL_RETURN_IF_ERROR(assignment->AddAssignment(allocation, *value,
@@ -3684,6 +3897,8 @@ absl::Status BufferAssigner::RunAssignBuffersWithFallback(
     const std::vector<const HloComputation*>& global_computations,
     const std::vector<const HloComputation*>& thread_local_computations,
     BufferAssignment* assignment) {
+  TF_RET_CHECK(!opts_.temp_buffer_color.has_value() ||
+               *opts_.temp_buffer_color == 0);
   // 1. Backup preset assignments for potential fallback. Because the primary
   // assignment run consumes opts_.preset_assignments, we create an identical
   // clone to restore if fallback occurs.
@@ -3692,16 +3907,60 @@ absl::Status BufferAssigner::RunAssignBuffersWithFallback(
     backup_presets = opts_.preset_assignments->ClonePresetAssignments();
   }
 
-  // 2. Define the assignment strategies to try.
-  const std::vector<BufferAssigner::AssignmentStrategy> assignment_strategies =
-      {
-          {opts_.assignment_algorithm_for_computations_without_ordering,
-           opts_.buffer_assignment_algorithm},
-          {opts_.assignment_algorithm_for_computations_without_ordering,
-           buffer_assignment::BufferAssignmentAlgorithmProto::FAST_SPLIT},
-          {opts_.fallback_algorithm_for_computations_without_ordering,
-           opts_.fallback_algorithm},
-      };
+  // 2. Define the assignment strategies to try. The (non-sequential,
+  // sequential) pairs are, depending on the sequential algorithm:
+  //  * FAST_MERGE: (FAST_MERGE, FAST_MERGE) -> (FAST_MERGE, FAST_SPLIT) ->
+  //    (SPATIAL, SPATIAL) -> (SPATIAL, TEMPORAL)
+  //  * FAST_SPLIT: (FAST_MERGE, FAST_SPLIT) -> (SPATIAL, SPATIAL) ->
+  //    (SPATIAL, TEMPORAL)
+  //  * SPATIAL: (FAST_MERGE, SPATIAL) -> (SPATIAL, SPATIAL) ->
+  //    (SPATIAL, TEMPORAL)
+  //  * TEMPORAL: (FAST_MERGE, TEMPORAL) -> (SPATIAL, SPATIAL) ->
+  //    (SPATIAL, TEMPORAL)
+  //  * DEFAULT, BEST_OF_SPATIAL_TEMPORAL: (FAST_MERGE, X) -> (SPATIAL, X)
+  // The best assignment of each color is kept, so trying SPATIAL and then
+  // TEMPORAL is like BEST_OF_SPATIAL_TEMPORAL, but skips TEMPORAL if SPATIAL
+  // fits.
+  using SequentialAlgorithm = buffer_assignment::BufferAssignmentAlgorithmProto;
+  using NonSequentialAlgorithm =
+      buffer_assignment::AssignmentAlgorithmForComputationsWithoutOrderingProto;
+  const NonSequentialAlgorithm::Value non_sequential =
+      opts_.assignment_algorithm_for_computations_without_ordering;
+  const SequentialAlgorithm::Value sequential =
+      opts_.buffer_assignment_algorithm;
+  std::vector<BufferAssigner::AssignmentStrategy> assignment_strategies;
+  // Adds the strategy unless it was already added.
+  auto add_strategy = [&](NonSequentialAlgorithm::Value strategy_non_sequential,
+                          SequentialAlgorithm::Value strategy_sequential) {
+    for (const BufferAssigner::AssignmentStrategy& strategy :
+         assignment_strategies) {
+      if (strategy.non_sequential_algorithm == strategy_non_sequential &&
+          strategy.sequential_algorithm == strategy_sequential) {
+        return;
+      }
+    }
+    assignment_strategies.push_back(
+        {strategy_non_sequential, strategy_sequential});
+  };
+
+  add_strategy(non_sequential, sequential);
+  if (sequential == SequentialAlgorithm::FAST_MERGE) {
+    add_strategy(non_sequential, SequentialAlgorithm::FAST_SPLIT);
+  }
+
+  const NonSequentialAlgorithm::Value fallback_non_sequential =
+      non_sequential == NonSequentialAlgorithm::FAST_MERGE
+          ? opts_.fallback_algorithm_for_computations_without_ordering
+          : non_sequential;
+  if (sequential == SequentialAlgorithm::DEFAULT ||
+      sequential == SequentialAlgorithm::BEST_OF_SPATIAL_TEMPORAL) {
+    add_strategy(fallback_non_sequential, sequential);
+  } else if (opts_.fallback_algorithm == SequentialAlgorithm::DEFAULT) {
+    add_strategy(fallback_non_sequential, SequentialAlgorithm::SPATIAL);
+    add_strategy(fallback_non_sequential, SequentialAlgorithm::TEMPORAL);
+  } else {
+    add_strategy(fallback_non_sequential, opts_.fallback_algorithm);
+  }
 
   // The first step of RunAssignBuffers (AssignBuffersForGlobalComputations)
   // only depends on the non-sequential algorithm. Its result, i.e. the
@@ -4034,14 +4293,23 @@ ComputeLogicalBufferUnpaddedSizes(
         id_to_instruction.at(buffer_proto.defined_at().instruction_id());
     const xla::ShapeProto* subshape_proto = &instruction_proto->shape();
 
-    // If this buffer is returned as a part of a tuple, dig into said
-    // tuple to find the shape information.
-    if (!buffer_proto.defined_at().shape_index().empty()) {
-      int64_t i = buffer_proto.defined_at().shape_index(
-          buffer_proto.defined_at().shape_index_size() - 1);
-      if (i < subshape_proto->tuple_shapes_size()) {
-        subshape_proto = &subshape_proto->tuple_shapes(i);
+    // If this buffer is returned as a part of a tuple, dig into said tuple to
+    // find the shape information.
+    const auto& shape_index = buffer_proto.defined_at().shape_index();
+    for (int64_t i : shape_index) {
+      if (i < 0 || i >= subshape_proto->tuple_shapes_size()) {
+        // If any component is out of range or encounters a non-tuple before the
+        // path is exhausted, fall back to historical behavior (applying only
+        // the last component at the top level if in range, otherwise keeping
+        // the top-level shape) rather than crashing on data-dependent input.
+        subshape_proto = &instruction_proto->shape();
+        int64_t back = shape_index.Get(shape_index.size() - 1);
+        if (back >= 0 && back < subshape_proto->tuple_shapes_size()) {
+          subshape_proto = &subshape_proto->tuple_shapes(back);
+        }
+        break;
       }
+      subshape_proto = &subshape_proto->tuple_shapes(i);
     }
 
     ABSL_ASSIGN_OR_RETURN(Shape subshape, Shape::FromProto(*subshape_proto));
@@ -4094,7 +4362,14 @@ absl::StatusOr<PeakMemorySizes> ComputePeakMemoryImpl(
 
   for (const HeapSimulatorTrace& trace : proto.heap_simulator_traces()) {
     for (const HeapSimulatorTrace::Event& event : trace.events()) {
-      Buffer* buffer = buffers.id_to_buffer[event.buffer_id()];
+      auto buffer_it = buffers.id_to_buffer.find(event.buffer_id());
+      if (buffer_it == buffers.id_to_buffer.end()) {
+        return Internal(
+            "HeapSimulatorTrace event references unknown buffer_id %d "
+            "(instruction: %s)",
+            event.buffer_id(), event.instruction_name());
+      }
+      Buffer* buffer = buffer_it->second;
       switch (event.kind()) {
         case HeapSimulatorTrace::Event::ALLOC:
           buffer->ref_count++;
@@ -4116,9 +4391,23 @@ absl::StatusOr<PeakMemorySizes> ComputePeakMemoryImpl(
           break;
         }
         case HeapSimulatorTrace::Event::SHARE_WITH: {
-          Buffer* root = buffers.id_to_buffer[event.share_with_canonical_id()];
+          auto root_it =
+              buffers.id_to_buffer.find(event.share_with_canonical_id());
+          if (root_it == buffers.id_to_buffer.end()) {
+            return Internal(
+                "HeapSimulatorTrace SHARE_WITH event references unknown "
+                "share_with_canonical_id %d (instruction: %s)",
+                event.share_with_canonical_id(), event.instruction_name());
+          }
+          Buffer* root = root_it->second;
           while (root->underlying) {
             root = root->underlying;
+          }
+          if (buffer == root) {
+            return Internal(
+                "HeapSimulatorTrace SHARE_WITH event creates self-sharing "
+                "for buffer_id %d (instruction: %s)",
+                event.buffer_id(), event.instruction_name());
           }
           buffer->underlying = root;
           if (++root->ref_count == 1) {

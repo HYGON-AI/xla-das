@@ -30,6 +30,7 @@ limitations under the License.
 
 #include "absl/algorithm/container.h"
 #include "absl/base/call_once.h"
+#include "absl/base/casts.h"
 #include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
@@ -40,6 +41,8 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "xla/backends/gpu/collectives/gpu_clique_key.h"
+#include "xla/backends/gpu/collectives/gpu_communicator.h"
+#include "xla/backends/gpu/runtime/annotation.h"
 #include "xla/backends/gpu/runtime/collective_execution.h"
 #include "xla/backends/gpu/runtime/collective_params.h"
 #include "xla/backends/gpu/runtime/collective_thunk.pb.h"
@@ -73,6 +76,7 @@ limitations under the License.
 #include "xla/util.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/profiler/lib/scoped_annotation.h"
 
 namespace xla::gpu {
 namespace {
@@ -502,6 +506,7 @@ absl::Status CollectiveThunk::ExecuteOnStream(const ExecuteParams& params) {
 
   return RunWithCommAndRendezvous(
       params, [&](const GpuCliqueKey& clique_key, Communicator& comm) {
+        absl::down_cast<GpuCommunicator*>(&comm)->SetAsync(is_async_);
         return RunCollective(params, clique_key, *params.stream, comm);
       });
 }
@@ -514,13 +519,18 @@ absl::StatusOr<const se::CommandBuffer::Command*> CollectiveThunk::Record(
       execute_params,
       [&](const GpuCliqueKey& clique_key, Communicator& comm) -> absl::Status {
         ABSL_ASSIGN_OR_RETURN(
-            nested_cmd, se::TraceCommandBufferFactory::Create(
-                            execute_params.stream->parent(),
-                            execute_params.command_buffer_trace_stream,
-                            [&](se::Stream* stream) {
-                              return RunCollective(execute_params, clique_key,
-                                                   *stream, comm);
-                            }));
+            nested_cmd,
+            se::TraceCommandBufferFactory::Create(
+                execute_params.stream->parent(),
+                execute_params.command_buffer_trace_stream,
+                [&](se::Stream* stream) {
+                  std::optional<tsl::profiler::ScopedAnnotation> annotation =
+                      std::holds_alternative<RecordUpdate>(record_action)
+                          ? GetInstructionAnnotation(profile_annotation())
+                          : std::nullopt;
+                  return RunCollective(execute_params, clique_key, *stream,
+                                       comm);
+                }));
         return absl::OkStatus();
       }));
 

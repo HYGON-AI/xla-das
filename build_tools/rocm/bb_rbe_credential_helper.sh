@@ -21,11 +21,11 @@
 # Bazel invokes `<this> get`, feeding `{"uri": "..."}` on stdin, and expects
 # `{"headers": {"Authorization": ["Bearer <token>"]}}` on stdout.
 #
-# Instead of mTLS client certs, this backend authenticates to the Buildbarn
-# cluster at bb-rbe.amd.com with a short-lived JWS bearer token minted by an
-# internal token service. That service does not require any authentication
-# of its own (it's only reachable on the AMD internal network), so this
-# helper fetches a fresh token on every request.
+# Instead of the mTLS client certs used by rocm_rbe_dev, this backend
+# authenticates to the Buildbarn cluster at bb-rbe.amd.com with a short-lived
+# JWS bearer token minted by an internal token service. That service does not
+# require any authentication of its own (it's only reachable on the AMD
+# internal network), so this helper fetches a fresh token on every request.
 #
 # NOTE: the token endpoint URL and response schema below are placeholders --
 # token.bb-rbe.amd.com's real API contract wasn't available when this was

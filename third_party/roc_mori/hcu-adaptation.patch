@@ -16,66 +16,25 @@ index d5c2b36..cf9c883 100644
  #define CCO_GLOBAL_SPACE __attribute__((address_space(1)))
  // Implicit cast to global memory space.
 diff --git a/src/application/transport/sdma/anvil.cpp b/src/application/transport/sdma/anvil.cpp
-index e7f514b..c2ad90f 100644
 --- a/src/application/transport/sdma/anvil.cpp
 +++ b/src/application/transport/sdma/anvil.cpp
-@@ -231,10 +231,19 @@ SdmaQueue::SdmaQueue(int localDeviceId, int remoteDeviceId, hsa_agent_t& localAg
+@@ -253,10 +253,19 @@ SdmaQueue::SdmaQueue(uint32_t hsakmtNodeId, uint32_t engineId) {
    // TODO needed here?
    memset(&queue_, 0, sizeof(HsaQueueResource));
  
 +#if !defined(XLA_ROCM_ENABLE_HCU) || defined(HSA_QUEUE_SDMA_BY_ENG_ID)
    CHECK_HSAKMT_SUCCESS(
-       hsaKmtCreateQueueExt(localNodeId, HSA_QUEUE_SDMA_BY_ENG_ID, 100, HSA_QUEUE_PRIORITY_MAXIMUM,
+       hsaKmtCreateQueueExt(hsakmtNodeId, HSA_QUEUE_SDMA_BY_ENG_ID, 100, HSA_QUEUE_PRIORITY_MAXIMUM,
                             engineId, queueBuffer_, SDMA_QUEUE_SIZE, nullptr, &queue_),
        "Failed");
 +#else
-+  // HCU: the DTK hsakmt lacks the engine-id variant, use the default SDMA queue.
++  // Use the default SDMA queue when DTK lacks engine selection.
 +  (void)engineId;
 +  CHECK_HSAKMT_SUCCESS(
-+      hsaKmtCreateQueue(localNodeId, HSA_QUEUE_SDMA, 100, HSA_QUEUE_PRIORITY_MAXIMUM,
++      hsaKmtCreateQueue(hsakmtNodeId, HSA_QUEUE_SDMA, 100, HSA_QUEUE_PRIORITY_MAXIMUM,
 +                        queueBuffer_, SDMA_QUEUE_SIZE, nullptr, &queue_),
 +      "Failed");
 +#endif
  
    // Populate Device Handle
    // TODO uncached
-@@ -399,12 +408,19 @@ uint32_t AnvilLib::getRecommendedEngineMask(int srcDeviceId, int dstDeviceId) {
-       HSAKMT_STATUS_SUCCESS) {
-     return 0;
-   }
-+#if defined(XLA_ROCM_ENABLE_HCU)
-+  // HCU: the DTK hsakmt does not report recommended SDMA engine masks.
-+  (void)dstNode;
-+  (void)links;
-+  return 0;
-+#else
-   for (const auto& link : links) {
-     if (link.NodeTo == dstNode) {
-       return link.RecSdmaEngIdMask;
-     }
-   }
-   return 0;
-+#endif
- }
- 
- // Engines KFD recommends for this GPU's link to a CPU node, i.e. the general
-@@ -420,6 +436,11 @@ uint32_t AnvilLib::getHostLinkEngineMask(int srcDeviceId) {
-       HSAKMT_STATUS_SUCCESS) {
-     return 0;
-   }
-+#if defined(XLA_ROCM_ENABLE_HCU)
-+  // HCU: the DTK hsakmt does not report recommended SDMA engine masks.
-+  (void)links;
-+  return 0;
-+#else
-   for (const auto& link : links) {
-     HsaNodeProperties to{};
-     if (hsaKmtGetNodeProperties(link.NodeTo, &to) != HSAKMT_STATUS_SUCCESS) continue;
-@@ -427,6 +448,7 @@ uint32_t AnvilLib::getHostLinkEngineMask(int srcDeviceId) {
-     if (link.RecSdmaEngIdMask) return link.RecSdmaEngIdMask;
-   }
-   return 0;
-+#endif
- }
- 
- // gfx12.5+ (gfx1250): the only arch whose loopback channels are spread over

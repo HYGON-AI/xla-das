@@ -217,8 +217,6 @@ class DynamicDimensionInferenceVisitor : public DfsHloRewriteVisitor {
 
   absl::Status HandleMap(HloInstruction* hlo) override;
 
-  absl::Status HandleDomain(HloInstruction* hlo) override;
-
   absl::Status HandleOptimizationBarrier(HloInstruction* hlo) override;
 
   absl::Status HandleAsyncStart(HloInstruction* hlo) override;
@@ -1136,11 +1134,6 @@ absl::Status DynamicDimensionInferenceVisitor::PassThroughDynamicDimension(
     SetDynamicSizes(hlo, index, sizes);
   });
   return absl::OkStatus();
-}
-
-absl::Status DynamicDimensionInferenceVisitor::HandleDomain(
-    HloInstruction* hlo) {
-  return PassThroughDynamicDimension(hlo);
 }
 
 absl::Status DynamicDimensionInferenceVisitor::HandleOptimizationBarrier(
@@ -2313,6 +2306,13 @@ absl::Status DynamicDimensionInferenceVisitor::HandleWhile(
       }));
   if (operands_to_add.empty()) {
     return absl::OkStatus();
+  }
+  // The dynamic sizes are passed through the loop as extra tuple elements,
+  // which requires tuple-shaped loop state.
+  if (!original_shape.IsTuple()) {
+    return Unimplemented(
+        "Dynamic dimension in non-tuple while loop state is not supported: %s",
+        hlo->ToString());
   }
 
   HloInstruction* old_tuple_operand = hlo->mutable_operand(0);

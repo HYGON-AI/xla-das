@@ -15,10 +15,10 @@ limitations under the License.
 
 #include "xla/service/topk_rewriter.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -43,6 +43,10 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction_utils.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/hlo/pass/hlo_pass_context.h"
+#include "xla/hlo/pass/hlo_pass_interface.h"
+#include "xla/hlo/pass/hlo_pass_options.h"
+#include "xla/hlo/pass/hlo_pass_registry.h"
 #include "xla/literal_util.h"
 #include "xla/primitive_util.h"
 #include "xla/service/hlo_creation_utils.h"
@@ -54,7 +58,12 @@ limitations under the License.
 
 namespace xla {
 
-static std::optional<ComparisonOrder> MatchNanSafeGt(HloComputation* comp) {
+struct NanSafeGtMatch {
+  ComparisonOrder order;
+  bool is_stable_expanded;
+};
+
+static std::optional<NanSafeGtMatch> MatchNanSafeGt(HloComputation* comp) {
   namespace m = match;
   auto match_bitcast_f32 = [](int64_t parameter_number) {
     auto param = m::Parameter(parameter_number)
@@ -163,80 +172,119 @@ static std::optional<ComparisonOrder> MatchNanSafeGt(HloComputation* comp) {
   };
 
   HloInstruction* cmp = nullptr;
-  auto match_compare = [&](PrimitiveType type) {
-    auto param0 = m::Parameter(0).WithShape(m::Shape().WithElementType(type));
-    auto param1 = m::Parameter(1).WithShape(m::Shape().WithElementType(type));
+  auto match_compare = [&](PrimitiveType type, int64_t lhs_param,
+                           int64_t rhs_param) {
+    auto param0 =
+        m::Parameter(lhs_param).WithShape(m::Shape().WithElementType(type));
+    auto param1 =
+        m::Parameter(rhs_param).WithShape(m::Shape().WithElementType(type));
     return m::Gt(&cmp, param0, param1).WithPredicate(not_weak_order);
   };
 
-  auto match_default_compare = [&](PrimitiveType type) {
-    auto params_with_type = [&](int i, PrimitiveType t) {
+  auto match_default_compare = [&](PrimitiveType type, int64_t lhs_param,
+                                   int64_t rhs_param) {
+    auto params_with_type = [&](int64_t i, PrimitiveType t) {
       return m::Parameter(i).WithShape(m::Shape().WithElementType(t));
     };
-    auto params =
-        std::vector({// Values
-                     params_with_type(0, type), params_with_type(1, type),
-                     // Indices
-                     params_with_type(2, S32), params_with_type(3, S32)});
+    auto params = std::vector(
+        {// Values
+         params_with_type(lhs_param, type), params_with_type(rhs_param, type),
+         // Indices
+         params_with_type(2, S32), params_with_type(3, S32)});
     auto const_true = m::Broadcast(m::Constant());
     auto values_gt =
         m::Gt(&cmp, params[0], params[1]).WithPredicate(not_weak_order);
     return m::Select(const_true, values_gt, const_true);
   };
 
-  auto match_all_types = [](HloInstruction* root, auto callback) {
+  auto match_key_compare =
+      [&](HloInstruction* key_root, int64_t lhs_param,
+          int64_t rhs_param) -> std::optional<ComparisonOrder> {
+    if (Match(key_root, m::Gt(match_generic_iec559(lhs_param, F32, S32),
+                              match_generic_iec559(rhs_param, F32, S32))) ||
+        Match(key_root, m::Gt(match_generic_iec559(lhs_param, BF16, S16),
+                              match_generic_iec559(rhs_param, BF16, S16))) ||
+        Match(key_root, m::Gt(match_generic_iec559_with_convert(lhs_param, BF16,
+                                                                F32, S32),
+                              match_generic_iec559_with_convert(rhs_param, BF16,
+                                                                F32, S32))) ||
+        Match(key_root, m::Gt(match_bitcast_f32(lhs_param),
+                              match_bitcast_f32(rhs_param))) ||
+        Match(key_root, m::Gt(match_bitcast_bf16(lhs_param),
+                              match_bitcast_bf16(rhs_param))) ||
+        Match(key_root, m::Gt(match_bitcast_f32_with_convert(lhs_param),
+                              match_bitcast_f32_with_convert(rhs_param))) ||
+        Match(key_root, m::Gt(match_bitcast_bf16_with_convert(lhs_param),
+                              match_bitcast_bf16_with_convert(rhs_param))) ||
+        Match(key_root, m::Gt(match_s32(lhs_param), match_s32(rhs_param)))) {
+      return ComparisonOrder::kTotal;
+    }
+    cmp = nullptr;
     for (auto type : {BF16, F32, S32, U32}) {
-      if (Match(root, callback(type))) {
-        return true;
+      if (Match(key_root, match_compare(type, lhs_param, rhs_param)) ||
+          Match(key_root, match_default_compare(type, lhs_param, rhs_param))) {
+        if (cmp != nullptr) {
+          return cmp->comparison_order();
+        }
       }
     }
-    return false;
+    return std::nullopt;
   };
 
-  if (Match(comp->root_instruction(),
-            m::Gt(match_generic_iec559(0, F32, S32),
-                  match_generic_iec559(1, F32, S32))) ||
-      Match(comp->root_instruction(),
-            m::Gt(match_generic_iec559(0, BF16, S16),
-                  match_generic_iec559(1, BF16, S16))) ||
-      Match(comp->root_instruction(),
-            m::Gt(match_generic_iec559_with_convert(0, BF16, F32, S32),
-                  match_generic_iec559_with_convert(1, BF16, F32, S32))) ||
-      Match(comp->root_instruction(),
-            m::Gt(match_bitcast_f32(0), match_bitcast_f32(1))) ||
-      Match(comp->root_instruction(),
-            m::Gt(match_bitcast_bf16(0), match_bitcast_bf16(1))) ||
-      Match(comp->root_instruction(),
-            m::Gt(match_bitcast_f32_with_convert(0),
-                  match_bitcast_f32_with_convert(1))) ||
-      Match(comp->root_instruction(),
-            m::Gt(match_bitcast_bf16_with_convert(0),
-                  match_bitcast_bf16_with_convert(1))) ||
-      Match(comp->root_instruction(), m::Gt(match_s32(0), match_s32(1)))) {
-    return ComparisonOrder::kTotal;
+  HloInstruction* root = comp->root_instruction();
+  // If the sort comparator was expanded by StableSortExpander, the root is
+  // Select(Eq(old_root, cloned_root), Lt(Parameter(2), Parameter(3)),
+  // old_root), where cloned_root computes the same key comparison with swapped
+  // parameters (1, 0).
+  HloInstruction* eq = nullptr;
+  HloInstruction* old_root = nullptr;
+  if (Match(root, m::Select(m::Eq(&eq, m::Op(), m::Op()),
+                            m::Lt(m::Parameter(2), m::Parameter(3)),
+                            m::Op(&old_root))) &&
+      (eq->operand(0) == old_root || eq->operand(1) == old_root)) {
+    HloInstruction* cloned_root = eq->operand(0) == old_root
+                                      ? eq->mutable_operand(1)
+                                      : eq->mutable_operand(0);
+    std::optional<ComparisonOrder> lhs_order =
+        match_key_compare(old_root, 0, 1);
+    std::optional<ComparisonOrder> rhs_order =
+        match_key_compare(cloned_root, 1, 0);
+    if (lhs_order.has_value() && lhs_order == rhs_order) {
+      return NanSafeGtMatch{*lhs_order, /*is_stable_expanded=*/true};
+    }
+    return std::nullopt;
   }
-  if ((match_all_types(comp->root_instruction(), match_compare) ||
-       match_all_types(comp->root_instruction(), match_default_compare)) &&
-      cmp != nullptr) {
-    return cmp->comparison_order();
+
+  std::optional<ComparisonOrder> order = match_key_compare(root, 0, 1);
+  if (!order.has_value()) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  return NanSafeGtMatch{*order, /*is_stable_expanded=*/false};
 }
 
 // Look for the instructions emitted from: xla/client/lib/sorting.cc
 static bool HasIota(HloSortInstruction* sort, HloInstruction* data) {
   namespace m = match;
-  const std::array<int64_t, 1> sort_dims = {
-      data->shape().dimensions(sort->sort_dimension())};
-  auto match_iota = [](auto dims) {
-    return m::Iota().WithShape(m::Shape().WithElementType(S32).WithDims(dims));
-  };
-  return Match(sort->operand(1), match_iota(data->shape().dimensions())) ||
-         Match(sort->operand(1), m::Broadcast(match_iota(sort_dims)));
+  const int64_t sort_dim = sort->sort_dimension();
+  const HloInstruction* iota = nullptr;
+  if (Match(sort->operand(1),
+            m::Iota(&iota).WithShape(m::Shape().WithElementType(S32).WithDims(
+                data->shape().dimensions())))) {
+    return Cast<HloIotaInstruction>(iota)->iota_dimension() == sort_dim;
+  }
+  if (Match(sort->operand(1),
+            m::Broadcast(m::Iota(&iota).WithElementType(S32))
+                .WithShape(m::Shape().WithElementType(S32).WithDims(
+                    data->shape().dimensions())))) {
+    return sort->operand(1)->dimensions(
+               Cast<HloIotaInstruction>(iota)->iota_dimension()) == sort_dim;
+  }
+  return false;
 }
 
 std::optional<int64_t> TopkRewriter::SortIsInTopK(HloInstruction* inst,
-                                                  ComparisonOrder* order) {
+                                                  ComparisonOrder* order,
+                                                  bool* is_stable_expanded) {
   HloSortInstruction* sort = DynCast<HloSortInstruction>(inst);
   if (sort == nullptr) {
     return std::nullopt;
@@ -249,13 +297,15 @@ std::optional<int64_t> TopkRewriter::SortIsInTopK(HloInstruction* inst,
   if (sort->operand_count() == 2 && !HasIota(sort, data)) {
     return std::nullopt;
   }
-  std::optional<ComparisonOrder> matched_order =
-      MatchNanSafeGt(sort->to_apply());
-  if (!matched_order.has_value()) {
+  std::optional<NanSafeGtMatch> matched = MatchNanSafeGt(sort->to_apply());
+  if (!matched.has_value()) {
     return std::nullopt;
   }
   if (order != nullptr) {
-    *order = *matched_order;
+    *order = matched->order;
+  }
+  if (is_stable_expanded != nullptr) {
+    *is_stable_expanded = matched->is_stable_expanded;
   }
   const int64_t sort_dim = sort->sort_dimension();
 
@@ -324,6 +374,11 @@ TopKCustomCall CreateTopKCustomCall(HloSortInstruction* sort, const int64_t k,
   int64_t batch_size = 1;
   Shape topk_input_shape;
 
+  if ((data_shape.dimensions().size() > 2 || (has_batch && sort_dim == 0)) &&
+      sort->has_sharding() && sort->sharding().IsTiled()) {
+    sort->clear_sharding();
+  }
+
   if (has_batch) {
     // The TopK custom call expects either a 1d tensor or a 2d tensor with
     // the last dimension being the sort dimension. An input with rank > 2
@@ -362,8 +417,11 @@ TopKCustomCall CreateTopKCustomCall(HloSortInstruction* sort, const int64_t k,
                                        ShapeUtil::MakeShape(S32, {k})});
   HloInstruction* topk = sort->AddInstruction(HloInstruction::CreateCustomCall(
       topk_shape, {input}, sort->to_apply(), "TopK"));
+  std::optional<NanSafeGtMatch> matched = MatchNanSafeGt(sort->to_apply());
+  const bool is_stable =
+      sort->is_stable() || (matched.has_value() && matched->is_stable_expanded);
   topk->set_raw_backend_config_string(absl::StrFormat(
-      "{is_stable = %s, order = \"%s\"}", sort->is_stable() ? "true" : "false",
+      "{is_stable = %s, order = \"%s\"}", is_stable ? "true" : "false",
       ComparisonOrderToShortString(order)));
   HloInstruction* value_gte =
       sort->AddInstruction(HloInstruction::CreateGetTupleElement(
@@ -395,6 +453,14 @@ TopKCustomCall CreateTopKCustomCall(HloSortInstruction* sort, const int64_t k,
   return {topk, value_gte, index_gte};
 }
 
+absl::Status TopkRewriter::ReplaceSliceWithTopKOutput(
+    HloInstruction* slice, HloInstruction* topk_output) {
+  if (ShapeUtil::SameDimensions(slice->shape(), topk_output->shape())) {
+    return slice->ReplaceAllUsesWith(topk_output);
+  }
+  return slice->ReplaceOperandWithDifferentShape(0, topk_output);
+}
+
 absl::StatusOr<HloInstruction*> TopkRewriter::TransformPatternToCustomCall(
     HloInstruction* inst) {
   // Check if sort is in TopK.
@@ -419,21 +485,11 @@ absl::StatusOr<HloInstruction*> TopkRewriter::TransformPatternToCustomCall(
   }
 
   // Profitability check.
-  if (!is_profitable_to_convert_(sort, *k)) {
+  if (is_profitable_to_convert_ && !is_profitable_to_convert_(sort, *k)) {
     return nullptr;
   }
 
   TopKCustomCall topkcc = CreateTopKCustomCall(sort, k.value(), order);
-
-  // If the slice starts at 0, its output matches topk_gte, so elide the slice.
-  // Else, retarget the slice to take [start:k] directly from topk_gte.
-  auto replace_slice = [](HloInstruction* slice,
-                          HloInstruction* topk_gte) -> absl::Status {
-    if (ShapeUtil::SameDimensions(slice->shape(), topk_gte->shape())) {
-      return slice->ReplaceAllUsesWith(topk_gte);
-    }
-    return slice->ReplaceOperandWithDifferentShape(0, topk_gte);
-  };
 
   std::vector<HloInstruction*> sort_users = sort->users();
   for (HloInstruction* user : sort_users) {
@@ -442,9 +498,11 @@ absl::StatusOr<HloInstruction*> TopkRewriter::TransformPatternToCustomCall(
       std::vector<HloInstruction*> gte_users = gte->users();
       for (HloInstruction* slice : gte_users) {
         if (gte->tuple_index() == 0) {
-          ABSL_RETURN_IF_ERROR(replace_slice(slice, topkcc.value_gte));
+          ABSL_RETURN_IF_ERROR(
+              ReplaceSliceWithTopKOutput(slice, topkcc.value_gte));
         } else if (gte->tuple_index() == 1) {
-          ABSL_RETURN_IF_ERROR(replace_slice(slice, topkcc.index_gte));
+          ABSL_RETURN_IF_ERROR(
+              ReplaceSliceWithTopKOutput(slice, topkcc.index_gte));
         } else {
           // The line below should be unreachable. SortIsInTopK() already checks
           // that sort has either 1 or 2 operands. Reaching this line indicates
@@ -454,7 +512,7 @@ absl::StatusOr<HloInstruction*> TopkRewriter::TransformPatternToCustomCall(
         }
       }
     } else {
-      ABSL_RETURN_IF_ERROR(replace_slice(user, topkcc.value_gte));
+      ABSL_RETURN_IF_ERROR(ReplaceSliceWithTopKOutput(user, topkcc.value_gte));
     }
   }
 
@@ -750,5 +808,28 @@ absl::StatusOr<bool> TopkDecomposer::RunImpl(
   return TopkDecomposerVisitor(should_decompose_)
       .RunOnModule(module, execution_threads);
 }
+
+namespace {
+
+class TopkDecomposerFactory : public HloPassFactory {
+ public:
+  absl::string_view name() const override { return "topk-decomposer"; }
+
+  absl::StatusOr<std::unique_ptr<HloPassInterface>> Create(
+      const HloPassContext&, const HloPassOptions& options) const override {
+    return std::make_unique<TopkDecomposer>(
+        options.Get<bool>("only_topk_op").value_or(false)
+            ? HloPredicateIsOp<HloOpcode::kTopK>
+            : HloPredicate());
+  }
+};
+
+const HloPassFactory* const kTopkDecomposerRegistration =
+    RegisterHloPassFactory<TopkDecomposerFactory>();
+const HloPassFactory* const kTopkRewriterRegistration =
+    RegisterHloPassFactory<DefaultHloPassFactory<TopkRewriter>>(
+        "topk-rewriter");
+
+}  // namespace
 
 }  // namespace xla

@@ -32,6 +32,7 @@ limitations under the License.
 #include "absl/strings/str_cat.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
+#include "tsl/platform/cpu_info.h"
 #include "xla/layout.h"
 #include "xla/service/compiler.h"
 #include "xla/service/computation_placer.h"
@@ -59,7 +60,6 @@ limitations under the License.
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/threadpool.h"
 #include "xla/util.h"
-#include "tsl/platform/cpu_info.h"
 
 #define EIGEN_USE_THREADS
 #include "unsupported/Eigen/CXX11/Tensor"
@@ -269,6 +269,29 @@ absl::StatusOr<std::vector<StreamPool::Ptr>> Backend::BorrowStreams(
     ptrs.push_back(std::move(ptr));
   }
   return ptrs;
+}
+
+absl::StatusOr<StreamPool::Ptr> Backend::BorrowStream(
+    int device_ordinal, se::StreamPriority priority, int locality_domain_id) {
+  if (locality_domain_id < 0) {
+    return InvalidArgument("Invalid negative locality domain id: %d",
+                           locality_domain_id);
+  }
+
+  ABSL_ASSIGN_OR_RETURN(se::StreamExecutor * executor,
+                        stream_executor(device_ordinal));
+  absl::MutexLock lock(mu_);
+  auto& domain_pools = locality_domain_stream_pools_[executor];
+  if (!domain_pools.contains(locality_domain_id)) {
+    domain_pools.emplace(
+        locality_domain_id,
+        std::make_unique<StreamPool>(
+            [executor, locality_domain_id](se::StreamPriority stream_priority) {
+              return executor->CreateStreamInLocalityDomain(locality_domain_id,
+                                                            stream_priority);
+            }));
+  }
+  return domain_pools.at(locality_domain_id)->BorrowStream(priority);
 }
 
 Backend::Backend(se::Platform* platform, std::unique_ptr<Compiler> compiler,
