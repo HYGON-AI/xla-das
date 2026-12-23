@@ -68,6 +68,9 @@ limitations under the License.
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Metadata.h"
@@ -750,6 +753,86 @@ class ScopedTempFileRemover {
   std::vector<std::string> paths_;
 };
 
+// DTK clang accepts only one- or two-operand domains, but newer LLVM can
+// emit three-operand domains. Conservatively drop all !alias.scope and
+// !noalias attachments and scope declarations before exporting IR to DTK.
+// This also discards valid alias information that DTK could otherwise use.
+void StripAliasScopesForHcu(llvm::Module* module) {
+  llvm::SmallVector<llvm::CallInst*, 8> scope_decls;
+  for (llvm::Function& function : *module) {
+    for (llvm::BasicBlock& block : function) {
+      for (llvm::Instruction& inst : block) {
+        inst.setMetadata(llvm::LLVMContext::MD_alias_scope, nullptr);
+        inst.setMetadata(llvm::LLVMContext::MD_noalias, nullptr);
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if (call == nullptr) continue;
+        llvm::Function* callee = call->getCalledFunction();
+        if (callee != nullptr &&
+            callee->getName() == "llvm.experimental.noalias.scope.decl") {
+          scope_decls.push_back(call);
+        }
+      }
+    }
+  }
+  for (llvm::CallInst* call : scope_decls) {
+    call->eraseFromParent();
+  }
+}
+
+// Widens make.buffer.rsrc NumRecords operands to i64 as HCU clang expects,
+// replacing the i32 calls that newer LLVM accepts.
+void WidenBufferRsrcNumRecordsForHcu(llvm::Module* module) {
+  llvm::SmallVector<llvm::CallInst*, 8> calls;
+  for (llvm::Function& function : *module) {
+    for (llvm::BasicBlock& block : function) {
+      for (llvm::Instruction& inst : block) {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if (call == nullptr || call->arg_size() != 4) continue;
+        llvm::Function* callee = call->getCalledFunction();
+        if (callee == nullptr ||
+            !callee->getName().starts_with("llvm.amdgcn.make.buffer.rsrc")) {
+          continue;
+        }
+        if (call->getArgOperand(2)->getType()->isIntegerTy(32)) {
+          calls.push_back(call);
+        }
+      }
+    }
+  }
+  for (llvm::CallInst* call : calls) {
+    llvm::Function* old_callee = call->getCalledFunction();
+    llvm::Type* i64_type = llvm::Type::getInt64Ty(module->getContext());
+    llvm::SmallVector<llvm::Type*, 4> param_types = {
+        call->getArgOperand(0)->getType(), call->getArgOperand(1)->getType(),
+        i64_type, call->getArgOperand(3)->getType()};
+    llvm::FunctionType* new_type = llvm::FunctionType::get(
+        old_callee->getReturnType(), param_types, /*isVarArg=*/false);
+    // The overload suffix ends with the NumRecords type; point it at i64.
+    std::string name = old_callee->getName().str();
+    const size_t suffix = name.rfind(".i32");
+    if (suffix != std::string::npos) {
+      name.replace(suffix, name.size() - suffix, ".i64");
+    }
+    llvm::FunctionCallee new_callee = module->getOrInsertFunction(name, new_type);
+    llvm::IRBuilder<> builder(call);
+    llvm::Value* num_records =
+        builder.CreateSExt(call->getArgOperand(2), i64_type);
+    llvm::CallInst* new_call = builder.CreateCall(
+        new_callee,
+        {call->getArgOperand(0), call->getArgOperand(1), num_records,
+         call->getArgOperand(3)});
+    new_call->setTailCallKind(call->getTailCallKind());
+    new_call->setDebugLoc(call->getDebugLoc());
+    if (!call->use_empty()) {
+      call->replaceAllUsesWith(new_call);
+    }
+    call->eraseFromParent();
+    if (old_callee->use_empty()) {
+      old_callee->eraseFromParent();
+    }
+  }
+}
+
 absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
     llvm::Module* module, absl::string_view gfx_version,
     int32_t optimization_level) {
@@ -820,6 +903,9 @@ absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
       function.setAttributes(updated_attributes);
     }
   }
+
+  StripAliasScopesForHcu(module);
+  WidenBufferRsrcNumRecordsForHcu(module);
 
   std::error_code error;
   {
