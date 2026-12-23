@@ -83,6 +83,22 @@ TEST(RocmComputeCapability, IsSupportedGfxVersion) {
   ASSERT_FALSE(RocmComputeCapability{"some_string"}.is_supported_gfx_version());
 }
 
+TEST(RocmComputeCapability, HcuCapabilities) {
+  for (const auto* arch : {"gfx92a", "gfx946"}) {
+    RocmComputeCapability cc{arch};
+    EXPECT_TRUE(cc.is_supported_gfx_version());
+    EXPECT_TRUE(cc.is_hcu_gfx9());
+    EXPECT_TRUE(cc.hcu_512_vgpr());
+    EXPECT_EQ(cc.threads_per_warp(), 64);
+    EXPECT_TRUE(cc.has_hipblaslt());
+    EXPECT_TRUE(cc.has_ocp_fp8_support());
+    EXPECT_TRUE(cc.has_fp8_support());
+  }
+  EXPECT_FALSE(RocmComputeCapability{"gfx92a"}.has_mx_type_support());
+  EXPECT_TRUE(RocmComputeCapability{"gfx946"}.has_mx_type_support());
+  EXPECT_FALSE(RocmComputeCapability{"gfx938"}.has_ocp_fp8_support());
+}
+
 TEST(RocmComputeCapability, Accessors) {
   // there's not much point in testing individual trivial implementations as
   // this require to put here the whole knowledge of RocmComputeCapability.
@@ -139,13 +155,6 @@ TEST(RocmComputeCapability, Accessors) {
       RocmComputeCapability{"gfx1250"}.has_packed_bf16_atomics_support());
   EXPECT_TRUE(RocmComputeCapability{"gfx1250"}.has_ocp_fp8_support());
   EXPECT_TRUE(RocmComputeCapability{"gfx1250"}.has_mx_type_support());
-
-  EXPECT_TRUE(RocmComputeCapability{"gfx92a"}.has_ocp_fp8_support());
-  EXPECT_TRUE(RocmComputeCapability{"gfx92a"}.has_fp8_support());
-  EXPECT_FALSE(RocmComputeCapability{"gfx92a"}.has_mx_type_support());
-  EXPECT_TRUE(RocmComputeCapability{"gfx946"}.has_ocp_fp8_support());
-  EXPECT_TRUE(RocmComputeCapability{"gfx946"}.has_mx_type_support());
-  EXPECT_TRUE(RocmComputeCapability{"gfx946"}.has_fp8_support());
 
   EXPECT_TRUE(RocmComputeCapability{"gfx1250"}.has_tdm_support());
   EXPECT_FALSE(RocmComputeCapability{"gfx942"}.has_tdm_support());

@@ -108,6 +108,10 @@ class TritonEmitterTest
   const stream_executor::GpuComputeCapability& GpuComputeCapability() {
     return device_description().gpu_compute_capability();
   }
+  bool IsHcuWithoutMx() {
+    const auto* cc = GpuComputeCapability().rocm_compute_capability();
+    return cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support();
+  }
   stream_executor::CudaComputeCapability GetCudaComputeCapability() {
     return device_description().cuda_compute_capability();
   }
@@ -273,9 +277,8 @@ TEST_P(TritonScaledDotGemmTest, FP8ScaledDotGetsFusedAndExecutesCorrectly) {
       cc && !cc->IsAtLeastBlackwell()) {
     GTEST_SKIP() << "Skipping test for pre-Blackwell GPUs.";
   }
-  if (auto cc = GpuComputeCapability().rocm_compute_capability();
-      cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support()) {
-    GTEST_SKIP() << "Skipping test for HCU without MX support.";
+  if (IsHcuWithoutMx()) {
+    GTEST_SKIP() << "Scaled dot requires MX support on HCU.";
   }
   constexpr absl::string_view kHloTextTemplate = R"hlo(
 HloModule FP8ScaledDotGetsFusedAndExecutesCorrectly
@@ -541,9 +544,8 @@ TEST_F(TritonScaledDotTest,
       cc && !cc->IsAtLeastHopper()) {
     GTEST_SKIP() << "Scaled dot isn't supported by Triton for pre-Hopper GPUs.";
   }
-  if (auto cc = GpuComputeCapability().rocm_compute_capability();
-      cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support()) {
-    GTEST_SKIP() << "Skipping test for HCU without MX support.";
+  if (IsHcuWithoutMx()) {
+    GTEST_SKIP() << "Scaled dot requires MX support on HCU.";
   }
   constexpr absl::string_view kHloTextTemplate = R"hlo(
 HloModule ScaledDotWithOmmittedLhsScaleGetFusedAndExecutedCorrectly
@@ -642,9 +644,8 @@ TEST_F(TritonScaledDotTest, ScaledDotWithBatchGetFusedAndExecutedCorrectly) {
       cc && !cc->IsAtLeastHopper()) {
     GTEST_SKIP() << "Scaled dot isn't supported by Triton for pre-Hopper GPUs.";
   }
-  if (auto cc = GpuComputeCapability().rocm_compute_capability();
-      cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support()) {
-    GTEST_SKIP() << "Skipping test for HCU without MX support.";
+  if (IsHcuWithoutMx()) {
+    GTEST_SKIP() << "Scaled dot requires MX support on HCU.";
   }
   constexpr absl::string_view kHloTextTemplate = R"hlo(
 HloModule ScaledDotWithBatchGetFusedAndExecutedCorrectly
@@ -694,9 +695,8 @@ TEST_F(TritonScaledDotTest, BroadcastAndReshapeGetFused) {
       cc && !cc->IsAtLeastHopper()) {
     GTEST_SKIP() << "Scaled dot isn't supported by Triton for pre-Hopper GPUs.";
   }
-  if (auto cc = GpuComputeCapability().rocm_compute_capability();
-      cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support()) {
-    GTEST_SKIP() << "Skipping test for HCU without MX support.";
+  if (IsHcuWithoutMx()) {
+    GTEST_SKIP() << "Scaled dot requires MX support on HCU.";
   }
   constexpr absl::string_view kHloTextTemplate = R"hlo(
 HloModule ScaledDotWithBatchGetFusedAndExecutedCorrectly

@@ -177,7 +177,6 @@ static void MakeLLIR(mlir::OpPassManager* pm,
   pm->addPass(
       mt::createTritonNvidiaGPUMembar({cuda_cc_as_int, final_ptx_version}));
   pm->addPass(ttng::createTritonNvidiaGPUTMemBarrierInsertionPass());
-  pm->addPass(ttng::createTritonNvidiaGPUOptimizeMBarrierArrivalsPass());
   // We could add a flag to XLA to optionally enable the following passes:
   // if "consan" in options.instrumentation_mode
   // pm->addPass(mt::instrument::createTritonInstrumentConcurrencySanitizer());

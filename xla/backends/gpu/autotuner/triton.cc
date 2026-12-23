@@ -70,6 +70,7 @@ limitations under the License.
 #include "xla/service/instruction_fusion.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
@@ -217,6 +218,10 @@ TritonBackend::GetSupportedConfigsForScaledDot(const HloInstruction* instr) {
   // The ROCm Triton backend does not support mixed FP4/FP8 scaled-dot inputs.
   const auto& gpu_cc =
       target_config().device_description.gpu_compute_capability();
+  if (const auto* cc = gpu_cc.rocm_compute_capability();
+      cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support()) {
+    return std::vector<TritonGemmConfig>();
+  }
   if (gpu_cc.IsRocm()) {
     PrimitiveType lhs_type = instr->operand(0)->shape().element_type();
     PrimitiveType rhs_type = instr->operand(1)->shape().element_type();
