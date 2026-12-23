@@ -33,11 +33,12 @@ diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Di
 diff --git a/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp b/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
 --- a/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
 +++ b/mlir/lib/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.cpp
-@@ -19,6 +19,7 @@
+@@ -19,7 +19,8 @@
  
  #include "llvm/IR/IRBuilder.h"
  #include "llvm/IR/IntrinsicsAMDGPU.h"
 +#include "llvm/IR/IntrinsicsHCU.h"
+ #include "llvm/IR/LLVMContext.h"
  #include "llvm/Support/raw_ostream.h"
  #include <cstdint>
  
@@ -112,66 +113,59 @@ diff --git a/llvm/include/llvm/Object/ELFObjectFile.h b/llvm/include/llvm/Object
 diff --git a/llvm/lib/Target/AMDGPU/GCNProcessors.td b/llvm/lib/Target/AMDGPU/GCNProcessors.td
 --- a/llvm/lib/Target/AMDGPU/GCNProcessors.td
 +++ b/llvm/lib/Target/AMDGPU/GCNProcessors.td
-@@ -188,6 +188,41 @@
-   let ArchFeatures = ArchFeaturesW64XnackSramEcc;
- }
+@@ -159,6 +159,48 @@ def GFX950 : AMDGPUProcessorModel<"gfx950", SIDPGFX950FullSpeedModel,
+   FeatureISAVersion9_5_0.Features, [9, 5, 0]
+ >;
  
 +def GFX926 : AMDGPUProcessorModel<"gfx926", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features, [9, 2, 6]> {
-+  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++  FeatureISAVersion9_4_2.Features, [9, 2, 6]
++> {
++  let SubArchSpelling = "942";
 +}
 +
 +def GFX928 : AMDGPUProcessorModel<"gfx928", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features, [9, 2, 8]> {
-+  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++  FeatureISAVersion9_4_2.Features, [9, 2, 8]
++> {
++  let SubArchSpelling = "942";
 +}
 +
 +def GFX92A : AMDGPUProcessorModel<"gfx92a", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features, [9, 2, 10]> {
-+  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++  FeatureISAVersion9_4_2.Features, [9, 2, 10]
++> {
++  let SubArchSpelling = "942";
 +}
 +
 +def GFX936 : AMDGPUProcessorModel<"gfx936", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features, [9, 3, 6]> {
-+  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++  FeatureISAVersion9_4_2.Features, [9, 3, 6]
++> {
++  let SubArchSpelling = "942";
 +}
 +
 +def GFX938 : AMDGPUProcessorModel<"gfx938", SIDPGFX942FullSpeedModel,
-+  FeatureISAVersion9_4_2.Features, [9, 3, 8]> {
-+  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++  FeatureISAVersion9_4_2.Features, [9, 3, 8]
++> {
++  let SubArchSpelling = "942";
 +}
 +
 +def GFX946 : AMDGPUProcessorModel<"gfx946", SIDPGFX950FullSpeedModel,
-+  FeatureISAVersion9_5_0.Features, [9, 4, 6]> {
-+  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++  FeatureISAVersion9_5_0.Features, [9, 4, 6]
++> {
++  let SubArchSpelling = "950";
 +}
 +
 +def GFX948 : AMDGPUProcessorModel<"gfx948", SIDPGFX950FullSpeedModel,
-+  FeatureISAVersion9_5_0.Features, [9, 4, 8]> {
-+  let ArchFeatures = ArchFeaturesW64XnackSramEcc;
++  FeatureISAVersion9_5_0.Features, [9, 4, 8]
++> {
++  let SubArchSpelling = "950";
 +}
 +
  def GFX9_GENERIC : AMDGPUProcessorModel<"gfx9-generic", SIQuarterSpeedModel,
    FeatureISAVersion9_Generic.Features, [9, 0, 0]> {
-   let ArchFeatures = ArchFeaturesW64Xnack;
+   let CoveredGPUs = [GFX900, GFX902, GFX904, GFX906, GFX909, GFX90C];
 diff --git a/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp b/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp
 --- a/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp
 +++ b/llvm/lib/Target/AMDGPU/MCTargetDesc/AMDGPUTargetStreamer.cpp
 @@ -107,6 +107,13 @@
-   case ELF::EF_AMDGPU_MACH_AMDGCN_GFX90C:  AK = GK_GFX90C;  break;
-   case ELF::EF_AMDGPU_MACH_AMDGCN_GFX942:  AK = GK_GFX942;  break;
-   case ELF::EF_AMDGPU_MACH_AMDGCN_GFX950:  AK = GK_GFX950;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX926:     AK = GK_GFX926;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX928:     AK = GK_GFX928;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX92A:     AK = GK_GFX92A;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX936:     AK = GK_GFX936;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX938:     AK = GK_GFX938;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX946:     AK = GK_GFX946;  break;
-+  case ELF::EF_HCU_MACH_AMDGCN_GFX948:     AK = GK_GFX948;  break;
-   case ELF::EF_AMDGPU_MACH_AMDGCN_GFX1010: AK = GK_GFX1010; break;
-   case ELF::EF_AMDGPU_MACH_AMDGCN_GFX1011: AK = GK_GFX1011; break;
-   case ELF::EF_AMDGPU_MACH_AMDGCN_GFX1012: AK = GK_GFX1012; break;
-@@ -202,6 +209,13 @@
    case GK_GFX90C:  return ELF::EF_AMDGPU_MACH_AMDGCN_GFX90C;
    case GK_GFX942:  return ELF::EF_AMDGPU_MACH_AMDGCN_GFX942;
    case GK_GFX950:  return ELF::EF_AMDGPU_MACH_AMDGCN_GFX950;
