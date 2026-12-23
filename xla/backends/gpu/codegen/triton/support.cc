@@ -757,12 +757,9 @@ CodegenDecision IsTritonSupportedScaledDot(
     return CodegenDecision::Forbid(
         "Scaled dot is only supported on CUDA and ROCm.");
   }
-  // HCU Triton only supports scaled-dot on architectures with MX support.
-  if (const auto* rocm_cc = gpu_version.rocm_compute_capability();
-      rocm_cc != nullptr && rocm_cc->is_hcu_gfx9() &&
-      !rocm_cc->has_mx_type_support()) {
-    return CodegenDecision::Forbid(
-        "Scaled dot is not supported on HCU without MX support.");
+  if (const auto* cc = gpu_version.rocm_compute_capability();
+      cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support()) {
+    return CodegenDecision::Forbid("Scaled dot requires MX support on HCU.");
   }
   CHECK_GE(dot.operand_count(), 4);
   PrimitiveType lhs_type = dot.operand(0)->shape().element_type();

@@ -32,6 +32,7 @@ limitations under the License.
 #include "third_party/amd/include/TritonAMDGPUToLLVM/Passes.h"
 #include "third_party/amd/include/TritonAMDGPUTransforms/Passes.h"
 #include "third_party/hcu/include/TritonHCU/Passes.h"
+#include "third_party/hcu/include/TritonHCUToLLVM/Passes.h"
 #include "triton/Conversion/TritonGPUToLLVM/Passes.h"
 #include "triton/Conversion/TritonToTritonGPU/Passes.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -150,7 +151,7 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
     pm->addPass(mlir::createTritonAMDGPUOptimizeEpilogue());
   }
   pm->addPass(
-      mlir::createTritonAMDGPUOptimizeDotOperands({rocm_cc.gfx_version()}));
+      mt::amdgpu::createTritonAMDGPUOptimizeDotOperands({rocm_cc.gfx_version()}));
   if (is_hcu) {
     pm->addPass(mlir::createTritonHCUMlsEncodingInsertion());
     pm->addPass(mt::gpu::createTritonGPURemoveLayoutConversions());
@@ -257,6 +258,9 @@ static void MakeLLIR(mlir::OpPassManager* pm,
   pm->addPass(mlir::createInlinerPass());
   pm->addPass(mlir::createConvertIndexToLLVMPass());
   pm->addPass(mt::createAllocateAMDGPUSharedMemoryPass(rocm_cc.gfx_version()));
+  if (IsHcuRocmTarget(rocm_cc)) {
+    pm->addPass(mt::HCU::createAllocateScaleBuffer());
+  }
   pm->addPass(mt::createTritonAMDGPUMembar({rocm_cc.gfx_version()}));
   pm->addPass(mt::gpu::createTritonGPUGlobalScratchAllocationPass());
   if (IsHcuRocmTarget(rocm_cc)) {

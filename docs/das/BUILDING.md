@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **xla-das** 是面向 DAS 架构的 xla 下游适配发行版，
-> 基于 [ROCm/xla](https://github.com/ROCm/xla) 的 `2508379798db4dbf0af956d12925aab2fe71cb89` 基线构建并集成 DAS 支持。
+> 基于 [ROCm/xla](https://github.com/ROCm/xla) 的 `99ce5729d244bb9ba0bf2af5f4f49bff068f4301` 基线构建并集成 DAS 支持。
 > 
 > 本项目不是 xla 官方发行版，而是基于 [ROCm/xla](https://github.com/ROCm/xla) 二次开发；ROCm xla 源自 [openxla/xla](https://github.com/openxla/xla) 二次开发。
 

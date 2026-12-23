@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -52,6 +56,7 @@ limitations under the License.
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/device_description.pb.h"
 #include "xla/stream_executor/platform.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/testing/temporary_directory.h"
@@ -166,6 +171,13 @@ class TritonBackendTest : public HloHardwareIndependentTestBase {
         backend_(&debug_options_, compiler_.get(), &target_config_,
                  &alias_info_, &mlir_context_pool_) {}
 
+  bool IsHcuWithoutMx() const {
+    const auto* cc = target_config_.device_description
+                         .gpu_compute_capability()
+                         .rocm_compute_capability();
+    return cc && cc->is_hcu_gfx9() && !cc->has_mx_type_support();
+  }
+
   DebugOptions debug_options_;
   se::Platform* platform_;
   se::StreamExecutor* stream_executor_;
@@ -222,10 +234,13 @@ TEST_F(TritonBackendTest, GetSupportedConfigsForScaledDot) {
                        ParseAndReturnVerifiedModule(kScaledDotHlo));
   HloInstruction* fusion_instr =
       module->entry_computation()->root_instruction();
-  absl::StatusOr<std::vector<std::unique_ptr<BackendConfig>>> configs =
-      backend_.GetSupportedConfigs(*fusion_instr);
-  EXPECT_THAT(configs, absl_testing::IsOk());
-  EXPECT_GT(configs.value().size(), 0);
+  ASSERT_OK_AND_ASSIGN(std::vector<std::unique_ptr<BackendConfig>> configs,
+                       backend_.GetSupportedConfigs(*fusion_instr));
+  if (IsHcuWithoutMx()) {
+    EXPECT_THAT(configs, IsEmpty());
+    return;
+  }
+  EXPECT_THAT(configs, Not(IsEmpty()));
 }
 
 TEST_F(TritonBackendTest, GetSupportedConfigsWithEstimatesForScaledDot) {
@@ -234,6 +249,10 @@ TEST_F(TritonBackendTest, GetSupportedConfigsWithEstimatesForScaledDot) {
   ASSERT_OK_AND_ASSIGN(std::vector<CodegenBackend::EstimatedConfig> configs,
                        backend_.GetSupportedConfigsWithEstimates(
                            *module->entry_computation()->root_instruction()));
+  if (IsHcuWithoutMx()) {
+    EXPECT_THAT(configs, IsEmpty());
+    return;
+  }
   ASSERT_THAT(configs, Not(IsEmpty()));
   for (const CodegenBackend::EstimatedConfig& estimated_config : configs) {
     ASSERT_NE(estimated_config.config, nullptr);
@@ -249,6 +268,10 @@ TEST_F(TritonBackendTest, GetAndApplyConfigForScaledDot) {
       module->entry_computation()->root_instruction();
   ASSERT_OK_AND_ASSIGN(std::vector<std::unique_ptr<BackendConfig>> configs,
                        backend_.GetSupportedConfigs(*fusion_instr));
+  if (IsHcuWithoutMx()) {
+    EXPECT_THAT(configs, IsEmpty());
+    return;
+  }
   ASSERT_THAT(configs, Not(IsEmpty()));
   EXPECT_THAT(backend_.ApplyConfig(*fusion_instr, *configs[0]), IsOk());
 }

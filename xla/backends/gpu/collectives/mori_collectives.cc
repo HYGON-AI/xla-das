@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2026 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,6 +16,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
+// HCU: the DTK device compiler cannot build the MORI kernels.
+#if !defined(XLA_ROCM_ENABLE_HCU) || !XLA_ROCM_ENABLE_HCU
 #include "xla/backends/gpu/collectives/mori_collectives.h"
 
 #include <cstddef>
@@ -349,3 +355,4 @@ MoriCollectives::InitializeTopology(const Topology& topology) {
 // be used as a host-side collectives library. Therefore, set priority to -100.
 XLA_COLLECTIVES_REGISTER("ROCM", "mori", -100,
                          std::make_unique<xla::gpu::MoriCollectives>());
+#endif  // !XLA_ROCM_ENABLE_HCU

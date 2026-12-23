@@ -646,6 +646,15 @@ absl::StatusOr<TritonWrapperResult> CompileTritonToLLVM(
     VerifyModule(*ll_triton_module);
   }
 
+  if (auto slots = triton_source.module()->getAttrOfType<mlir::IntegerAttr>(
+          "hcu.scale_buffer")) {
+    auto* fn = ll_triton_module->getFunction(kernel_name);
+    if (fn == nullptr) {
+      return absl::InternalError("Missing HCU kernel for scale allocation");
+    }
+    fn->addFnAttr("hcu-scale-buffer-size", absl::StrCat(slots.getInt()));
+  }
+
   // Apply ROCm-specific waves_per_eu attribute if set.
   if (gpu_cc.IsRocm() && block_level_parameters.waves_per_eu > 0) {
     if (auto* fn = ll_triton_module->getFunction(kernel_name)) {

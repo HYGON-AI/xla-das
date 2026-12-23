@@ -102,6 +102,13 @@ TEST(CompilationPipelineTest, HcuRegisterFileClass) {
   }
 }
 
+TEST(CompilationPipelineTest, AllocatesHcuScaleBuffersForMx) {
+  EXPECT_TRUE(AnyNameContains(GetRocmPassNames("gfx946", TritonHcuTuning()),
+                              "AllocateScaleBuffer"));
+  EXPECT_FALSE(AnyNameContains(GetRocmPassNames("gfx942", TritonHcuTuning()),
+                               "AllocateScaleBuffer"));
+}
+
 // Warp specialization must be requested explicitly; without the flag the HCU
 // pipeline must look exactly like it did before, so that the default path is
 // unaffected.  The HCU warp-specialization passes are not registered in the

@@ -84,7 +84,8 @@ cc_toolchain_config(
     cxx_builtin_include_directories = _LOCAL_CLANG.include_directories + [
         "%{rocm_path}/dcc/gcvm/include",
         "%{rocm_path}/include",
-        "%{hyhal_include_directory}",
+        "%{hyhal_root}/include",
+        "%{hyhal_root}/include/hydrm",
         "%{rocm_path}/llvm/include",
         "%{rocm_path}/dushmem/include",
         "%{rocm_path}/opencl/include",
@@ -129,7 +130,7 @@ cc_toolchain_config(
         "-D__DATE__=\"redacted\"",
         "-D__TIMESTAMP__=\"redacted\"",
         "-D__TIME__=\"redacted\"",
-    ] + %{hcu_profiler_compile_flags},
+    ] + %{hyhal_compile_flags},
 )
 
 filegroup(

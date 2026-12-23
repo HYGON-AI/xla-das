@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2026 The OpenXLA Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,4 +20,7 @@ limitations under the License.
 // compiled here exactly once. The host mori_communicator.cc includes the same
 // header without MORI_KERNELS_IMPL (decl-only) and links against these symbols.
 #define MORI_KERNELS_IMPL
+// HCU: the DTK device compiler cannot build the MORI kernels.
+#if !defined(XLA_ROCM_ENABLE_HCU) || !XLA_ROCM_ENABLE_HCU
 #include "xla/backends/gpu/collectives/mori_kernels.h"
+#endif  // !XLA_ROCM_ENABLE_HCU
