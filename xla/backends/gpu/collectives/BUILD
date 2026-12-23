@@ -47,6 +47,7 @@ alias(
 
 # Build target that registers all available GPU collectives implementations with
 # the collectives registry at link time.
+# HCU leaves out :mori_collectives: its device kernels need a newer compiler.
 cc_library(
     name = "gpu_collectives_plugin",
     deps = [
@@ -54,9 +55,10 @@ cc_library(
         ":loopback_collectives",
     ] + if_cuda_or_rocm_is_configured([
         ":nccl_or_rccl_collectives",
-    ]) + if_rocm_is_configured([
-        ":mori_collectives",
-    ]) + if_sycl_is_configured([
+    ]) + if_rocm_is_configured(select({
+        "//xla/pjrt/c:use_hcu": [],
+        "//conditions:default": [":mori_collectives"],
+    })) + if_sycl_is_configured([
         ":oneccl_collectives",
     ]),
 )
@@ -436,9 +438,10 @@ xla_test(
         "@com_google_googletest//:gtest_main",  # buildcleaner: keep
     ] + if_cuda_or_rocm_is_configured([
         ":nccl_or_rccl_collectives",
-    ]) + if_rocm_is_configured([
-        ":mori_collectives",
-    ]),
+    ]) + if_rocm_is_configured(select({
+        "//xla/pjrt/c:use_hcu": [],
+        "//conditions:default": [":mori_collectives"],
+    })),
 )
 
 xla_test(

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -691,6 +695,11 @@ TEST(GpuCollectivesTest, AllocatorMemoryRegistrationRegistersWithClique) {
 TEST(GpuCollectivesTest, MoriCreateCommunicatorAndAllocate) {
   ASSERT_OK_AND_ASSIGN(se::Platform * platform,
                        PlatformUtil::GetPlatform("gpu"));
+
+  // HCU device code cannot be built with the DTK compiler.
+#if XLA_ROCM_ENABLE_HCU
+  GTEST_SKIP() << "MORI is not supported on HCU";
+#endif
 
   // MORI is a ROCm-only backend; skip on any other platform.
   if (platform->Name() != "ROCM") {

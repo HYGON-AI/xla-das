@@ -1,3 +1,5 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
+
 """MORI - ROCm Modular RDMA Interface.
 
 Hermetic Bazel build of @roc_mori from a GitHub source tarball, with all
@@ -34,6 +36,8 @@ def xla_repo():
         ),
         # Top-level BUILD (exports headers-only targets and the config header).
         build_file = "//third_party/roc_mori:roc_mori.BUILD",
+        # HCU needs a wave64 constant and the legacy SDMA queue call.
+        patch_file = ["//third_party/roc_mori:hcu-adaptation.patch"],
         # Additional BUILD overlays, one per MORI sub-library we have bazelified.
         # Adding a new sub-library (e.g. src/application) is a single extra
         # entry here plus a sibling BUILD.<name> file in this directory.
