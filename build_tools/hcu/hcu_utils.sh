@@ -10,6 +10,7 @@ hcu_default_targets() {
     local targets="gfx906,gfx926,gfx928,gfx936,gfx938,gfx92a"
     # gfx946 needs both device bitcode and matching rocPRIM headers.
     if [[ -f "${dtk_dir}/amdgcn/bitcode/oclc_isa_version_946.bc" ]] &&
+        [[ -r "${dtk_dir}/include/rocprim/config.hpp" ]] &&
         grep -q 'gfx946' "${dtk_dir}/include/rocprim/config.hpp"; then
         targets+=",gfx946"
     fi

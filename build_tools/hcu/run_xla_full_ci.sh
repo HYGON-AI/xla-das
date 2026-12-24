@@ -34,10 +34,6 @@ if [[ ! -x "${HCU_CLANG}" ]]; then
     exit 1
 fi
 
-if [[ -z "${TF_ROCM_AMDGPU_TARGETS:-}" ]]; then
-    TF_ROCM_AMDGPU_TARGETS=$(bash "${SCRIPT_DIR}/hcu_utils.sh" default_targets "${DTK_DIR}")
-fi
-
 EXCLUDED_TESTS=(
 # hcu support MaxGridDim to 2147483647 but rocm just support 65535
     "GpuKernelTilingTest.ReductionInputTooLarge"
@@ -73,11 +69,21 @@ fi
 TAG_FILTERS=$(HCU_PROFILER_ENABLED="${HCU_PROFILER_ENABLED}" bash "${SCRIPT_DIR}/hcu_tag_filters.sh")
 
 TARGET_SET_ARGS=()
+TARGET_PATTERN_ARGS=()
 PASSTHROUGH_ARGS=()
-USER_TARGET_ARGS=()
 BUILD_ONLY=0
 GPU_MODE="single_gpu"
-for arg in "$@"; do
+while (($#)); do
+    arg=$1
+    shift
+    if [[ "$arg" == --repo_env || "$arg" == --action_env ]]; then
+        if (($# == 0)); then
+            echo "Missing value for $arg" >&2
+            exit 2
+        fi
+        arg+="=$1"
+        shift
+    fi
     case "$arg" in
         --build)
             BUILD_ONLY=1
@@ -102,7 +108,12 @@ for arg in "$@"; do
             TARGET_SET_ARGS+=("$arg")
             ;;
         --repo_env=TF_ROCM_AMDGPU_TARGETS=*|--action_env=TF_ROCM_AMDGPU_TARGETS=*)
-            USER_TARGET_ARGS+=("$arg")
+            # The last target list controls both configuration and compilation.
+            TF_ROCM_AMDGPU_TARGETS=${arg#*=TF_ROCM_AMDGPU_TARGETS=}
+            ;;
+        --)
+            TARGET_PATTERN_ARGS=("--" "$@")
+            break
             ;;
         *)
             PASSTHROUGH_ARGS+=("$arg")
@@ -110,13 +121,16 @@ for arg in "$@"; do
     esac
 done
 
+if [[ -z "${TF_ROCM_AMDGPU_TARGETS:-}" ]]; then
+    TF_ROCM_AMDGPU_TARGETS=$(bash "${SCRIPT_DIR}/hcu_utils.sh" default_targets "${DTK_DIR}")
+fi
+
 COMMAND_ARGS=(test --config=hcu_test)
-TARGET_PATTERN_ARGS=()
 MODE_ARGS=()
 if ((BUILD_ONLY)); then
     COMMAND_ARGS=(build)
     MODE_ARGS=(--build_tests_only)
-    if ((${#TARGET_SET_ARGS[@]})); then
+    if ((${#TARGET_SET_ARGS[@]} && !${#TARGET_PATTERN_ARGS[@]})); then
         TARGET_PATTERN_ARGS=(//xla/...)
     fi
     TARGET_SET_ARGS=()
@@ -214,7 +228,7 @@ bazel --bazelrc="${SCRIPT_DIR}/hcu_xla.bazelrc" "${COMMAND_ARGS[@]}" \
     --local_test_jobs="${LOCAL_TEST_JOBS}" \
     "${PASSTHROUGH_ARGS[@]}" \
     --repo_env=TF_ROCM_AMDGPU_TARGETS="${TF_ROCM_AMDGPU_TARGETS}" \
-    "${USER_TARGET_ARGS[@]}" \
+    --action_env=TF_ROCM_AMDGPU_TARGETS="${TF_ROCM_AMDGPU_TARGETS}" \
     --repo_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=CLANG_COMPILER_PATH="${HCU_CLANG}" \
