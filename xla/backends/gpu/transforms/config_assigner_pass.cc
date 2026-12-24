@@ -560,6 +560,10 @@ ConfigAssignerPass::CreateBackends(
     HloCostAnalysis::ShapeSizeFunction shape_size_fn, Compiler* compiler,
     se::PlatformId platform_id, tsl::thread::ThreadPool* thread_pool,
     MlirContextPool* absl_nonnull mlir_context_pool) {
+  // Avoid re-enabling all backends when filtering removes every candidate.
+  if (backend_types.empty()) {
+    return std::vector<std::unique_ptr<CodegenBackend>>{};
+  }
   auto& registry = stream_executor::PlatformObjectRegistry::GetGlobalRegistry();
   ABSL_ASSIGN_OR_RETURN(const GetCodegenBackends::Type& get_codegen_backends,
                         registry.FindObject<GetCodegenBackends>(platform_id));

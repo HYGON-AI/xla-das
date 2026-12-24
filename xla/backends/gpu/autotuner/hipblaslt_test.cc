@@ -28,6 +28,7 @@ limitations under the License.
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
@@ -392,7 +393,9 @@ TEST_F(HipblasLtFp8OutputTest, UnfusesOutputOnlyWithoutAlgorithms) {
     ASSERT_THAT(configs, testing::Not(testing::IsEmpty()));
     if (has_d_scale && absl::string_view(a_type) == "f8e5m2" &&
         !configs[0]->gemm().unfuse_fp8_output()) {
-      GTEST_SKIP() << "hipBLASLt has D-scaled algorithms for E5M2 x E4M3.";
+      LOG(INFO) << "Skipping E5M2 x E4M3 fallback because hipBLASLt supports "
+                   "D scaling.";
+      continue;
     }
     for (const std::unique_ptr<BackendConfig>& config : configs) {
       EXPECT_EQ(config->gemm().unfuse_fp8_output(), unfused);

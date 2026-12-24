@@ -152,7 +152,7 @@ RocblasBackend::GetSupportedConfigs(const HloInstruction& instr) {
                "to the default algorithm";
     return default_only_configs();
   }
-  // Cap enumerated rocBLAS algorithms to honor xla_gpu_blas_max_algorithms.
+  // Nonpositive limits intentionally keep all rocBLAS candidates for tuning.
   const int64_t max_algorithms = debug_options().xla_gpu_blas_max_algorithms();
   if (max_algorithms > 0 &&
       algorithms.size() > static_cast<size_t>(max_algorithms)) {
