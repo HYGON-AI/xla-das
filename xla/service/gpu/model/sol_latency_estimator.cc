@@ -304,7 +304,8 @@ absl::StatusOr<absl::Duration> DispatchEstimation(
 }
 
 absl::StatusOr<std::unique_ptr<CollectiveInterpolator>>
-CreateCollectiveInterpolator(int num_devices_per_host, const HloModule& module,
+CreateCollectiveInterpolator(int num_devices_per_partition,
+                             const HloModule& module,
                              const se::DeviceDescription& device_info,
                              const GpuHloCostAnalysis& analysis) {
   absl::StatusOr<HloInstructionProfileList> collective_profiles =
@@ -314,10 +315,11 @@ CreateCollectiveInterpolator(int num_devices_per_host, const HloModule& module,
                    device_info);
   std::unique_ptr<CollectiveInterpolator> collective_interpolator;
   if (collective_profiles.ok()) {
-    return CollectiveInterpolator::Create(
-        num_devices_per_host, *collective_profiles, device_info, &analysis);
+    return CollectiveInterpolator::Create(num_devices_per_partition,
+                                          *collective_profiles, device_info,
+                                          &analysis);
   }
-  return CollectiveInterpolator::Create(num_devices_per_host, device_info,
+  return CollectiveInterpolator::Create(num_devices_per_partition, device_info,
                                         &analysis);
 }
 
@@ -434,22 +436,25 @@ SolLatencyEstimator::Create(
     const HloComputation* computation,
     std::unique_ptr<GpuHloCostAnalysis> cost_analysis) {
   if (cost_analysis == nullptr) {
-    cost_analysis =
-        std::make_unique<GpuHloCostAnalysis>(GpuHloCostAnalysis::Options{
+    // Default op profile, device warp size.
+    cost_analysis = std::make_unique<GpuHloCostAnalysis>(
+        GpuHloCostAnalysis::Options{
             shape_size_function,
             /*per_second_rates=*/{},
             /*min_latencies_seconds=*/{},
             /*count_multiple_input_accesses=*/true,
-        });
+        },
+        HloOpProfiles::Singleton().GetDefaultProfile(),
+        gpu_info.threads_per_warp());
     ABSL_RETURN_IF_ERROR(computation->Accept(cost_analysis.get()));
   }
   SolGPUCostModel::Config sol_config =
       SolGPUCostModel::GetConfig(computation->parent(), gpu_info);
   ABSL_ASSIGN_OR_RETURN(
       std::unique_ptr<CollectiveInterpolator> collective_interpolator,
-      CreateCollectiveInterpolator(sol_config.gpus_per_node,
-                                   *computation->parent(), gpu_info,
-                                   *cost_analysis));
+      CreateCollectiveInterpolator(
+          GetPartitionSize(*computation->root_instruction(), sol_config),
+          *computation->parent(), gpu_info, *cost_analysis));
   ABSL_ASSIGN_OR_RETURN(
       std::unique_ptr<MatmulInterpolator> matmul_interpolator,
       CreateMatmulInterpolator(*computation->parent(), gpu_info));

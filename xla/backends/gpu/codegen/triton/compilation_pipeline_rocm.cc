@@ -26,6 +26,7 @@ limitations under the License.
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
 #include "mlir/Conversion/IndexToLLVM/IndexToLLVM.h"
+#include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
@@ -117,6 +118,12 @@ static bool is_pingpong_schedule_enabled(
   return rocm_cc.gfx9_mi300() || (rocm_cc.gfx9_mi350() && use_async_copy);
 }
 
+static bool is_async_copy_enabled(
+    const stream_executor::RocmComputeCapability& rocm_cc) {
+  // Keep this default in sync with Triton's AMD backend.
+  return rocm_cc.gfx9_mi350() || rocm_cc.gfx1250();
+}
+
 static bool is_in_thread_transpose_enabled(
     const stream_executor::RocmComputeCapability& rocm_cc) {
   return rocm_cc.gfx9_mi300();
@@ -127,7 +134,7 @@ static bool is_in_thread_transpose_enabled(
 static void MakeTTGIR(mlir::OpPassManager* pm,
                       const stream_executor::RocmComputeCapability& rocm_cc,
                       int num_warps, int num_ctas, int num_stages,
-                      const TritonHcuTuning& hcu_tuning) {
+                      int mfma_size, const TritonHcuTuning& hcu_tuning) {
   const bool is_hcu = IsHcuRocmTarget(rocm_cc);
   pm->addPass(mt::createConvertTritonToTritonGPU(
       {absl::StrCat("hip:", rocm_cc.gfx_version()), num_warps,
@@ -139,11 +146,14 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
   if (is_hcu) {
     pm->addPass(mlir::createTritonHCUAccelerateMatmul(
         {/*archGenerationName=*/rocm_cc.gfx_version(),
-         /*matrixInstructionSize=*/0, /*kPack=*/1,
+         /*matrixInstructionSize=*/mfma_size, /*kPack=*/1,
          /*mmacLayoutForce=*/-1}));
   } else {
+    mlir::TritonAMDGPUAccelerateMatmulOptions accelerate_matmul_options;
+    accelerate_matmul_options.gfxArch = rocm_cc.gfx_version();
+    accelerate_matmul_options.matrixInstructionSize = mfma_size;
     pm->addPass(
-        mlir::createTritonAMDGPUAccelerateMatmul({rocm_cc.gfx_version()}));
+        mlir::createTritonAMDGPUAccelerateMatmul(accelerate_matmul_options));
   }
   pm->addPass(mt::gpu::createTritonGPURemoveLayoutConversions());
   // The HCU backend only runs this when optimize_epilogue is set.
@@ -166,7 +176,10 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
   pm->addPass(mlir::createLoopInvariantCodeMotionPass());
   pm->addPass(mlir::createCanonicalizerPass());
 
-  bool use_async_copy = false;  // Not enabled by default.
+  // TODO(ROCm) Modify when corresponding run time flags are introduced.
+  std::string schedule_hint = "none";
+
+  bool use_async_copy = is_async_copy_enabled(rocm_cc);
   bool use_block_pingpong =
       is_pingpong_schedule_enabled(rocm_cc, use_async_copy);
 
@@ -213,7 +226,6 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
       mlir::createTritonAMDGPUCanonicalizePointers());
   pm->addPass(mlir::createCanonicalizerPass());
   if (is_hcu) {
-    // Assign named fields because useRangeAnalysis precedes bufferCacheSwizzle.
     mlir::TritonAMDGPUConvertToBufferOpsOptions buffer_opts;
     buffer_opts.gfxArch = rocm_cc.gfx_version();
     buffer_opts.allowBufferAtomics = true;
@@ -267,8 +279,8 @@ static void MakeLLIR(mlir::OpPassManager* pm,
     pm->addPass(
         mt::createConvertTritonHCUToLLVMPass(rocm_cc.gfx_version(), true));
   } else {
-    pm->addPass(
-        mt::createConvertTritonAMDGPUToLLVMPass(rocm_cc.gfx_version(), true));
+    pm->addPass(mt::createConvertTritonAMDGPUToLLVMPass(
+        rocm_cc.gfx_version(), /*ftz=*/true));
   }
   if (IsHcuRocmTarget(rocm_cc)) {
     // HCU partitions are lowered by the Triton HCU backend, not the upstream path.
@@ -287,6 +299,8 @@ static void MakeLLIR(mlir::OpPassManager* pm,
   pm->addPass(mlir::createSymbolDCEPass());
   pm->addPass(mt::createConvertBuiltinFuncToLLVMPass(rocm_cc.gfx_version(),
                                                      /*ftz=*/true));
+  // Clean up leftover unrealized_conversion_casts (see triton#10666).
+  pm->addPass(mlir::createReconcileUnrealizedCastsPass());
 
   // Add XLA custom pass to implement extern_elementwise functions
   // This must run after MLIR->LLVM conversion but before final optimizations
@@ -300,10 +314,11 @@ static void MakeLLIR(mlir::OpPassManager* pm,
 void CreateTritonRocmPipeline(
     mlir::OpPassManager* pm,
     const stream_executor::RocmComputeCapability& rocm_cc, int num_warps,
-    int num_ctas, int num_stages, const TritonHcuTuning& hcu_tuning) {
+    int num_ctas, int num_stages, int mfma_size,
+    const TritonHcuTuning& hcu_tuning) {
   const TritonHcuTuning tuning = ApplyHcuTuningEnvOverrides(hcu_tuning);
   MakeTTIR(pm, rocm_cc);
-  MakeTTGIR(pm, rocm_cc, num_warps, num_ctas, num_stages, tuning);
+  MakeTTGIR(pm, rocm_cc, num_warps, num_ctas, num_stages, mfma_size, tuning);
   MakeLLIR(pm, rocm_cc, num_stages, tuning);
 }
 

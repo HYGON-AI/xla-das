@@ -1,5 +1,4 @@
 # Copyright 2026 The OpenXLA Authors. All Rights Reserved.
-# Modified by Hygon Information Technology Co., Ltd., 2026.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 load("@bazel_skylib//lib:selects.bzl", "selects")
 load(
@@ -159,6 +160,10 @@ xla_cc_test(
 cc_library(
     name = "pjrt_c_api_megascale_extension_hdrs",
     hdrs = ["pjrt_c_api_megascale_extension.h"],
+    visibility = internal_visibility([
+        "//xla:internal",
+        "//xla/megascale:internal",
+    ]),
     deps = [
         ":pjrt_c_api_hdrs",
         ":pjrt_c_api_multi_slice_extension_hdrs",
@@ -168,6 +173,10 @@ cc_library(
 cc_library(
     name = "pjrt_c_api_multi_slice_extension_hdrs",
     hdrs = ["pjrt_c_api_multi_slice_extension.h"],
+    visibility = internal_visibility([
+        "//xla:internal",
+        "//xla/megascale:internal",
+    ]),
     deps = [":pjrt_c_api_hdrs"],
 )
 
@@ -244,7 +253,10 @@ cc_library(
     name = "pjrt_c_api_phase_compile_extension_hdrs",
     hdrs = ["pjrt_c_api_phase_compile_extension.h"],
     visibility = ["//visibility:public"],
-    deps = [":pjrt_c_api_hdrs"],
+    deps = [
+        ":pjrt_c_api_hdrs",
+        ":pjrt_c_api_layouts_extension_hdrs",
+    ],
 )
 
 cc_library(
@@ -255,19 +267,31 @@ cc_library(
     deps = [
         ":pjrt_c_api_hdrs",
         ":pjrt_c_api_helpers",
+        ":pjrt_c_api_layouts_extension_hdrs",
         ":pjrt_c_api_phase_compile_extension_hdrs",
         ":pjrt_c_api_status_utils",
         ":pjrt_c_api_wrapper_impl",
+        "//xla:util",
+        "//xla:xla_data_proto_cc",
+        "//xla/pjrt:maybe_owning_mlir_module",
+        "//xla/pjrt:mlir_to_hlo",
         "//xla/pjrt:partial_program_utils",
+        "//xla/pjrt:pjrt_client",
         "//xla/pjrt:pjrt_compiler",
         "//xla/pjrt:pjrt_executable",
+        "//xla/pjrt:pjrt_layout",
+        "//xla/pjrt:pjrt_relocatable",
         "//xla/pjrt:string_utils",
         "//xla/pjrt/proto:compile_options_proto_cc",
         "//xla/pjrt/proto:pjrt_partial_program_proto_cc",
+        "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/types:span",
+        "@llvm-project//mlir:IR",
     ],
     alwayslink = True,
 )
@@ -333,6 +357,15 @@ cc_library(
 )
 
 cc_library(
+    name = "pjrt_c_api_raw_client_hdrs",
+    hdrs = ["pjrt_c_api_raw_client.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":pjrt_c_api_hdrs",
+    ],
+)
+
+cc_library(
     name = "pjrt_c_api_raw_buffer_internal",
     srcs = ["pjrt_c_api_raw_buffer_internal.cc"],
     hdrs = ["pjrt_c_api_raw_buffer_internal.h"],
@@ -362,6 +395,7 @@ cc_library(
         "//xla/pjrt:device_event",
         "//xla/pjrt:raw_buffer",
         "//xla/pjrt/c_api_client:pjrt_c_api_client",
+        "//xla/tsl/concurrency:async_value",
         "//xla/tsl/concurrency:ref_count",
         "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/base",
@@ -401,13 +435,12 @@ cc_library(
         ":pjrt_c_api_status_utils",
         ":pjrt_c_api_xla_transform_extension_hdrs",
         "//xla/hlo/ir:hlo",
+        "//xla/service:hlo_module_config",
         "//xla/service:hlo_proto_cc",
         "//xla/service:xla_transform",
         "//xla/tsl/lib/strings:proto_serialization",
         "//xla/tsl/platform:errors",
         "//xla/tsl/platform:statusor",
-        "@com_google_absl//absl/container:flat_hash_map",
-        "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
@@ -677,7 +710,6 @@ cc_library(
         "//xla/backends/profiler/plugin:profiler_error",
         "//xla/client:local_client",
         "//xla/ffi",
-        "//xla/ffi:ffi_api",
         "//xla/ffi:ffi_interop",
         "//xla/ffi/api:c_api",
         "//xla/pjrt:pjrt_client",
@@ -931,6 +963,7 @@ cc_library(
         "//xla/service:device_assignment",
         "//xla/service:hlo_proto_cc",
         "//xla/tests:literal_test_util",
+        "//xla/tsl/platform:env",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:flat_hash_map",

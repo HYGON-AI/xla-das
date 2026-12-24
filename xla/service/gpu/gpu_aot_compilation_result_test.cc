@@ -31,9 +31,12 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "riegeli/bytes/string_reader.h"
+#include "xla/backends/gpu/codegen/gpu_kernel_spec.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
 #include "xla/backends/gpu/runtime/custom_kernel_thunk.h"
+#include "xla/backends/gpu/runtime/internable_kernel_loader_spec.pb.h"
+#include "xla/backends/gpu/runtime/kernel_spec_table.pb.h"
 #include "xla/backends/gpu/runtime/kernel_thunk.h"
 #include "xla/backends/gpu/runtime/thunk.h"
 #include "xla/backends/gpu/runtime/thunk.pb.h"
@@ -115,15 +118,17 @@ class GpuAotCompilationResultTest : public ::testing::Test {
   void* const kCudaSymbol = reinterpret_cast<void*>(0x1234567890);
 
   // Creates a dummy GpuExecutableProto, the actual values don't matter much.
+  // If `embed_hlo_module` is false, the executable is created without an HLO
+  // module, so the proto won't contain `hlo_module_with_config`.
   //
   // `num_custom_kernels` custom kernel thunks are emitted, all of them running
-  // the same kernel.
+  // the same kernel, which is what deduplication is meant to collapse.
   //
   // If `custom_kernel_specs` is not empty, it is used instead: one custom
   // kernel thunk is emitted per spec, in order, and `num_custom_kernels` is
   // ignored.
   absl::StatusOr<GpuExecutableProto> CreateGpuExecutableProto(
-      int num_custom_kernels = 1,
+      bool embed_hlo_module = true, int num_custom_kernels = 1,
       std::vector<stream_executor::KernelLoaderSpec> custom_kernel_specs = {}) {
     Thunk::ThunkInfo thunk_info;
     thunk_info.thunk_id = 123;
@@ -140,6 +145,8 @@ class GpuAotCompilationResultTest : public ::testing::Test {
         /*cluster_dim=*/std::nullopt,
         /*shmem_bytes=*/0, ::stream_executor::gpu::TmaMetadata(),
         gpu_topology.num_devices_per_host());
+    GpuKernelSpec spec{"custom_kernel_name", LaunchDimensions{},
+                       emitters::KernelArguments({}), 23};
     if (custom_kernel_specs.empty()) {
       custom_kernel_specs.assign(
           num_custom_kernels,
@@ -151,11 +158,7 @@ class GpuAotCompilationResultTest : public ::testing::Test {
     for (const stream_executor::KernelLoaderSpec& kernel_loader_spec :
          custom_kernel_specs) {
       thunk_sequence.Emplace<CustomKernelThunk>(
-          thunk_info,
-          CustomKernel{"custom_kernel_name", kernel_loader_spec,
-                       stream_executor::BlockDim(),
-                       stream_executor::ThreadDim(),
-                       /*shared_memory_bytes=*/23},
+          thunk_info, CustomKernel{spec, kernel_loader_spec},
           emitters::KernelArguments({}),
           gpu_topology.num_devices_per_process());
     }
@@ -168,7 +171,9 @@ class GpuAotCompilationResultTest : public ::testing::Test {
     hlo_module->AddEntryComputation(builder.Build(constant));
 
     GpuExecutable::Params params;
-    params.debug_module = std::move(hlo_module);
+    if (embed_hlo_module) {
+      params.debug_module = std::move(hlo_module);
+    }
     params.binary = {1, 2, 3};
     params.dnn_compiled_graphs = {{"test_dnn_compiled_graph", "test_json"}};
 
@@ -307,20 +312,6 @@ TEST_F(GpuAotCompilationResultTest, LoadExecutable) {
   EXPECT_THAT(executable_proto, EqualsProto(reference_executable));
 }
 
-TEST_F(GpuAotCompilationResultTest, GetCompiledMemoryStats) {
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
-                       CreateGpuExecutableProto());
-  ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<GpuAotCompilationResult> result,
-      GpuAotCompilationResult::FromProto(reference_executable));
-
-  ASSERT_OK_AND_ASSIGN(CompiledMemoryStats memory_stats,
-                       result->GetCompiledMemoryStats());
-  EXPECT_EQ(memory_stats.peak_memory_in_bytes, 1024);
-  EXPECT_EQ(memory_stats.serialized_buffer_assignment,
-            reference_executable.buffer_assignment().SerializeAsString());
-}
-
 // Kernels that are launched from many thunks must not end up with one cubin
 // buffer per thunk after deserialization: the stream executor identifies a
 // loaded module by the address of its cubin buffer, so every thunk with its own
@@ -345,7 +336,8 @@ TEST_F(GpuAotCompilationResultTest, LoadedExecutableSharesIdenticalCubins) {
 
   ASSERT_OK_AND_ASSIGN(
       GpuExecutableProto reference_executable,
-      CreateGpuExecutableProto(/*num_custom_kernels=*/0, std::move(specs)));
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true,
+                               /*num_custom_kernels=*/0, std::move(specs)));
   ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<GpuAotCompilationResult> result,
       GpuAotCompilationResult::FromProto(reference_executable));
@@ -367,7 +359,7 @@ TEST_F(GpuAotCompilationResultTest, LoadedExecutableSharesIdenticalCubins) {
         return;
       }
       const stream_executor::KernelLoaderSpec& spec =
-          custom_kernel_thunk->custom_kernel().kernel_spec();
+          custom_kernel_thunk->custom_kernel().kernel_loader_spec();
       ASSERT_TRUE(spec.has_cuda_cubin_in_memory())
           << "Kernel " << spec.kernel_name() << " lost its cubin payload.";
       buffers[spec.kernel_name()].push_back(
@@ -386,6 +378,133 @@ TEST_F(GpuAotCompilationResultTest, LoadedExecutableSharesIdenticalCubins) {
   EXPECT_THAT(buffers_b, Each(Eq(buffers_b.front())));
   // ...and different cubins are not merged.
   EXPECT_NE(buffers_a.front(), buffers_b.front());
+}
+
+TEST_F(GpuAotCompilationResultTest, GetCompiledMemoryStats) {
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
+                       CreateGpuExecutableProto());
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+
+  ASSERT_OK_AND_ASSIGN(CompiledMemoryStats memory_stats,
+                       result->GetCompiledMemoryStats());
+  EXPECT_EQ(memory_stats.peak_memory_in_bytes, 1024);
+  EXPECT_EQ(memory_stats.serialized_buffer_assignment,
+            reference_executable.buffer_assignment().SerializeAsString());
+}
+
+TEST_F(GpuAotCompilationResultTest, GetCompiledMemoryStatsWithoutHloModule) {
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
+                       CreateGpuExecutableProto(/*embed_hlo_module=*/false));
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+
+  ASSERT_OK_AND_ASSIGN(CompiledMemoryStats memory_stats,
+                       result->GetCompiledMemoryStats());
+  EXPECT_EQ(memory_stats.peak_memory_in_bytes, 1024);
+  // The unpadded peak can't be computed without the HLO module.
+  EXPECT_EQ(memory_stats.peak_unpadded_heap_bytes, 0);
+  EXPECT_EQ(memory_stats.serialized_buffer_assignment,
+            reference_executable.buffer_assignment().SerializeAsString());
+}
+
+TEST_F(GpuAotCompilationResultTest, GetCompiledMemoryStatsWithConfigOnly) {
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
+                       CreateGpuExecutableProto(/*embed_hlo_module=*/false));
+  reference_executable.mutable_hlo_module_with_config()
+      ->mutable_config()
+      ->set_replica_count(1);
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+
+  ASSERT_OK_AND_ASSIGN(CompiledMemoryStats memory_stats,
+                       result->GetCompiledMemoryStats());
+  EXPECT_EQ(memory_stats.peak_memory_in_bytes, 1024);
+  // The unpadded peak can't be computed without the HLO module.
+  EXPECT_EQ(memory_stats.peak_unpadded_heap_bytes, 0);
+}
+
+TEST_F(GpuAotCompilationResultTest, FromProtoWithoutHloModule) {
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
+                       CreateGpuExecutableProto(/*embed_hlo_module=*/false));
+  ASSERT_FALSE(reference_executable.has_hlo_module_with_config());
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+  EXPECT_EQ(result->optimized_module(), nullptr);
+}
+
+TEST_F(GpuAotCompilationResultTest, SerializeAndLoadWithoutHloModule) {
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
+                       CreateGpuExecutableProto(/*embed_hlo_module=*/false));
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+  ASSERT_OK_AND_ASSIGN(std::string serialized_result,
+                       result->SerializeAsString());
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> deserialized_result,
+      GpuAotCompilationResult::FromSerialized(
+          std::make_unique<riegeli::StringReader<>>(serialized_result)));
+  EXPECT_EQ(deserialized_result->optimized_module(), nullptr);
+
+  EnsureCudaSymbolIsRegistered();
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Executable> executable,
+      std::move(*deserialized_result)
+          .LoadExecutable(platform_.id(), GetDeviceDescription(),
+                          DebugOptions()));
+  EXPECT_FALSE(executable->has_module());
+
+  auto* gpu_executable = dynamic_cast<GpuExecutable*>(executable.get());
+  ASSERT_NE(gpu_executable, nullptr) << "Executable is not a GpuExecutable.";
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto executable_proto,
+                       gpu_executable->ToProto());
+  EXPECT_THAT(executable_proto, EqualsProto(reference_executable));
+}
+
+TEST_F(GpuAotCompilationResultTest, SerializeAndLoadWithConfigOnly) {
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
+                       CreateGpuExecutableProto(/*embed_hlo_module=*/false));
+  // Only the module config is present, but not the module itself.
+  HloModuleConfigProto* config =
+      reference_executable.mutable_hlo_module_with_config()->mutable_config();
+  config->set_replica_count(1);
+  config->set_num_partitions(1);
+
+  // Non-split path.
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+  EXPECT_EQ(result->optimized_module(), nullptr);
+
+  // Split path.
+  ASSERT_OK_AND_ASSIGN(std::string serialized_result,
+                       result->SerializeAsString());
+  GpuExecutableProto deserialized_executable;
+  ASSERT_OK(ReadSplitProto(
+      std::make_unique<riegeli::StringReader<>>(serialized_result),
+      deserialized_executable));
+  EXPECT_THAT(deserialized_executable, EqualsProto(reference_executable));
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> deserialized_result,
+      GpuAotCompilationResult::FromSerialized(
+          std::make_unique<riegeli::StringReader<>>(serialized_result)));
+  EXPECT_EQ(deserialized_result->optimized_module(), nullptr);
+
+  EnsureCudaSymbolIsRegistered();
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Executable> executable,
+      std::move(*deserialized_result)
+          .LoadExecutable(platform_.id(), GetDeviceDescription(),
+                          DebugOptions()));
+  EXPECT_FALSE(executable->has_module());
 }
 
 }  // namespace

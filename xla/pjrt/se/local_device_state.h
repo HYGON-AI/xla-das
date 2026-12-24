@@ -22,9 +22,9 @@ limitations under the License.
 #include <optional>
 #include <random>
 #include <stack>
+#include <utility>
 #include <vector>
 
-#include "absl/base/call_once.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/functional/any_invocable.h"
@@ -107,6 +107,9 @@ class LocalDeviceState {
     int num_device_to_device_streams = 1;
   };
 
+  using DeviceErrorCallback =
+      absl::AnyInvocable<void(const absl::Status& status) const>;
+
   // `device_ordinal` is the logical local device ordinal (returned by
   // `local_device_id()`), and it's used to look up an addressable device local
   // to a given client. If it is not set (-1 by default), the device's logical
@@ -120,7 +123,8 @@ class LocalDeviceState {
                    bool allow_event_reuse, bool use_callback_stream,
                    int device_ordinal = -1,
                    std::optional<StreamOptions> stream_options = std::nullopt,
-                   bool schedule_async = false);
+                   bool schedule_async = false,
+                   DeviceErrorCallback device_error_callback = nullptr);
   virtual ~LocalDeviceState();
 
   se::StreamExecutor* executor() const { return executor_; }
@@ -214,12 +218,6 @@ class LocalDeviceState {
         nullptr, "ThenRelease");
   }
 
-  // Returns a single-threaded runner on which chunked staged host-to-device
-  // transfers (used under GPU Confidential Computing) issue their copies, so
-  // at most one staged transfer at a time issues copies to this device's
-  // `host_to_device_stream()`. Created on first use.
-  AsyncWorkRunner* staged_host_to_device_runner();
-
   std::optional<Semaphore>& compute_semaphore() { return compute_semaphore_; }
 
   // Whether to allow deleting a buffer before the operation fulfilling the
@@ -228,9 +226,15 @@ class LocalDeviceState {
     return allow_delete_before_fulfill_;
   }
 
+  // Whether a D2D copy waits on the host for events from other devices instead
+  // of making its stream wait on them.
+  bool host_wait_cross_device_copies() const {
+    return host_wait_cross_device_copies_;
+  }
+
   absl::Status AllocateAndRecordEvent(
-      AsyncWorkRunner* async_work_runner, BufferSequencingEventRef event,
-      se::Stream* stream, absl::string_view tag = "AllocateAndRecordEvent",
+      BufferSequencingEventRef event, se::Stream* stream,
+      absl::string_view tag = "AllocateAndRecordEvent",
       absl::AnyInvocable<void() &&> cleanup = {});
 
   size_t GetNextComputeStreamSyncPoint() {
@@ -243,6 +247,10 @@ class LocalDeviceState {
   absl::StatusOr<BufferSequencingEventRef> GetEventForComputeStreamSyncPoint(
       size_t sync_point, AsyncWorkRunner* async_work_runner,
       bool nullptr_if_past = false);
+
+  const DeviceErrorCallback& device_error_callback() const {
+    return device_error_callback_;
+  }
 
  private:
   absl::Status SynchronizeAllActivity();
@@ -281,9 +289,6 @@ class LocalDeviceState {
   std::stack<std::unique_ptr<se::Stream>> usage_stream_pool_
       ABSL_GUARDED_BY(stream_pool_mu_);
 
-  absl::once_flag staged_host_to_device_runner_once_;
-  std::unique_ptr<AsyncWorkRunner> staged_host_to_device_runner_;
-
   // Callback map pairs callback stream with a device stream and is used for
   // running short host-side callbacks after device side events, without
   // preventing the device-side stream from doing useful work.
@@ -309,10 +314,12 @@ class LocalDeviceState {
   std::unique_ptr<WorkerThread> cleanup_thread_;
 
   bool allow_delete_before_fulfill_ = true;
+  bool host_wait_cross_device_copies_ = false;
 
   std::atomic<size_t> next_compute_stream_sync_point_{0};
   size_t base_compute_event_sequence_id_ ABSL_GUARDED_BY(mu_) = 0;
   std::deque<BufferSequencingEventRef> compute_events_ ABSL_GUARDED_BY(mu_);
+  const DeviceErrorCallback device_error_callback_;
 };
 
 }  // namespace xla

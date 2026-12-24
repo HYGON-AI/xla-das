@@ -1,7 +1,7 @@
-diff --git a/third_party/xbyak/xbyak_util.h b/third_party/xbyak/xbyak_util.h
---- a/third_party/xbyak/xbyak_util.h
-+++ b/third_party/xbyak/xbyak_util.h
-@@ -441,7 +441,9 @@ public:
+diff --git a/third_party/xbyak/xbyak/xbyak_util.h b/third_party/xbyak/xbyak/xbyak_util.h
+--- a/third_party/xbyak/xbyak/xbyak_util.h
++++ b/third_party/xbyak/xbyak/xbyak_util.h
+@@ -475,7 +475,9 @@ public:
  	uint32_t getNumCores(CpuTopologyLevel level) const {
  		switch (level) {
  		case SmtLevel: return numCores_[level - 1];

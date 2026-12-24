@@ -1,1 +1,70 @@
 Auto generated patch. Do not edit or delete it, even if empty.
+diff -ruN --strip-trailing-cr a/clang/lib/Interpreter/DeviceOffload.cpp b/clang/lib/Interpreter/DeviceOffload.cpp
+--- a/clang/lib/Interpreter/DeviceOffload.cpp
++++ b/clang/lib/Interpreter/DeviceOffload.cpp
+@@ -64,6 +64,7 @@
+   auto &PTU = PTUs.back();
+ 
+   CodeGenOptions CodeGenOptsForObj = DeviceCI.getCodeGenOpts();
++  CodeGenOptsForObj.DisableLLVMPasses = true;
+ 
+   ObjectContent.clear();
+   auto ObjOS = std::make_unique<llvm::raw_svector_ostream>(ObjectContent);
+diff -ruN --strip-trailing-cr a/clang/lib/Interpreter/Interpreter.cpp b/clang/lib/Interpreter/Interpreter.cpp
+--- a/clang/lib/Interpreter/Interpreter.cpp
++++ b/clang/lib/Interpreter/Interpreter.cpp
+@@ -406,11 +406,9 @@
+         "Detecting the device vendor is not supported yet.",
+         llvm::inconvertibleErrorCode());
+ 
+-  constexpr size_t NumDriverArgs = 6;
+-
+   const bool HipEnabled = Type == OffloadType::HIP;
+   std::vector<const char *> Argv;
+-  Argv.reserve(NumDriverArgs + UserArgs.size());
++  Argv.reserve(5 + 4 + UserArgs.size());
+   Argv.push_back(HipEnabled ? "-xhip" : "-xcuda");
+   Argv.push_back(device ? "--cuda-device-only" : "--cuda-host-only");
+ 
+@@ -432,11 +430,6 @@
+   std::string CUIDArg = "-cuid=" + OffloadCUID;
+   Argv.push_back(CUIDArg.c_str());
+ 
+-  // Unoptimized HIP kernels request hostcall support, which needs PCIe atomics
+-  // and fails to dispatch without them. A -O in UserArgs comes later and wins.
+-  if (device && HipEnabled)
+-    Argv.push_back("-O3");
+-
+   llvm::append_range(Argv, UserArgs);
+ 
+   std::string TT = TargetTriple ? *TargetTriple : llvm::sys::getProcessTriple();
+diff -ruN --strip-trailing-cr a/clang/unittests/Interpreter/DeviceOffloadTest.cpp b/clang/unittests/Interpreter/DeviceOffloadTest.cpp
+--- a/clang/unittests/Interpreter/DeviceOffloadTest.cpp
++++ b/clang/unittests/Interpreter/DeviceOffloadTest.cpp
+@@ -142,26 +142,6 @@
+       llvm::FailedWithMessage("Multiple device architectures are not "
+                               "supported. Pass a single --offload-arch"));
+ }
+-
+-TEST(DeviceOffloadBuilderTest, HIPDeviceDefaultsToO3) {
+-  IncrementalCompilerBuilder CB;
+-  CB.SetCompilerArgs({"--offload-arch=gfx1100", "-nogpulib", "-nogpuinc"});
+-  auto DeviceCI = CB.CreateDevice(OffloadType::HIP);
+-  ASSERT_THAT_EXPECTED(DeviceCI, llvm::Succeeded());
+-  EXPECT_EQ((*DeviceCI)->getCodeGenOpts().OptimizationLevel, 3u);
+-  auto HostCI = CB.CreateHost(OffloadType::HIP);
+-  ASSERT_THAT_EXPECTED(HostCI, llvm::Succeeded());
+-  EXPECT_EQ((*HostCI)->getCodeGenOpts().OptimizationLevel, 0u);
+-}
+-
+-TEST(DeviceOffloadBuilderTest, UserOptLevelOverridesHIPDeviceDefault) {
+-  IncrementalCompilerBuilder CB;
+-  CB.SetCompilerArgs(
+-      {"--offload-arch=gfx1100", "-nogpulib", "-nogpuinc", "-O1"});
+-  auto DeviceCI = CB.CreateDevice(OffloadType::HIP);
+-  ASSERT_THAT_EXPECTED(DeviceCI, llvm::Succeeded());
+-  EXPECT_EQ((*DeviceCI)->getCodeGenOpts().OptimizationLevel, 1u);
+-}
+ 
+ TEST_F(DeviceOffloadHIPTest, DeviceObjectIsGenerated) {
+   IncrementalCompilerBuilder CB;

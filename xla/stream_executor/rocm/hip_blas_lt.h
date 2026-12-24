@@ -23,7 +23,6 @@ limitations under the License.
 #include <cstdint>
 #include <optional>
 #include <utility>
-
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
@@ -42,7 +41,6 @@ limitations under the License.
 
 namespace hipblaslt_ext {
 class GroupedGemm;
-struct UserArguments;
 }  // namespace hipblaslt_ext
 
 namespace stream_executor {
@@ -82,6 +80,7 @@ class BlasLt : public gpu::BlasLt {
     hipblasComputeType_t compute_type() const { return compute_type_; }
     hipDataType scale_type() const { return datatype_; }
     bool has_bias_epilogue() const { return has_bias_epilogue_; }
+    bool has_aux_epilogue() const { return has_aux_epilogue_; }
     gpu::ScaleMode scale_mode() const { return scale_mode_; }
     hipblasPointerMode_t pointer_mode() const {
       return HIPBLAS_POINTER_MODE_HOST;
@@ -90,18 +89,20 @@ class BlasLt : public gpu::BlasLt {
 
    private:
     MatmulDesc(hipblasLtMatmulDesc_t handle, hipblasComputeType_t compute_type,
-               hipDataType datatype, bool bias_epilogue,
+               hipDataType datatype, bool bias_epilogue, bool aux_epilogue,
                gpu::ScaleMode scale_mode)
         : handle_(handle, hipblasLtMatmulDescDestroy),
           compute_type_(compute_type),
           datatype_(datatype),
           has_bias_epilogue_(bias_epilogue),
+          has_aux_epilogue_(aux_epilogue),
           scale_mode_(scale_mode) {}
 
     Owned<hipblasLtMatmulDesc_t> handle_;
     hipblasComputeType_t compute_type_;
     hipDataType datatype_;
     bool has_bias_epilogue_;
+    bool has_aux_epilogue_;
     gpu::ScaleMode scale_mode_;
   };
 
@@ -191,12 +192,26 @@ class BlasLt : public gpu::BlasLt {
     }
 
    private:
+    // Transposes, data types and compute type shared by all GEMMs in the
+    // group, kept here rather than read back from hipblaslt_ext::GroupedGemm,
+    // whose getter returns a std::vector.
+    struct ProblemType {
+      hipblasOperation_t op_a;
+      hipblasOperation_t op_b;
+      hipDataType type_a;
+      hipDataType type_b;
+      hipDataType type_c;
+      hipDataType type_d;
+      hipblasComputeType_t compute_type;
+    };
+
     absl::Status DoInitialize(blas::ComputationType compute_type,
                               Epilogue epilogue);
 
     const BlasLt& blas_lt_;
     gpu::GroupedGemmConfig cfg_;
     Epilogue epilogue_ = Epilogue::kDefault;
+    ProblemType problem_type_{};
     std::unique_ptr<hipblaslt_ext::GroupedGemm> grouped_gemm_;
     mutable std::optional<hipblasLtMatmulAlgo_t> algorithm_;
     mutable bool algorithm_dirty_ = false;
@@ -243,8 +258,8 @@ class BlasLt : public gpu::BlasLt {
 
   absl::Status Init() override;
 
-  absl::StatusOr<MatmulPlanPtr> GetMatmulPlan(
-      const gpu::GemmConfig& cfg, Epilogue epilogue) const override;
+  absl::StatusOr<MatmulPlanPtr> GetMatmulPlan(const gpu::GemmConfig& cfg,
+                                              Epilogue epilogue) const override;
 
   absl::StatusOr<MatmulPlanPtr> GetMatmulPlan(const gpu::GroupedGemmConfig& cfg,
                                               Epilogue epilogue) const override;

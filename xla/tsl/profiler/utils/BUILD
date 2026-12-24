@@ -284,6 +284,7 @@ tsl_cc_test(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
         "@com_google_googletest//:gtest_main",
+        "@com_google_protobuf//:arena",
         "@tsl//tsl/profiler/protobuf:xplane_proto_cc",
     ],
 )
@@ -501,6 +502,7 @@ tsl_cc_test(
         ":xplane_builder",
         ":xplane_schema",
         ":xplane_test_utils",
+        ":xplane_utils",
         ":xplane_visitor",
         "//xla/tsl/platform:test",
         "@com_google_googletest//:gtest_main",

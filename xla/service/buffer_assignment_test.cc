@@ -21,6 +21,7 @@ limitations under the License.
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,7 @@ limitations under the License.
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "xla/comparison_util.h"
@@ -53,6 +55,7 @@ limitations under the License.
 #include "xla/hlo/testlib/test_helpers.h"
 #include "xla/hlo/transforms/simplifiers/flatten_call_graph.h"
 #include "xla/hlo/transforms/simplifiers/hlo_memory_scheduler.h"
+#include "xla/layout.h"
 #include "xla/literal.h"
 #include "xla/literal_util.h"
 #include "xla/service/buffer_assignment.pb.h"
@@ -301,6 +304,109 @@ class BufferAssignmentTest : public HloHardwareIndependentTestBase {
                [alignment](LogicalBuffer::Color) { return alignment; },
                std::move(opts))
         .value();
+  }
+
+  struct WhilePhiRemapTestModule {
+    std::unique_ptr<VerifiedHloModule> module;
+    HloComputation* entry;
+    HloComputation* body_computation;
+    HloInstruction* data;
+    HloInstruction* negate;
+    HloInstruction* body_param;
+    HloInstruction* body_data;
+    HloInstruction* body_data_increment;
+    HloInstruction* body_data_next;
+    HloInstruction* body_root;
+    HloInstruction* while_op;
+  };
+
+  WhilePhiRemapTestModule BuildWhilePhiRemapTestModule() {
+    auto module = CreateNewVerifiedModule();
+    Shape f32vec10_color1 = ShapeUtil::MakeShapeWithDenseLayout(
+        F32, {10}, {0}, /*tiles=*/{}, /*tail_padding_alignment_in_elements=*/1,
+        /*element_size_in_bits=*/0, /*memory_space=*/1);
+    Shape t_s32_f32v10_color1 =
+        ShapeUtil::MakeTupleShape({s32_, f32vec10_color1});
+
+    auto cond_builder = HloComputation::Builder("WhileCond");
+    HloInstruction* cond_param = cond_builder.AddInstruction(
+        HloInstruction::CreateParameter(0, t_s32_f32v10_color1, "cond_param"));
+    HloInstruction* cond_iter = cond_builder.AddInstruction(
+        HloInstruction::CreateGetTupleElement(s32_, cond_param, 0));
+    HloInstruction* cond_limit = cond_builder.AddInstruction(
+        HloInstruction::CreateConstant(LiteralUtil::CreateR0<int>(50)));
+    cond_builder.AddInstruction(
+        HloInstruction::CreateCompare(ShapeUtil::MakeShape(PRED, {}), cond_iter,
+                                      cond_limit, ComparisonDirection::kLt));
+    HloComputation* cond_computation =
+        module->AddEmbeddedComputation(cond_builder.Build());
+
+    auto body_builder = HloComputation::Builder("WhileBody");
+    HloInstruction* body_param = body_builder.AddInstruction(
+        HloInstruction::CreateParameter(0, t_s32_f32v10_color1, "body_param"));
+    HloInstruction* body_iter = body_builder.AddInstruction(
+        HloInstruction::CreateGetTupleElement(s32_, body_param, 0));
+    HloInstruction* body_data = body_builder.AddInstruction(
+        HloInstruction::CreateGetTupleElement(f32vec10_color1, body_param, 1));
+    HloInstruction* body_data_increment = body_builder.AddInstruction(
+        HloInstruction::CreateConstant(LiteralUtil::CreateR1<float>(
+            {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f})));
+    HloInstruction* body_data_next =
+        body_builder.AddInstruction(HloInstruction::CreateBinary(
+            f32vec10_color1, HloOpcode::kAdd, body_data, body_data_increment));
+    HloInstruction* body_iter_increment = body_builder.AddInstruction(
+        HloInstruction::CreateConstant(LiteralUtil::CreateR0<int>(1)));
+    HloInstruction* body_iter_next =
+        body_builder.AddInstruction(HloInstruction::CreateBinary(
+            s32_, HloOpcode::kAdd, body_iter, body_iter_increment));
+    HloInstruction* body_root = body_builder.AddInstruction(
+        HloInstruction::CreateTuple({body_iter_next, body_data_next}));
+    HloComputation* body_computation =
+        module->AddEmbeddedComputation(body_builder.Build());
+
+    auto builder = HloComputation::Builder(TestName());
+    HloInstruction* iter = builder.AddInstruction(
+        HloInstruction::CreateParameter(0, s32_, "param_iter"));
+    HloInstruction* data = builder.AddInstruction(
+        HloInstruction::CreateParameter(1, f32vec10_, "param_data"));
+    HloInstruction* negate = builder.AddInstruction(
+        HloInstruction::CreateUnary(f32vec10_color1, HloOpcode::kNegate, data));
+    HloInstruction* tuple =
+        builder.AddInstruction(HloInstruction::CreateTuple({iter, negate}));
+    HloInstruction* while_op =
+        builder.AddInstruction(HloInstruction::CreateWhile(
+            t_s32_f32v10_color1, cond_computation, body_computation, tuple));
+    HloInstruction* while_data = builder.AddInstruction(
+        HloInstruction::CreateGetTupleElement(f32vec10_color1, while_op, 1));
+    builder.AddInstruction(HloInstruction::CreateBinary(
+        f32vec10_, HloOpcode::kAdd, while_data, data));
+    HloComputation* entry = module->AddEntryComputation(builder.Build());
+    return WhilePhiRemapTestModule{std::move(module),
+                                   entry,
+                                   body_computation,
+                                   data,
+                                   negate,
+                                   body_param,
+                                   body_data,
+                                   body_data_increment,
+                                   body_data_next,
+                                   body_root,
+                                   while_op};
+  }
+
+  static void AddHeapTraceEvent(
+      PresetAssignments::AssignmentInformation* info,
+      HeapSimulatorTrace::Event::Kind kind, int64_t buffer_id,
+      const HloInstruction* instr,
+      std::optional<int64_t> canonical_id = std::nullopt) {
+    HeapSimulatorTrace::Event* event = info->heap_simulator_trace.add_events();
+    event->set_kind(kind);
+    event->set_buffer_id(buffer_id);
+    event->set_computation_name(std::string(instr->parent()->name()));
+    event->set_instruction_name(std::string(instr->name()));
+    if (canonical_id.has_value()) {
+      event->set_share_with_canonical_id(*canonical_id);
+    }
   }
 
   std::unique_ptr<BufferAssignment> RunBufferAssignmentWithIsolationOptions(
@@ -1014,6 +1120,181 @@ TEST_F(BufferAssignmentTest, OOMFallbackStrategySelection) {
   EXPECT_EQ(none_fits->GetStats().total_allocation_bytes, 288);
 }
 
+// With the fallback, FAST_MERGE first falls back to FAST_SPLIT, and then the
+// algorithms that may use more memory than BEST_OF_SPATIAL_TEMPORAL fall back
+// to SPATIAL and then TEMPORAL, skipping the strategies already tried. So only
+// SPATIAL for the computations without a sequential ordering, with DEFAULT or
+// BEST_OF_SPATIAL_TEMPORAL for the others, has no fallback.
+TEST_F(BufferAssignmentTest, OOMFallbackStrategiesDependOnAlgorithms) {
+  auto builder = HloComputation::Builder(TestName());
+  auto param = builder.AddInstruction(
+      HloInstruction::CreateParameter(0, f32vec4_, "param"));
+  builder.AddInstruction(
+      HloInstruction::CreateBinary(f32vec4_, HloOpcode::kAdd, param, param));
+  auto module = CreateNewVerifiedModule();
+  module->AddEntryComputation(builder.Build());
+
+  using NonSequentialAlgorithm =
+      buffer_assignment::AssignmentAlgorithmForComputationsWithoutOrderingProto;
+  using SequentialAlgorithm = buffer_assignment::BufferAssignmentAlgorithmProto;
+  // Returns the number of evaluated strategies. The limit is below the safety
+  // margin, so no strategy fits, and the module has a single color, so the
+  // limit is queried once per evaluated strategy.
+  auto count_strategies = [&](NonSequentialAlgorithm::Value non_sequential,
+                              SequentialAlgorithm::Value sequential) {
+    BufferAssigner::Options opts;
+    opts.enable_fallback = true;
+    opts.assignment_algorithm_for_computations_without_ordering =
+        non_sequential;
+    opts.buffer_assignment_algorithm = sequential;
+    int num_strategies = 0;
+    opts.color_memory_limit = [&](LogicalBuffer::Color) -> int64_t {
+      ++num_strategies;
+      return 1;
+    };
+    EXPECT_THAT(
+        BufferAssigner::Run(
+            module.get(), std::make_unique<DependencyHloOrdering>(module.get()),
+            &BufferSizeBytes, &alias_info_,
+            [](LogicalBuffer::Color) { return 1; }, std::move(opts)),
+        ::absl_testing::IsOk());
+    return num_strategies;
+  };
+
+  struct TestCase {
+    SequentialAlgorithm::Value sequential;
+    // With SPATIAL and FAST_MERGE for the computations without a sequential
+    // ordering.
+    int num_strategies_with_spatial;
+    int num_strategies_with_fast_merge;
+  };
+  for (const TestCase& test_case : std::vector<TestCase>{
+           {SequentialAlgorithm::FAST_MERGE, 4, 4},
+           {SequentialAlgorithm::FAST_SPLIT, 3, 3},
+           {SequentialAlgorithm::TEMPORAL, 2, 3},
+           {SequentialAlgorithm::SPATIAL, 2, 3},
+           {SequentialAlgorithm::DEFAULT, 1, 2},
+           {SequentialAlgorithm::BEST_OF_SPATIAL_TEMPORAL, 1, 2}}) {
+    SCOPED_TRACE(SequentialAlgorithm::Value_Name(test_case.sequential));
+    EXPECT_EQ(
+        count_strategies(NonSequentialAlgorithm::SPATIAL, test_case.sequential),
+        test_case.num_strategies_with_spatial);
+    EXPECT_EQ(count_strategies(NonSequentialAlgorithm::FAST_MERGE,
+                               test_case.sequential),
+              test_case.num_strategies_with_fast_merge);
+  }
+}
+
+// The DEFAULT fallback algorithm tries SPATIAL and then TEMPORAL. TEMPORAL is
+// skipped if SPATIAL fits, and otherwise the better of the two is kept, as with
+// BEST_OF_SPATIAL_TEMPORAL.
+TEST_F(BufferAssignmentTest, OOMFallbackTriesSpatialThenTemporal) {
+  // Live ranges (positions in the sequence below) and sizes of the large temp
+  // buffers:
+  //   w:   [1, 5],   800B
+  //   a:   [2, 3],  1600B
+  //   mid: [4, 7],  1200B
+  //   big: [6, 10], 2000B
+  // SPATIAL packs the largest buffers first, so `w` does not fit into the gap
+  // between `a` and `mid` and is placed on top of them. TEMPORAL packs the
+  // long-lived `big` and `w` first and needs less memory.
+  const char* const kHloText = R"(
+HloModule OOMFallbackTriesSpatialThenTemporal
+
+add {
+  x = f32[] parameter(0)
+  y = f32[] parameter(1)
+  ROOT r = f32[] add(x, y)
+}
+
+ENTRY entry {
+  p = f32[] parameter(0)
+  w = f32[200] broadcast(p), dimensions={}
+  a = f32[400] broadcast(p), dimensions={}
+  a_sum = f32[] reduce(a, p), dimensions={0}, to_apply=add
+  mid = f32[300] broadcast(a_sum), dimensions={}
+  w_sum = f32[] reduce(w, p), dimensions={0}, to_apply=add
+  big = f32[500] broadcast(w_sum), dimensions={}
+  mid_sum = f32[] reduce(mid, p), dimensions={0}, to_apply=add
+  f1 = f32[] add(mid_sum, mid_sum)
+  f2 = f32[] add(f1, f1)
+  ROOT big_sum = f32[] reduce(big, f2), dimensions={0}, to_apply=add
+}
+)";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(kHloText));
+  std::vector<HloInstruction*> sequence;
+  for (const char* name : {"p", "w", "a", "a_sum", "mid", "w_sum", "big",
+                           "mid_sum", "f1", "f2", "big_sum"}) {
+    sequence.push_back(FindInstruction(module.get(), name));
+  }
+  HloSchedule schedule(module.get());
+  schedule.set_sequence(module->entry_computation(), sequence);
+  ASSERT_OK(schedule.Update());
+  const HloInstruction* big = FindInstruction(module.get(), "big");
+
+  using SequentialAlgorithm = buffer_assignment::BufferAssignmentAlgorithmProto;
+  struct Result {
+    int64_t temp_allocation_size;
+    int num_strategies;
+  };
+  // Runs buffer assignment with `limit` bytes on top of the safety margin and
+  // returns the size of the temp allocation and the number of evaluated
+  // strategies. The module has a single color, so the limit is queried once
+  // per evaluated strategy.
+  auto run = [&](SequentialAlgorithm::Value sequential, bool enable_fallback,
+                 int64_t limit) {
+    constexpr int64_t kSafetyMargin = int64_t{5} << 29;
+    BufferAssigner::Options opts;
+    opts.allocate_buffers_for_constants = true;
+    opts.enable_fallback = enable_fallback;
+    opts.buffer_assignment_algorithm = sequential;
+    int num_strategies = 0;
+    opts.color_memory_limit = [&](LogicalBuffer::Color) -> int64_t {
+      ++num_strategies;
+      return kSafetyMargin + limit;
+    };
+    absl::StatusOr<std::unique_ptr<BufferAssignment>> assignment =
+        BufferAssigner::Run(
+            module.get(), std::make_unique<SequentialHloOrdering>(schedule),
+            &BufferSizeBytes, &alias_info_,
+            [](LogicalBuffer::Color) { return 1; }, std::move(opts));
+    CHECK_OK(assignment.status());
+    const BufferAllocation& allocation =
+        GetTopLevelAllocation(**assignment, big);
+    EXPECT_TRUE(allocation.IsPreallocatedTempBuffer());
+    return Result{allocation.size(), num_strategies};
+  };
+
+  constexpr int64_t kNoLimit = 0;
+  const int64_t spatial_size =
+      run(SequentialAlgorithm::SPATIAL, /*enable_fallback=*/false, kNoLimit)
+          .temp_allocation_size;
+  const int64_t temporal_size =
+      run(SequentialAlgorithm::TEMPORAL, /*enable_fallback=*/false, kNoLimit)
+          .temp_allocation_size;
+  // The test is only meaningful if the two packing strategies differ.
+  ASSERT_LT(temporal_size, spatial_size);
+
+  // SPATIAL fits: TEMPORAL is not tried.
+  Result spatial_fits = run(SequentialAlgorithm::SPATIAL,
+                            /*enable_fallback=*/true, /*limit=*/1000000);
+  EXPECT_EQ(spatial_fits.num_strategies, 1);
+  EXPECT_EQ(spatial_fits.temp_allocation_size, spatial_size);
+
+  // SPATIAL exceeds the limit: TEMPORAL is tried and kept.
+  Result spatial_exceeds = run(SequentialAlgorithm::SPATIAL,
+                               /*enable_fallback=*/true, /*limit=*/1);
+  EXPECT_EQ(spatial_exceeds.num_strategies, 2);
+  EXPECT_EQ(spatial_exceeds.temp_allocation_size, temporal_size);
+
+  // TEMPORAL exceeds the limit: SPATIAL is tried, but TEMPORAL is kept since it
+  // uses less memory.
+  Result temporal_exceeds = run(SequentialAlgorithm::TEMPORAL,
+                                /*enable_fallback=*/true, /*limit=*/1);
+  EXPECT_EQ(temporal_exceeds.num_strategies, 2);
+  EXPECT_EQ(temporal_exceeds.temp_allocation_size, temporal_size);
+}
+
 // Verifies that clearing and restoring the allocations of one color from a
 // snapshot leaves the other colors untouched and keeps the indices consistent.
 TEST_F(BufferAssignmentTest, RestoreStateForColorsOnlyReplacesGivenColors) {
@@ -1289,6 +1570,82 @@ ENTRY main {
   EXPECT_EQ(neg_2_buffer.index(), neg_1_buffer.index());
 }
 
+TEST_F(BufferAssignmentTest, AliasedParamNotReusedForTempWhenDisabled) {
+  // Verifies that when `allow_reusing_aliased_entry_params_for_temp` is false,
+  // an entry parameter aliased with an output still shares its allocation with
+  // that output, but intermediate temporary values (`neg1`, which consumes `p0`
+  // directly, and `temp_p1` and `sum`, whose live ranges fall between `p0`'s
+  // last use and `out`'s definition) cannot reuse the aliased parameter's
+  // allocation.
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true, input_output_alias={ {}: (0, {}, must-alias) }
+
+ENTRY main {
+  p0 = f32[100]{0} parameter(0)
+  p1 = f32[100]{0} parameter(1)
+  neg1 = f32[100]{0} negate(p0)
+  temp_p1 = f32[100]{0} negate(p1), control-predecessors={neg1}
+  sum = f32[100]{0} add(neg1, temp_p1)
+  ROOT out = f32[100]{0} negate(sum)
+}
+)";
+
+  for (bool use_sequential_ordering : {false, true}) {
+    for (auto algo :
+         {buffer_assignment::BufferAssignmentAlgorithmProto::DEFAULT,
+          buffer_assignment::BufferAssignmentAlgorithmProto::FAST_MERGE}) {
+      ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+      HloInstruction* p0 = FindInstruction(module.get(), "p0");
+      HloInstruction* neg1 = FindInstruction(module.get(), "neg1");
+      HloInstruction* temp_p1 = FindInstruction(module.get(), "temp_p1");
+      HloInstruction* sum = FindInstruction(module.get(), "sum");
+      HloInstruction* out = FindInstruction(module.get(), "out");
+
+      BufferAssigner::Options opts;
+      opts.allocate_buffers_for_constants = true;
+      opts.allow_reusing_aliased_entry_params_for_temp = false;
+      opts.buffer_assignment_algorithm = algo;
+      opts.assignment_algorithm_for_computations_without_ordering =
+          algo == buffer_assignment::BufferAssignmentAlgorithmProto::FAST_MERGE
+              ? buffer_assignment::
+                    AssignmentAlgorithmForComputationsWithoutOrderingProto::
+                        FAST_MERGE
+              : buffer_assignment::
+                    AssignmentAlgorithmForComputationsWithoutOrderingProto::
+                        SPATIAL;
+
+      std::unique_ptr<HloOrdering> ordering =
+          use_sequential_ordering
+              ? std::unique_ptr<HloOrdering>(
+                    std::make_unique<SequentialHloOrdering>(module->schedule()))
+              : std::unique_ptr<HloOrdering>(
+                    std::make_unique<DependencyHloOrdering>(module.get()));
+      ASSERT_OK_AND_ASSIGN(
+          std::unique_ptr<BufferAssignment> buffers,
+          BufferAssigner::Run(
+              module.get(), std::move(ordering), &BufferSizeBytes, &alias_info_,
+              [](LogicalBuffer::Color) { return 1; }, std::move(opts)));
+
+      BufferAllocation p0_buffer = GetAssignedInputAllocation(*buffers, p0);
+      BufferAllocation neg1_buffer = GetAllocation(*buffers, neg1, {});
+      BufferAllocation temp_p1_buffer = GetAllocation(*buffers, temp_p1, {});
+      BufferAllocation sum_buffer = GetAllocation(*buffers, sum, {});
+      BufferAllocation out_buffer = GetAllocation(*buffers, out, {});
+
+      // The aliased parameter `p0` and root output `out` must still share the
+      // donated input/output allocation, while all intermediate temporary
+      // buffers (`neg1`, `temp_p1`, `sum`) must be assigned to separate
+      // temporary allocations instead of reusing `p0_buffer`.
+      EXPECT_EQ(p0_buffer.index(), out_buffer.index());
+      EXPECT_NE(p0_buffer.index(), neg1_buffer.index());
+      EXPECT_NE(p0_buffer.index(), temp_p1_buffer.index());
+      EXPECT_NE(p0_buffer.index(), sum_buffer.index());
+      EXPECT_EQ(p0_buffer.assigned_buffers().size(), 2);
+      EXPECT_TRUE(neg1_buffer.IsPreallocatedTempBuffer());
+    }
+  }
+}
+
 TEST_F(BufferAssignmentTest,
        IntermediateValueWithMultiplePositionsCanBeReused) {
   // Verifies that an intermediate value with multiple positions (e.g. passed
@@ -1340,6 +1697,216 @@ ENTRY main {
   EXPECT_EQ(x_inter_buffer.index(), x_final_buffer.index());
 }
 
+TEST_F(BufferAssignmentTest, ValueAlsoReadThroughBitcastIsNotReusedForOutput) {
+  // The fusion reads the value defined by `x` twice: elementwise through `x`,
+  // and in reversed order through `view`, a bitcast of `x`. The fusion's result
+  // must not be placed in the buffer of `x`: the fusion would overwrite
+  // elements that it still has to read.
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true
+
+fused_computation {
+  p0 = s32[8]{0} parameter(0)
+  p1 = s32[1,8]{1,0} parameter(1)
+  reverse = s32[1,8]{1,0} reverse(p1), dimensions={1}
+  bitcast = s32[8]{0} bitcast(reverse)
+  ROOT add = s32[8]{0} add(p0, bitcast)
+}
+
+ENTRY main {
+  a = s32[8]{0} parameter(0)
+  x = s32[8]{0} negate(a)
+  view = s32[1,8]{1,0} bitcast(x)
+  ROOT out = s32[8]{0} fusion(x, view), kind=kLoop, calls=fused_computation
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+  HloInstruction* x = FindInstruction(module.get(), "x");
+  HloInstruction* out = FindInstruction(module.get(), "out");
+
+  auto buffers = RunBufferAssignmentWithSequentialOrdering(module.get());
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice x_slice,
+                       buffers->GetUniqueSlice(x, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice out_slice,
+                       buffers->GetUniqueSlice(out, {}));
+  EXPECT_FALSE(x_slice.OverlapsWith(out_slice));
+}
+
+TEST_F(BufferAssignmentTest,
+       ValueReadElementwiseOnlyThroughBitcastIsNotReusedForOutput) {
+  // Like ValueAlsoReadThroughBitcastIsNotReusedForOutput, but mirrored: `view`
+  // is read elementwise and has the shape of the result, and `x` itself is read
+  // in reversed order.
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true
+
+fused_computation {
+  p0 = s32[1,8]{1,0} parameter(0)
+  p1 = s32[8]{0} parameter(1)
+  reverse = s32[8]{0} reverse(p1), dimensions={0}
+  bitcast = s32[1,8]{1,0} bitcast(reverse)
+  ROOT add = s32[1,8]{1,0} add(p0, bitcast)
+}
+
+ENTRY main {
+  a = s32[8]{0} parameter(0)
+  x = s32[8]{0} negate(a)
+  view = s32[1,8]{1,0} bitcast(x)
+  ROOT out = s32[1,8]{1,0} fusion(view, x), kind=kLoop, calls=fused_computation
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+  HloInstruction* x = FindInstruction(module.get(), "x");
+  HloInstruction* out = FindInstruction(module.get(), "out");
+
+  auto buffers = RunBufferAssignmentWithSequentialOrdering(module.get());
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice x_slice,
+                       buffers->GetUniqueSlice(x, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice out_slice,
+                       buffers->GetUniqueSlice(out, {}));
+  EXPECT_FALSE(x_slice.OverlapsWith(out_slice));
+}
+
+TEST_F(BufferAssignmentTest, ValueReadTwiceThroughTupleIsNotReusedForOutput) {
+  // The fusion reads the value defined by `x` through two get-tuple-elements of
+  // the same shape, so it is not a user of `x` itself. It reads `gte0`
+  // elementwise and `gte1` in reversed order.
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true
+
+fused_computation {
+  p0 = s32[8]{0} parameter(0)
+  p1 = s32[8]{0} parameter(1)
+  reverse = s32[8]{0} reverse(p1), dimensions={0}
+  ROOT add = s32[8]{0} add(p0, reverse)
+}
+
+ENTRY main {
+  a = s32[8]{0} parameter(0)
+  x = s32[8]{0} negate(a)
+  tuple = (s32[8]{0}, s32[8]{0}) tuple(x, x)
+  gte0 = s32[8]{0} get-tuple-element(tuple), index=0
+  gte1 = s32[8]{0} get-tuple-element(tuple), index=1
+  ROOT out = s32[8]{0} fusion(gte0, gte1), kind=kLoop, calls=fused_computation
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+  HloInstruction* x = FindInstruction(module.get(), "x");
+  HloInstruction* out = FindInstruction(module.get(), "out");
+
+  auto buffers = RunBufferAssignmentWithSequentialOrdering(module.get());
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice x_slice,
+                       buffers->GetUniqueSlice(x, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice out_slice,
+                       buffers->GetUniqueSlice(out, {}));
+  EXPECT_FALSE(x_slice.OverlapsWith(out_slice));
+}
+
+TEST_F(BufferAssignmentTest, ValueReadElementwiseTwiceThroughTupleIsReused) {
+  // Like ValueReadTwiceThroughTupleIsNotReusedForOutput, but the fusion reads
+  // both get-tuple-elements elementwise, so its result can be placed in the
+  // buffer of `x`.
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true
+
+fused_computation {
+  p0 = s32[8]{0} parameter(0)
+  p1 = s32[8]{0} parameter(1)
+  ROOT add = s32[8]{0} add(p0, p1)
+}
+
+ENTRY main {
+  a = s32[8]{0} parameter(0)
+  x = s32[8]{0} negate(a)
+  tuple = (s32[8]{0}, s32[8]{0}) tuple(x, x)
+  gte0 = s32[8]{0} get-tuple-element(tuple), index=0
+  gte1 = s32[8]{0} get-tuple-element(tuple), index=1
+  ROOT out = s32[8]{0} fusion(gte0, gte1), kind=kLoop, calls=fused_computation
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+  HloInstruction* x = FindInstruction(module.get(), "x");
+  HloInstruction* out = FindInstruction(module.get(), "out");
+
+  auto buffers = RunBufferAssignmentWithSequentialOrdering(module.get());
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice x_slice,
+                       buffers->GetUniqueSlice(x, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice out_slice,
+                       buffers->GetUniqueSlice(out, {}));
+  EXPECT_EQ(x_slice, out_slice);
+}
+
+TEST_F(BufferAssignmentTest, ValueAlsoReadThroughBitcastIsNotReusedForTemp) {
+  // Like ValueAlsoReadThroughBitcastIsNotReusedForOutput, but the fusion's
+  // result is a temporary, so both buffers are placed by the heap simulator.
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true
+
+fused_computation {
+  p0 = s32[8]{0} parameter(0)
+  p1 = s32[1,8]{1,0} parameter(1)
+  reverse = s32[1,8]{1,0} reverse(p1), dimensions={1}
+  bitcast = s32[8]{0} bitcast(reverse)
+  ROOT add = s32[8]{0} add(p0, bitcast)
+}
+
+ENTRY main {
+  a = s32[8]{0} parameter(0)
+  x = s32[8]{0} negate(a)
+  view = s32[1,8]{1,0} bitcast(x)
+  temp = s32[8]{0} fusion(x, view), kind=kLoop, calls=fused_computation
+  ROOT out = s32[4]{0} slice(temp), slice={[0:8:2]}
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+  HloInstruction* x = FindInstruction(module.get(), "x");
+  HloInstruction* temp = FindInstruction(module.get(), "temp");
+
+  auto buffers = RunBufferAssignmentWithSequentialOrdering(module.get());
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice x_slice,
+                       buffers->GetUniqueSlice(x, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice temp_slice,
+                       buffers->GetUniqueSlice(temp, {}));
+  EXPECT_FALSE(x_slice.OverlapsWith(temp_slice));
+}
+
+TEST_F(BufferAssignmentTest, ValuePassedTwiceAsOperandIsNotReusedForOutput) {
+  // The fusion reads `x` through two distinct operand slots of the same shape:
+  // `p0` is read elementwise, while `p1` is read in reversed order.
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true
+
+fused_computation {
+  p0 = s32[8]{0} parameter(0)
+  p1 = s32[8]{0} parameter(1)
+  reverse = s32[8]{0} reverse(p1), dimensions={0}
+  ROOT add = s32[8]{0} add(p0, reverse)
+}
+
+ENTRY main {
+  a = s32[8]{0} parameter(0)
+  x = s32[8]{0} negate(a)
+  ROOT out = s32[8]{0} fusion(x, x), kind=kLoop, calls=fused_computation
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+  HloInstruction* x = FindInstruction(module.get(), "x");
+  HloInstruction* out = FindInstruction(module.get(), "out");
+
+  auto buffers = RunBufferAssignmentWithSequentialOrdering(module.get());
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice x_slice,
+                       buffers->GetUniqueSlice(x, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice out_slice,
+                       buffers->GetUniqueSlice(out, {}));
+  EXPECT_FALSE(x_slice.OverlapsWith(out_slice));
+}
+
 TEST_F(BufferAssignmentTest, CanUseAllocationDoesNotMixInputOutputColors) {
   // Even when a backend allows S(0) temps to be assigned to S(1) temp
   // allocations, input/output allocations must match raw colors. They are
@@ -1382,6 +1949,188 @@ ENTRY main {
 
   EXPECT_NE(param_buffer.index(), neg_1_buffer.index());
   EXPECT_EQ(param_buffer.index(), neg_2_buffer.index());
+}
+
+TEST_F(BufferAssignmentTest,
+       TempBufferColorMergesDefaultAndTargetColorTempAllocations) {
+  const char* const hlo_text = R"(
+    HloModule test, is_scheduled=true
+
+    ENTRY main {
+      p0 = f32[100]{0} parameter(0)
+      p1 = f32[200]{0} parameter(1)
+      temp_s7 = f32[100]{0:S(7)} negate(p0)
+      use_s7 = f32[10]{0} slice(temp_s7), slice={[0:10]}
+      temp_s0 = f32[200]{0} negate(p1)
+      use_s0 = f32[10]{0} slice(temp_s0), slice={[0:10]}
+      ROOT out = (f32[10]{0}, f32[10]{0}) tuple(use_s7, use_s0)
+    }
+  )";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+
+  constexpr int64_t kAlignment = 1;
+  BufferAssigner::Options opts;
+  opts.allocate_buffers_for_constants = true;
+  opts.temp_buffer_color = Layout::kCollectiveMemorySpace;
+  opts.can_use_allocation = BufferAssigner::AllowCrossColorReuse(
+      Layout::kDefaultMemorySpace, Layout::kCollectiveMemorySpace);
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<BufferAssignment> buffers,
+      BufferAssigner::Run(
+          module.get(),
+          std::make_unique<SequentialHloOrdering>(module->schedule()),
+          &BufferSizeBytes, &alias_info_,
+          /*color_alignment=*/[](LogicalBuffer::Color) { return kAlignment; },
+          std::move(opts)));
+
+  HloInstruction* temp_s7 = FindInstruction(module.get(), "temp_s7");
+  HloInstruction* temp_s0 = FindInstruction(module.get(), "temp_s0");
+
+  const BufferAllocation& temp_s7_alloc = GetAllocation(*buffers, temp_s7, {});
+  const BufferAllocation& temp_s0_alloc = GetAllocation(*buffers, temp_s0, {});
+
+  EXPECT_TRUE(temp_s7_alloc.IsPreallocatedTempBuffer());
+  EXPECT_TRUE(temp_s0_alloc.IsPreallocatedTempBuffer());
+  EXPECT_EQ(temp_s7_alloc.color(), Layout::kCollectiveMemorySpace);
+  EXPECT_EQ(temp_s0_alloc.color(), Layout::kCollectiveMemorySpace);
+  EXPECT_EQ(temp_s7_alloc.index(), temp_s0_alloc.index());
+  EXPECT_EQ(temp_s7_alloc.size(),
+            BufferSizeBytes(
+                buffers->dataflow_analysis().GetUniqueValueAt(temp_s0, {})));
+}
+
+TEST_F(BufferAssignmentTest,
+       TempBufferColorRecolorsSingleDefaultTempAllocation) {
+  const char* const hlo_text = R"(
+HloModule test
+
+ENTRY main {
+  p0 = f32[3]{0} parameter(0)
+  a = f32[3]{0} negate(p0)
+  ROOT out = f32[1]{0} slice(a), slice={[0:1]}
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+
+  BufferAssigner::Options opts;
+  opts.allocate_buffers_for_constants = true;
+  opts.temp_buffer_color = Layout::kCollectiveMemorySpace;
+  // Non-sequential ordering skips heap simulation, so `a` gets its own S(0)
+  // temp allocation. It is the only temp allocation, so CombineTempAllocations
+  // never merges anything into it and must still recolor it.
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<BufferAssignment> buffers,
+      BufferAssigner::Run(
+          module.get(), std::make_unique<DependencyHloOrdering>(module.get()),
+          &BufferSizeBytes, &alias_info_,
+          /*color_alignment=*/[](LogicalBuffer::Color) { return 1; },
+          std::move(opts)));
+
+  HloInstruction* a = FindInstruction(module.get(), "a");
+  const BufferAllocation& a_alloc = GetAllocation(*buffers, a, {});
+
+  EXPECT_TRUE(a_alloc.IsPreallocatedTempBuffer());
+  EXPECT_EQ(a_alloc.color(), Layout::kCollectiveMemorySpace);
+  int64_t num_temp_allocations = absl::c_count_if(
+      buffers->Allocations(), [](const BufferAllocation& allocation) {
+        return allocation.IsPreallocatedTempBuffer();
+      });
+  EXPECT_EQ(num_temp_allocations, 1);
+}
+
+TEST_F(BufferAssignmentTest,
+       TempBufferColorAlignsMergedDefaultTempAllocationsToTargetColor) {
+  const char* const hlo_text = R"(
+HloModule test
+
+ENTRY main {
+  p0 = f32[3]{0} parameter(0)
+  a = f32[3]{0} negate(p0)
+  b = f32[3]{0} exponential(p0)
+  sum = f32[3]{0} add(a, b)
+  ROOT out = f32[1]{0} slice(sum), slice={[0:1]}
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+
+  BufferAssigner::Options opts;
+  opts.allocate_buffers_for_constants = true;
+  opts.temp_buffer_color = Layout::kCollectiveMemorySpace;
+  // Non-sequential ordering assigns `a` (12B) and `b` (12B) to separate S(0)
+  // temp allocations that CombineTempAllocations recolors to
+  // kCollectiveMemorySpace and merges end-to-end using kCollectiveMemorySpace
+  // alignment.
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<BufferAssignment> buffers,
+      BufferAssigner::Run(
+          module.get(), std::make_unique<DependencyHloOrdering>(module.get()),
+          &BufferSizeBytes, &alias_info_,
+          [](LogicalBuffer::Color color) -> int64_t {
+            return color == Layout::kCollectiveMemorySpace ? 64 : 1;
+          },
+          std::move(opts)));
+
+  HloInstruction* a = FindInstruction(module.get(), "a");
+  HloInstruction* b = FindInstruction(module.get(), "b");
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice a_slice,
+                       buffers->GetUniqueSlice(a, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice b_slice,
+                       buffers->GetUniqueSlice(b, {}));
+
+  EXPECT_EQ(a_slice.allocation()->index(), b_slice.allocation()->index());
+  EXPECT_EQ(a_slice.allocation()->color(), Layout::kCollectiveMemorySpace);
+  EXPECT_EQ(a_slice.offset() % 64, 0);
+  EXPECT_EQ(b_slice.offset() % 64, 0);
+}
+
+TEST_F(BufferAssignmentTest,
+       TempBufferColorAlignsSequentialDefaultTempAllocationsToTargetColor) {
+  const char* const hlo_text = R"(
+HloModule test, is_scheduled=true
+
+ENTRY main {
+  p0 = f32[3]{0} parameter(0)
+  a = f32[3]{0} negate(p0)
+  b = f32[3]{0} exponential(p0)
+  sum = f32[3]{0} add(a, b)
+  ROOT out = f32[1]{0} slice(sum), slice={[0:1]}
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
+
+  BufferAssigner::Options opts;
+  opts.allocate_buffers_for_constants = true;
+  opts.temp_buffer_color = Layout::kCollectiveMemorySpace;
+  // Sequential ordering packs `a` (12B) and `b` (12B) into a single
+  // HeapSimulator allocation using `temp_buffer_color` (kCollectiveMemorySpace)
+  // alignment.
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<BufferAssignment> buffers,
+      BufferAssigner::Run(
+          module.get(),
+          std::make_unique<SequentialHloOrdering>(module->schedule()),
+          &BufferSizeBytes, &alias_info_,
+          [](LogicalBuffer::Color color) -> int64_t {
+            return color == Layout::kCollectiveMemorySpace ? 64 : 1;
+          },
+          std::move(opts)));
+
+  HloInstruction* a = FindInstruction(module.get(), "a");
+  HloInstruction* b = FindInstruction(module.get(), "b");
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice a_slice,
+                       buffers->GetUniqueSlice(a, {}));
+  ASSERT_OK_AND_ASSIGN(BufferAllocation::Slice b_slice,
+                       buffers->GetUniqueSlice(b, {}));
+
+  EXPECT_EQ(a_slice.allocation()->index(), b_slice.allocation()->index());
+  EXPECT_EQ(a_slice.allocation()->color(), Layout::kCollectiveMemorySpace);
+  EXPECT_NE(a_slice.offset(), b_slice.offset());
+  EXPECT_EQ(a_slice.offset() % 64, 0);
+  EXPECT_EQ(b_slice.offset() % 64, 0);
 }
 
 TEST_F(BufferAssignmentTest, CanUseAllocationReusesCrossColorTempAllocation) {
@@ -1960,6 +2709,483 @@ TEST_F(BufferAssignmentTest, PresetAssignmentsWhile) {
     EXPECT_EQ(value_and_offsetsize.second.offset, 100);
     EXPECT_EQ(value_and_offsetsize.second.size, 40);
     EXPECT_EQ(value_and_offsetsize.first->color(), LogicalBuffer::Color(1));
+  }
+}
+
+TEST_F(BufferAssignmentTest, PresetAssignmentsRemapsHeapTraceBufferIds) {
+  auto builder = HloComputation::Builder(TestName());
+  auto param0 = builder.AddInstruction(
+      HloInstruction::CreateParameter(0, f32vec100_, "p0"));
+  auto param1 = builder.AddInstruction(
+      HloInstruction::CreateParameter(1, f32vec100_, "p1"));
+  Shape f32vec100_color1 = ShapeUtil::MakeShapeWithDenseLayout(
+      F32, {100}, {0}, /*tiles=*/{}, /*tail_padding_alignment_in_elements=*/1,
+      /*element_size_in_bits=*/0,
+      /*memory_space=*/1);
+  auto mul = builder.AddInstruction(HloInstruction::CreateBinary(
+      f32vec100_color1, HloOpcode::kMultiply, param0, param1));
+  auto add = builder.AddInstruction(HloInstruction::CreateBinary(
+      f32vec100_color1, HloOpcode::kAdd, mul, param1));
+  builder.AddInstruction(HloInstruction::CreateBinary(
+      f32vec100_, HloOpcode::kSubtract, add, param0));
+  auto module = CreateNewVerifiedModule();
+  HloComputation* entry = module->AddEntryComputation(builder.Build());
+
+  // Record HloValue IDs before inserting an instruction before `mul`.
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<HloDataflowAnalysis> pre_analysis,
+      HloDataflowAnalysis::Run(*module, /*ssa_form=*/true,
+                               /*bitcast_defines_value=*/false));
+  const int64_t old_mul_id = pre_analysis->GetUniqueValueAt(mul, {}).id();
+  const int64_t old_add_id = pre_analysis->GetUniqueValueAt(add, {}).id();
+
+  auto preset_assignments = std::make_unique<PresetAssignments>();
+  preset_assignments->add_chunk({mul, {}},
+                                HeapSimulator::Chunk::FromOffsetSize(0, 400));
+  preset_assignments->add_chunk({add, {}},
+                                HeapSimulator::Chunk::FromOffsetSize(400, 400));
+  PresetAssignments::AssignmentInformation* alt_info =
+      preset_assignments->assignment_information_for_space(/*memory_space=*/1);
+  alt_info->size = 800;
+  alt_info->buffer_id_to_position[old_mul_id] = HloPosition{mul, {}};
+  alt_info->buffer_id_to_position[old_add_id] = HloPosition{add, {}};
+
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::ALLOC, old_mul_id,
+                    mul);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::SHARE_WITH, old_add_id,
+                    add, old_mul_id);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_mul_id, mul);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_add_id, add);
+
+  // Insert an unrelated instruction before `mul` in postorder to shift all
+  // subsequent HloValue IDs in BufferAssigner's HloDataflowAnalysis.
+  HloInstruction* inserted_copy = entry->AddInstruction(
+      HloInstruction::CreateUnary(f32vec100_, HloOpcode::kCopy, param0));
+  ASSERT_OK(mul->ReplaceOperandWith(0, inserted_copy));
+
+  // ClonePresetAssignments must preserve buffer_id_to_position.
+  auto buffers = RunBufferAssignmentWithPresetAssignments(
+      module.get(), preset_assignments->ClonePresetAssignments());
+  const BufferAssignmentProto ba_proto = buffers->ToProto();
+
+  ASSERT_OK_AND_ASSIGN(PeakMemorySizes peak,
+                       ComputePeakMemorySizes(ba_proto, module->ToProto()));
+  EXPECT_EQ(peak.padded, 1600);
+
+  const int64_t new_mul_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(mul, {}).id();
+  const int64_t new_add_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(add, {}).id();
+  EXPECT_NE(new_mul_id, old_mul_id);
+  EXPECT_NE(new_add_id, old_add_id);
+
+  absl::flat_hash_map<int64_t, const LogicalBufferProto*> id_to_lb;
+  for (const LogicalBufferProto& lb : ba_proto.logical_buffers()) {
+    id_to_lb[lb.id()] = &lb;
+  }
+
+  ASSERT_EQ(ba_proto.heap_simulator_traces_size(), 1);
+  const HeapSimulatorTrace& trace = ba_proto.heap_simulator_traces(0);
+  ASSERT_EQ(trace.events_size(), 4);
+  EXPECT_EQ(trace.events(0).buffer_id(), new_mul_id);
+  EXPECT_EQ(trace.events(1).buffer_id(), new_add_id);
+  EXPECT_EQ(trace.events(1).share_with_canonical_id(), new_mul_id);
+  EXPECT_EQ(trace.events(2).buffer_id(), new_mul_id);
+  EXPECT_EQ(trace.events(3).buffer_id(), new_add_id);
+  for (const HeapSimulatorTrace::Event& event : trace.events()) {
+    ASSERT_TRUE(id_to_lb.contains(event.buffer_id()));
+    const LogicalBufferProto* lb = id_to_lb.at(event.buffer_id());
+    if (event.instruction_name() == mul->name()) {
+      EXPECT_EQ(lb->defined_at().instruction_id(), mul->unique_id());
+    } else {
+      EXPECT_EQ(lb->defined_at().instruction_id(), add->unique_id());
+    }
+  }
+}
+
+TEST_F(BufferAssignmentTest,
+       PresetAssignmentsRemapsWhilePhiHeapTraceBufferIds) {
+  WhilePhiRemapTestModule tm = BuildWhilePhiRemapTestModule();
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<HloDataflowAnalysis> pre_analysis,
+      HloDataflowAnalysis::Run(*tm.module, /*ssa_form=*/true,
+                               /*bitcast_defines_value=*/false));
+  const HloValue& old_negate_val =
+      pre_analysis->GetUniqueValueAt(tm.negate, {});
+  const HloValue& old_body_phi =
+      pre_analysis->GetUniqueValueAt(tm.body_param, {1});
+  const HloValue& old_while_phi =
+      pre_analysis->GetUniqueValueAt(tm.while_op, {1});
+  ASSERT_TRUE(old_body_phi.is_phi());
+  ASSERT_TRUE(old_while_phi.is_phi());
+  const int64_t old_negate_id = old_negate_val.id();
+  const int64_t old_body_phi_id = old_body_phi.id();
+  const int64_t old_while_phi_id = old_while_phi.id();
+
+  auto preset_assignments = std::make_unique<PresetAssignments>();
+  preset_assignments->add_chunk({tm.negate, {}},
+                                HeapSimulator::Chunk::FromOffsetSize(0, 40));
+  PresetAssignments::AssignmentInformation* alt_info =
+      preset_assignments->assignment_information_for_space(/*memory_space=*/1);
+  alt_info->size = 40;
+  alt_info->buffer_id_to_position[old_negate_id] =
+      old_negate_val.defining_position();
+  alt_info->buffer_id_to_position[old_body_phi_id] =
+      old_body_phi.defining_position();
+  alt_info->buffer_id_to_position[old_while_phi_id] =
+      old_while_phi.defining_position();
+
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::ALLOC, old_negate_id,
+                    tm.negate);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_negate_id,
+                    tm.negate);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::ALLOC, old_body_phi_id,
+                    tm.body_param);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_body_phi_id,
+                    tm.body_param);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::ALLOC,
+                    old_while_phi_id, tm.while_op);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_while_phi_id,
+                    tm.while_op);
+
+  // Insert an instruction in entry before `negate` to shift both regular and
+  // phi HloValue IDs in BufferAssigner's HloDataflowAnalysis.
+  HloInstruction* inserted_copy = tm.entry->AddInstruction(
+      HloInstruction::CreateUnary(f32vec10_, HloOpcode::kCopy, tm.data));
+  ASSERT_OK(tm.negate->ReplaceOperandWith(0, inserted_copy));
+
+  auto buffers = RunBufferAssignmentWithPresetAssignments(
+      tm.module.get(), std::move(preset_assignments));
+  const BufferAssignmentProto ba_proto = buffers->ToProto();
+
+  ASSERT_OK_AND_ASSIGN(PeakMemorySizes peak,
+                       ComputePeakMemorySizes(ba_proto, tm.module->ToProto()));
+  EXPECT_EQ(peak.padded, 172);
+
+  const int64_t new_negate_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(tm.negate, {}).id();
+  const int64_t new_body_phi_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(tm.body_param, {1}).id();
+  const int64_t new_while_phi_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(tm.while_op, {1}).id();
+  EXPECT_NE(new_negate_id, old_negate_id);
+  EXPECT_NE(new_body_phi_id, old_body_phi_id);
+  EXPECT_NE(new_while_phi_id, old_while_phi_id);
+
+  absl::flat_hash_map<int64_t, const LogicalBufferProto*> id_to_lb;
+  for (const LogicalBufferProto& lb : ba_proto.logical_buffers()) {
+    id_to_lb[lb.id()] = &lb;
+  }
+
+  ASSERT_EQ(ba_proto.heap_simulator_traces_size(), 1);
+  const HeapSimulatorTrace& trace = ba_proto.heap_simulator_traces(0);
+  ASSERT_EQ(trace.events_size(), 6);
+  EXPECT_EQ(trace.events(0).buffer_id(), new_negate_id);
+  EXPECT_EQ(trace.events(1).buffer_id(), new_negate_id);
+  EXPECT_EQ(trace.events(2).buffer_id(), new_body_phi_id);
+  EXPECT_EQ(trace.events(3).buffer_id(), new_body_phi_id);
+  EXPECT_EQ(trace.events(4).buffer_id(), new_while_phi_id);
+  EXPECT_EQ(trace.events(5).buffer_id(), new_while_phi_id);
+  ASSERT_TRUE(id_to_lb.contains(new_body_phi_id));
+  EXPECT_EQ(id_to_lb.at(new_body_phi_id)->defined_at().instruction_id(),
+            tm.body_param->unique_id());
+  ASSERT_TRUE(id_to_lb.contains(new_while_phi_id));
+  EXPECT_EQ(id_to_lb.at(new_while_phi_id)->defined_at().instruction_id(),
+            tm.while_op->unique_id());
+}
+
+TEST_F(BufferAssignmentTest,
+       PresetAssignmentsRemapsCollapsedWhilePhiAndSelfSharingTraceEvents) {
+  WhilePhiRemapTestModule tm = BuildWhilePhiRemapTestModule();
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<HloDataflowAnalysis> pre_analysis,
+      HloDataflowAnalysis::Run(*tm.module, /*ssa_form=*/true,
+                               /*bitcast_defines_value=*/false));
+  const HloValue& old_negate_val =
+      pre_analysis->GetUniqueValueAt(tm.negate, {});
+  const HloValue& old_body_phi =
+      pre_analysis->GetUniqueValueAt(tm.body_param, {1});
+  const HloValue& old_while_phi =
+      pre_analysis->GetUniqueValueAt(tm.while_op, {1});
+  ASSERT_TRUE(old_body_phi.is_phi());
+  ASSERT_TRUE(old_while_phi.is_phi());
+  const int64_t old_negate_id = old_negate_val.id();
+  const int64_t old_body_phi_id = old_body_phi.id();
+  const int64_t old_while_phi_id = old_while_phi.id();
+
+  auto preset_assignments = std::make_unique<PresetAssignments>();
+  preset_assignments->add_chunk({tm.negate, {}},
+                                HeapSimulator::Chunk::FromOffsetSize(0, 40));
+  PresetAssignments::AssignmentInformation* alt_info =
+      preset_assignments->assignment_information_for_space(/*memory_space=*/1);
+  alt_info->size = 40;
+  alt_info->buffer_id_to_position[old_negate_id] =
+      old_negate_val.defining_position();
+  alt_info->buffer_id_to_position[old_body_phi_id] =
+      old_body_phi.defining_position();
+  alt_info->buffer_id_to_position[old_while_phi_id] =
+      old_while_phi.defining_position();
+
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::ALLOC, old_negate_id,
+                    tm.negate);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::ALLOC, old_body_phi_id,
+                    tm.body_param);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::SHARE_WITH,
+                    old_while_phi_id, tm.while_op, old_negate_id);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_negate_id,
+                    tm.negate);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_body_phi_id,
+                    tm.body_param);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_while_phi_id,
+                    tm.while_op);
+
+  // Collapse the loop carried phi by forwarding `body_data` unchanged, and
+  // insert an instruction in entry to shift HloValue IDs.
+  ASSERT_OK(tm.body_root->ReplaceOperandWith(1, tm.body_data));
+  ASSERT_OK(tm.body_computation->RemoveInstruction(tm.body_data_next));
+  ASSERT_OK(tm.body_computation->RemoveInstruction(tm.body_data_increment));
+  HloInstruction* inserted_copy = tm.entry->AddInstruction(
+      HloInstruction::CreateUnary(f32vec10_, HloOpcode::kCopy, tm.data));
+  ASSERT_OK(tm.negate->ReplaceOperandWith(0, inserted_copy));
+
+  auto buffers = RunBufferAssignmentWithPresetAssignments(
+      tm.module.get(), std::move(preset_assignments));
+  EXPECT_FALSE(
+      buffers->dataflow_analysis().ValueIsDefinedAt(tm.body_param, {1}));
+  EXPECT_FALSE(buffers->dataflow_analysis().ValueIsDefinedAt(tm.while_op, {1}));
+
+  const BufferAssignmentProto ba_proto = buffers->ToProto();
+  ASSERT_OK_AND_ASSIGN(PeakMemorySizes peak,
+                       ComputePeakMemorySizes(ba_proto, tm.module->ToProto()));
+  EXPECT_EQ(peak.padded, 132);
+
+  const int64_t new_negate_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(tm.negate, {}).id();
+  EXPECT_NE(new_negate_id, old_negate_id);
+
+  // All three old IDs collapse onto `negate`'s value. The nested ALLOC and
+  // FREE events are dropped so XProf counts the buffer once.
+  ASSERT_EQ(ba_proto.heap_simulator_traces_size(), 1);
+  const HeapSimulatorTrace& trace = ba_proto.heap_simulator_traces(0);
+  ASSERT_EQ(trace.events_size(), 2);
+  for (const HeapSimulatorTrace::Event& event : trace.events()) {
+    EXPECT_EQ(event.buffer_id(), new_negate_id);
+    EXPECT_EQ(event.share_with_canonical_id(), 0);
+  }
+  EXPECT_EQ(trace.events(0).kind(), HeapSimulatorTrace::Event::ALLOC);
+  EXPECT_EQ(trace.events(0).instruction_name(), tm.negate->name());
+  EXPECT_EQ(trace.events(1).kind(), HeapSimulatorTrace::Event::FREE);
+  EXPECT_EQ(trace.events(1).instruction_name(), tm.while_op->name());
+}
+
+TEST_F(BufferAssignmentTest,
+       PresetAssignmentsRemapDropsTransitiveSelfSharingAfterPhiCollapse) {
+  WhilePhiRemapTestModule tm = BuildWhilePhiRemapTestModule();
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<HloDataflowAnalysis> pre_analysis,
+      HloDataflowAnalysis::Run(*tm.module, /*ssa_form=*/true,
+                               /*bitcast_defines_value=*/false));
+  const HloValue& old_negate_val =
+      pre_analysis->GetUniqueValueAt(tm.negate, {});
+  const HloValue& old_while_phi =
+      pre_analysis->GetUniqueValueAt(tm.while_op, {1});
+  ASSERT_TRUE(old_while_phi.is_phi());
+  const int64_t old_negate_id = old_negate_val.id();
+  const int64_t old_while_phi_id = old_while_phi.id();
+
+  // Collapse the loop carried phi onto `negate`, and add a separate value that
+  // the trace shares in between: negate <- extra <- while phi.
+  ASSERT_OK(tm.body_root->ReplaceOperandWith(1, tm.body_data));
+  ASSERT_OK(tm.body_computation->RemoveInstruction(tm.body_data_next));
+  ASSERT_OK(tm.body_computation->RemoveInstruction(tm.body_data_increment));
+  HloInstruction* extra = tm.entry->AddInstruction(HloInstruction::CreateUnary(
+      tm.negate->shape(), HloOpcode::kNegate, tm.data));
+  HloInstruction* old_root = tm.entry->root_instruction();
+  tm.entry->set_root_instruction(
+      tm.entry->AddInstruction(HloInstruction::CreateBinary(
+          f32vec10_, HloOpcode::kAdd, old_root, extra)));
+  // Any ID unused by the pre insertion analysis works for the new value.
+  const int64_t old_extra_id = pre_analysis->values().size() + 100;
+
+  auto preset_assignments = std::make_unique<PresetAssignments>();
+  preset_assignments->add_chunk({tm.negate, {}},
+                                HeapSimulator::Chunk::FromOffsetSize(0, 40));
+  PresetAssignments::AssignmentInformation* alt_info =
+      preset_assignments->assignment_information_for_space(/*memory_space=*/1);
+  alt_info->size = 40;
+  alt_info->buffer_id_to_position[old_negate_id] =
+      old_negate_val.defining_position();
+  alt_info->buffer_id_to_position[old_extra_id] = HloPosition{extra, {}};
+  alt_info->buffer_id_to_position[old_while_phi_id] =
+      old_while_phi.defining_position();
+
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::ALLOC, old_negate_id,
+                    tm.negate);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::SHARE_WITH,
+                    old_extra_id, extra, old_negate_id);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::SHARE_WITH,
+                    old_while_phi_id, tm.while_op, old_extra_id);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_while_phi_id,
+                    tm.while_op);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_extra_id,
+                    extra);
+  AddHeapTraceEvent(alt_info, HeapSimulatorTrace::Event::FREE, old_negate_id,
+                    tm.negate);
+
+  auto buffers = RunBufferAssignmentWithPresetAssignments(
+      tm.module.get(), std::move(preset_assignments));
+  const int64_t new_negate_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(tm.negate, {}).id();
+  const int64_t new_extra_id =
+      buffers->dataflow_analysis().GetUniqueValueAt(extra, {}).id();
+  ASSERT_EQ(
+      buffers->dataflow_analysis().GetUniqueValueAt(tm.while_op, {1}).id(),
+      new_negate_id);
+
+  // The while phi SHARE_WITH now names `negate`, the root of its canonical
+  // `extra`. It and its FREE nest inside `negate`'s live range and are dropped
+  // instead of tripping the self sharing check.
+  const BufferAssignmentProto ba_proto = buffers->ToProto();
+  ASSERT_OK_AND_ASSIGN(PeakMemorySizes peak,
+                       ComputePeakMemorySizes(ba_proto, tm.module->ToProto()));
+  EXPECT_EQ(peak.padded, 132);
+  ASSERT_EQ(ba_proto.heap_simulator_traces_size(), 1);
+  const HeapSimulatorTrace& trace = ba_proto.heap_simulator_traces(0);
+  ASSERT_EQ(trace.events_size(), 4);
+  EXPECT_EQ(trace.events(0).kind(), HeapSimulatorTrace::Event::ALLOC);
+  EXPECT_EQ(trace.events(0).buffer_id(), new_negate_id);
+  EXPECT_EQ(trace.events(1).kind(), HeapSimulatorTrace::Event::SHARE_WITH);
+  EXPECT_EQ(trace.events(1).buffer_id(), new_extra_id);
+  EXPECT_EQ(trace.events(1).share_with_canonical_id(), new_negate_id);
+  EXPECT_EQ(trace.events(2).kind(), HeapSimulatorTrace::Event::FREE);
+  EXPECT_EQ(trace.events(2).buffer_id(), new_extra_id);
+  EXPECT_EQ(trace.events(3).kind(), HeapSimulatorTrace::Event::FREE);
+  EXPECT_EQ(trace.events(3).buffer_id(), new_negate_id);
+}
+
+TEST_F(BufferAssignmentTest,
+       PresetAssignmentsRemapValidationErrorsReturnInternal) {
+  auto build_base = [&]() {
+    auto module = CreateNewVerifiedModule();
+    auto builder = HloComputation::Builder(TestName());
+    Shape f32vec10_color1 = ShapeUtil::MakeShapeWithDenseLayout(
+        F32, {10}, {0}, /*tiles=*/{}, /*tail_padding_alignment_in_elements=*/1,
+        /*element_size_in_bits=*/0,
+        /*memory_space=*/1);
+    HloInstruction* param = builder.AddInstruction(
+        HloInstruction::CreateParameter(0, f32vec10_, "p0"));
+    HloInstruction* neg = builder.AddInstruction(HloInstruction::CreateUnary(
+        f32vec10_color1, HloOpcode::kNegate, param));
+    HloInstruction* neg_hbm = builder.AddInstruction(
+        HloInstruction::CreateUnary(f32vec10_, HloOpcode::kNegate, param));
+    HloInstruction* tup =
+        builder.AddInstruction(HloInstruction::CreateTuple({neg, neg_hbm}));
+    HloInstruction* gte = builder.AddInstruction(
+        HloInstruction::CreateGetTupleElement(f32vec10_color1, tup, 0));
+    builder.AddInstruction(
+        HloInstruction::CreateBinary(f32vec10_, HloOpcode::kAdd, gte, neg_hbm));
+    module->AddEntryComputation(builder.Build());
+    return std::tuple{std::move(module), neg, neg_hbm, gte};
+  };
+
+  auto run_preset = [&](HloModule* module,
+                        std::unique_ptr<PresetAssignments> preset,
+                        BufferAssigner::Colorer colorer = nullptr) {
+    BufferAssigner::Options opts;
+    opts.allocate_buffers_for_constants = true;
+    opts.preset_assignments = std::move(preset);
+    if (colorer != nullptr) {
+      opts.colorer = std::move(colorer);
+    }
+    return BufferAssigner::Run(
+        module, std::make_unique<DependencyHloOrdering>(module),
+        &BufferSizeBytes, &alias_info_, [](LogicalBuffer::Color) { return 1; },
+        std::move(opts));
+  };
+
+  auto make_single_event_preset = [](HloPosition pos, int64_t event_buffer_id,
+                                     HeapSimulatorTrace::Event::Kind kind =
+                                         HeapSimulatorTrace::Event::ALLOC,
+                                     std::optional<int64_t> canonical_id =
+                                         std::nullopt) {
+    auto preset = std::make_unique<PresetAssignments>();
+    auto* info = preset->assignment_information_for_space(1);
+    info->size = 40;
+    info->buffer_id_to_position[1] = std::move(pos);
+    auto* ev = info->heap_simulator_trace.add_events();
+    ev->set_kind(kind);
+    ev->set_buffer_id(event_buffer_id);
+    if (canonical_id.has_value()) {
+      ev->set_share_with_canonical_id(*canonical_id);
+    }
+    return preset;
+  };
+
+  // 1. Missing buffer_id in buffer_id_to_position.
+  {
+    auto [module, neg, neg_hbm, gte] = build_base();
+    EXPECT_THAT(
+        run_preset(module.get(), make_single_event_preset({neg, {}}, 999)),
+        absl_testing::StatusIs(absl::StatusCode::kInternal));
+  }
+
+  // 2. Missing share_with_canonical_id in buffer_id_to_position.
+  {
+    auto [module, neg, neg_hbm, gte] = build_base();
+    EXPECT_THAT(run_preset(module.get(),
+                           make_single_event_preset(
+                               {neg, {}}, 1,
+                               HeapSimulatorTrace::Event::SHARE_WITH, 999)),
+                absl_testing::StatusIs(absl::StatusCode::kInternal));
+  }
+
+  // 3. Dangling HloInstruction* removed from module.
+  {
+    auto [module, neg, neg_hbm, gte] = build_base();
+    HloInstruction* dead = module->entry_computation()->AddInstruction(
+        HloInstruction::CreateUnary(neg->shape(), HloOpcode::kCopy, neg));
+    auto preset = make_single_event_preset({dead, {}}, 1);
+    ASSERT_OK(module->entry_computation()->RemoveInstruction(dead));
+    EXPECT_THAT(run_preset(module.get(), std::move(preset)),
+                absl_testing::StatusIs(absl::StatusCode::kInternal));
+  }
+
+  // 4. Invalid shape index on preset trace position.
+  {
+    auto [module, neg, neg_hbm, gte] = build_base();
+    EXPECT_THAT(
+        run_preset(module.get(), make_single_event_preset({neg, {0}}, 1)),
+        absl_testing::StatusIs(absl::StatusCode::kInternal));
+  }
+
+  // 5. Disallowed nondefining opcode (kGetTupleElement).
+  {
+    auto [module, neg, neg_hbm, gte] = build_base();
+    EXPECT_THAT(
+        run_preset(module.get(), make_single_event_preset({gte, {}}, 1)),
+        absl_testing::StatusIs(absl::StatusCode::kInternal));
+  }
+
+  // 6. Uncolored HloValue at preset trace position.
+  {
+    auto [module, neg, neg_hbm, gte] = build_base();
+    auto noop_colorer = [](HloAliasAnalysis*, const HloOrdering&) {
+      return absl::OkStatus();
+    };
+    EXPECT_THAT(run_preset(module.get(), make_single_event_preset({neg, {}}, 1),
+                           noop_colorer),
+                absl_testing::StatusIs(absl::StatusCode::kInternal));
+  }
+
+  // 7. Color mismatch between preset trace color and HloValue color.
+  {
+    auto [module, neg, neg_hbm, gte] = build_base();
+    EXPECT_THAT(
+        run_preset(module.get(), make_single_event_preset({neg_hbm, {}}, 1)),
+        absl_testing::StatusIs(absl::StatusCode::kInternal));
   }
 }
 
@@ -3308,6 +4534,59 @@ TEST_F(BufferAssignmentTest, MemoryUsageReportGroupedByMemorySpace) {
   for (const auto& entry : memory_space.allocation_entries()) {
     EXPECT_GE(entry.defining_positions_size(), 1);
   }
+}
+
+TEST_F(BufferAssignmentTest, MemoryUsageReportExcludesThreadLocalAllocations) {
+  constexpr absl::string_view kHloText = R"(
+HloModule host_async_module
+
+%host_computation (host_param: f32[4096]) -> () {
+  %host_param = f32[4096]{0} parameter(0)
+  ROOT %host_tuple = () tuple()
+}, execution_thread="host"
+
+%async_computation (async_param: f32[4096]) -> () {
+  %async_param = f32[4096]{0} parameter(0)
+  ROOT %host_execute = () custom-call(%async_param), custom_call_target="HostExecute", to_apply=%host_computation
+}, execution_thread="host"
+
+ENTRY %main (p: f32[4096]) -> () {
+  %p = f32[4096]{0} parameter(0)
+  %async_start = ((f32[4096]{0}), (), u32[]) async-start(%p), async_execution_thread="host", calls=%async_computation
+  ROOT %async_done = () custom-call-done(%async_start)
+})";
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(kHloText));
+  std::unique_ptr<BufferAssignment> buffers = RunBufferAssignment(module.get());
+
+  const BufferAllocation& host_param_alloc = GetTopLevelAllocation(
+      *buffers, FindInstruction(module.get(), "host_param"));
+  ASSERT_TRUE(host_param_alloc.is_thread_local());
+  EXPECT_EQ(host_param_alloc.color(), 0);
+  EXPECT_EQ(host_param_alloc.size(), 4096 * sizeof(float));
+
+  const int64_t expected_total_bytes =
+      ComputeTotalAllocationBytes(buffers->ToProto(), /*memory_color=*/0);
+  EXPECT_GT(expected_total_bytes, 0);
+  MemoryUsageReportProto proto_report =
+      buffers->GetMemoryUsageReportProto(/*percentile=*/0.0f);
+  ASSERT_EQ(proto_report.memory_space_allocation_entries_size(), 1);
+  const MemoryUsageReportProto::AllocationEntryInMemorySpace& memory_space =
+      proto_report.memory_space_allocation_entries(0);
+  EXPECT_EQ(memory_space.memory_space_color(), 0);
+  EXPECT_EQ(memory_space.total_bytes(), expected_total_bytes);
+  ASSERT_FALSE(memory_space.allocation_entries().empty());
+  EXPECT_EQ(memory_space.allocation_entries().rbegin()->cumulative_size(),
+            expected_total_bytes);
+  for (const MemoryUsageReportProto::AllocationEntry& entry :
+       memory_space.allocation_entries()) {
+    EXPECT_NE(entry.index(), host_param_alloc.index());
+  }
+
+  EXPECT_THAT(
+      buffers->MemoryUsageReport(),
+      HasSubstr(absl::StrCat("Total bytes: ", expected_total_bytes, " (")));
 }
 
 TEST_F(BufferAssignmentTest, AliasedBuffersShouldntCoexistInPeakBuffers) {
@@ -5424,6 +6703,67 @@ TEST(ComputePeakMemoryTest, LargeResult) {
   EXPECT_EQ(ValueOrDie(ComputePeakMemory(proto)), 1LL << 33);
 }
 
+TEST(ComputePeakMemoryTest, UnknownBufferIdReturnsInternalError) {
+  HloModuleProto hlo;
+  BufferAssignmentProto proto;
+  HeapSimulatorTrace* trace = proto.add_heap_simulator_traces();
+  HeapSimulatorTrace::Event* event = trace->add_events();
+  event->set_buffer_id(999);
+  event->set_kind(HeapSimulatorTrace::Event::ALLOC);
+  event->set_instruction_name("missing");
+
+  EXPECT_THAT(ComputePeakMemorySizes(proto, hlo),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(ComputePeakMemory(proto),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ComputePeakMemoryTest, UnknownShareWithCanonicalIdReturnsInternalError) {
+  HloModuleProto hlo;
+  HloComputationProto* computation = hlo.add_computations();
+  BufferAssignmentProto proto;
+  LogicalBufferProto* buffer0 = proto.add_logical_buffers();
+  buffer0->set_id(0);
+  buffer0->mutable_defined_at()->set_instruction_id(10);
+  buffer0->set_size(16);
+  SetUnpaddedSize(computation, /*id=*/10, /*size=*/16);
+
+  HeapSimulatorTrace* trace = proto.add_heap_simulator_traces();
+  HeapSimulatorTrace::Event* event = trace->add_events();
+  event->set_buffer_id(0);
+  event->set_kind(HeapSimulatorTrace::Event::SHARE_WITH);
+  event->set_share_with_canonical_id(999);
+  event->set_instruction_name("share_missing");
+
+  EXPECT_THAT(ComputePeakMemorySizes(proto, hlo),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(ComputePeakMemory(proto),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ComputePeakMemoryTest, SelfSharingShareWithReturnsInternalError) {
+  HloModuleProto hlo;
+  HloComputationProto* computation = hlo.add_computations();
+  BufferAssignmentProto proto;
+  LogicalBufferProto* buffer0 = proto.add_logical_buffers();
+  buffer0->set_id(0);
+  buffer0->mutable_defined_at()->set_instruction_id(10);
+  buffer0->set_size(16);
+  SetUnpaddedSize(computation, /*id=*/10, /*size=*/16);
+
+  HeapSimulatorTrace* trace = proto.add_heap_simulator_traces();
+  HeapSimulatorTrace::Event* event = trace->add_events();
+  event->set_buffer_id(0);
+  event->set_kind(HeapSimulatorTrace::Event::SHARE_WITH);
+  event->set_share_with_canonical_id(0);
+  event->set_instruction_name("share_self");
+
+  EXPECT_THAT(ComputePeakMemorySizes(proto, hlo),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(ComputePeakMemory(proto),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+}
+
 TEST(ComputeLogicalBufferUnpaddedSizesTest, Basic) {
   HloModuleProto hlo;
   HloComputationProto* computation = hlo.add_computations();
@@ -5447,6 +6787,96 @@ TEST(ComputeLogicalBufferUnpaddedSizesTest, Basic) {
   EXPECT_EQ(sizes.size(), 2);
   EXPECT_EQ(sizes[0], 100);
   EXPECT_EQ(sizes[1], 400);
+}
+
+TEST(ComputeLogicalBufferUnpaddedSizesTest, NestedTuple) {
+  HloModuleProto hlo;
+  HloComputationProto* computation = hlo.add_computations();
+  BufferAssignmentProto proto;
+
+  // Instruction 10: flat tuple (f32[10], s32[20]) to verify depth <= 1 is
+  // unchanged.
+  HloInstructionProto* flat_inst = computation->add_instructions();
+  flat_inst->set_id(10);
+  *flat_inst->mutable_shape() =
+      ShapeUtil::MakeTupleShape(
+          {ShapeUtil::MakeShape(F32, {10}), ShapeUtil::MakeShape(S32, {20})})
+          .ToProto();
+
+  LogicalBufferProto* flat_buf0 = proto.add_logical_buffers();
+  flat_buf0->set_id(0);
+  flat_buf0->mutable_defined_at()->set_instruction_id(10);
+  flat_buf0->mutable_defined_at()->add_shape_index(0);
+  flat_buf0->set_size(64);
+
+  LogicalBufferProto* flat_buf1 = proto.add_logical_buffers();
+  flat_buf1->set_id(1);
+  flat_buf1->mutable_defined_at()->set_instruction_id(10);
+  flat_buf1->mutable_defined_at()->add_shape_index(1);
+  flat_buf1->set_size(128);
+
+  // Instruction 20: nested 2-element top-level tuple:
+  //   ((s32[10]), (f32[8,8], f32[16], f32[100]))
+  // Top-level tuple has arity 2 (pointer table size = 2 * 8 = 16 bytes).
+  // Subtuple 0 has arity 1 (pointer table size = 1 * 8 = 8 bytes).
+  HloInstructionProto* nested_inst = computation->add_instructions();
+  nested_inst->set_id(20);
+  *nested_inst->mutable_shape() =
+      ShapeUtil::MakeTupleShape(
+          {ShapeUtil::MakeTupleShape({ShapeUtil::MakeShape(S32, {10})}),
+           ShapeUtil::MakeTupleShape({ShapeUtil::MakeShape(F32, {8, 8}),
+                                      ShapeUtil::MakeShape(F32, {16}),
+                                      ShapeUtil::MakeShape(F32, {100})})})
+          .ToProto();
+
+  // Buffer at {0, 0}: leaf s32[10] -> 40 bytes.
+  LogicalBufferProto* nested_buf0 = proto.add_logical_buffers();
+  nested_buf0->set_id(2);
+  nested_buf0->mutable_defined_at()->set_instruction_id(20);
+  nested_buf0->mutable_defined_at()->add_shape_index(0);
+  nested_buf0->mutable_defined_at()->add_shape_index(0);
+  nested_buf0->set_size(64);
+
+  // Buffer at {1, 0} (Branch B regression: last component 0 is < top-level
+  // arity 2, so old code resolved top-level element 0 and returned 8 bytes).
+  // Leaf f32[8,8] -> 256 bytes.
+  LogicalBufferProto* nested_buf1 = proto.add_logical_buffers();
+  nested_buf1->set_id(3);
+  nested_buf1->mutable_defined_at()->set_instruction_id(20);
+  nested_buf1->mutable_defined_at()->add_shape_index(1);
+  nested_buf1->mutable_defined_at()->add_shape_index(0);
+  nested_buf1->set_size(512);
+
+  // Buffer at {1, 2} (Branch A regression: last component 2 is >= top-level
+  // arity 2, so old code kept the top-level 2-tuple and returned 16 bytes).
+  // Leaf f32[100] -> 400 bytes.
+  LogicalBufferProto* nested_buf2 = proto.add_logical_buffers();
+  nested_buf2->set_id(4);
+  nested_buf2->mutable_defined_at()->set_instruction_id(20);
+  nested_buf2->mutable_defined_at()->add_shape_index(1);
+  nested_buf2->mutable_defined_at()->add_shape_index(2);
+  nested_buf2->set_size(512);
+
+  // Buffer at {0, 99}: out-of-range component 99 degrades gracefully to
+  // historical behavior (last component 99 >= top-level arity 2 -> top-level
+  // 2-tuple pointer table size = 16 bytes) without crashing.
+  LogicalBufferProto* oob_buf = proto.add_logical_buffers();
+  oob_buf->set_id(5);
+  oob_buf->mutable_defined_at()->set_instruction_id(20);
+  oob_buf->mutable_defined_at()->add_shape_index(0);
+  oob_buf->mutable_defined_at()->add_shape_index(99);
+  oob_buf->set_size(64);
+
+  ASSERT_OK_AND_ASSIGN(auto sizes,
+                       ComputeLogicalBufferUnpaddedSizes(hlo, proto));
+
+  EXPECT_EQ(sizes.size(), 6);
+  EXPECT_EQ(sizes[0], 40);   // flat {0}: 10 * 4 bytes
+  EXPECT_EQ(sizes[1], 80);   // flat {1}: 20 * 4 bytes
+  EXPECT_EQ(sizes[2], 40);   // nested {0, 0}: 10 * 4 bytes (not 8)
+  EXPECT_EQ(sizes[3], 256);  // nested {1, 0}: 8 * 8 * 4 bytes (not 8)
+  EXPECT_EQ(sizes[4], 400);  // nested {1, 2}: 100 * 4 bytes (not 16)
+  EXPECT_EQ(sizes[5], 16);   // out-of-range {0, 99}: fallback -> 16 bytes
 }
 
 TEST(ComputeTotalAllocationBytesTest, EmptyProto) {
@@ -6317,6 +7747,13 @@ TEST_F(BufferAssignmentTest,
 
   EXPECT_FALSE(proto.logical_buffers().empty());
   EXPECT_FALSE(proto.buffer_aliases().empty());
+  int64_t expected_aliases = 0;
+  for (const HloBuffer& buffer : buffers->alias_analysis().buffers()) {
+    if (buffers->HasAllocation(buffer) && buffer.values().size() > 1) {
+      expected_aliases += buffer.values().size() - 1;
+    }
+  }
+  EXPECT_EQ(proto.buffer_aliases_size(), expected_aliases);
   for (const BufferAllocationProto& alloc : proto.buffer_allocations()) {
     for (int i = 1; i < alloc.assigned_size(); ++i) {
       EXPECT_LT(alloc.assigned(i - 1).logical_buffer_id(),
@@ -6884,6 +8321,44 @@ ENTRY main {
   EXPECT_EQ(slice0.index(), buffer0_slice.index());
   EXPECT_EQ(slice0.offset(), 0);
   EXPECT_GE(buffer0_slice.offset(), slice0.size());
+}
+
+TEST_F(BufferAssignmentTest, PerAllocationHloAccessors) {
+  constexpr absl::string_view kHlo = R"hlo(
+    HloModule PerAllocationHloAccessors, is_scheduled=true
+    ENTRY main {
+      p0 = f32[100] parameter(0)
+      c0 = f32[100] constant(0)
+      add = f32[100] add(p0, c0)
+      log = f32[100] log(add)
+      ROOT slice = f32[1] slice(log), slice={[0:1]}
+    }
+  )hlo";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kHlo));
+  BufferAssigner::Options opts;
+  opts.allocate_buffers_for_constants = true;
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<BufferAssignment> assignment,
+      BufferAssigner::Run(
+          module.get(),
+          std::make_unique<SequentialHloOrdering>(module->schedule()),
+          &BufferSizeBytes, &alias_info_,
+          [](LogicalBuffer::Color) { return 1; }, std::move(opts)));
+
+  const HloInstruction* add =
+      module->entry_computation()->GetInstructionWithName("add");
+  const HloValue& add_value =
+      assignment->dataflow_analysis().GetUniqueValueAt(add);
+  const BufferAllocation& alloc = assignment->GetAssignedAllocation(add_value);
+  ASSERT_OK_AND_ASSIGN(const BufferAllocation::Slice expected_slice,
+                       assignment->GetUniqueTopLevelSlice(add));
+
+  EXPECT_TRUE(assignment->assigned_buffers(alloc).contains(&add_value));
+  EXPECT_EQ(assignment->GetAssignedSlice(add_value), expected_slice);
+  EXPECT_FALSE(assignment->PeakMemoryLogicalBuffers(alloc).empty());
+  EXPECT_TRUE(assignment->CrossColorBuffers(alloc).empty());
+  EXPECT_FALSE(assignment->MemoryUsageReport(alloc, "").empty());
 }
 }  // namespace
 }  // namespace xla

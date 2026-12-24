@@ -38,6 +38,7 @@ limitations under the License.
 #include "xla/core/collectives/communicator.h"
 #include "xla/hlo/ir/collective_op_group_mode.h"
 #include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/layout.h"
 #include "xla/runtime/device_id.h"
 #include "xla/service/buffer_assignment.h"
 #include "xla/service/gpu/buffer_allocations.h"
@@ -141,6 +142,11 @@ class CollectiveThunk : public Command {
 
   CommunicationId communication_id() const { return communication_id_; }
   CollectivesMode collectives_mode() const { return collectives_mode_; }
+  const CollectiveConfig& collective_config() const { return config(); }
+
+  // Marks this collective as launched inside an async start/done scope.
+  void set_async(bool is_async) { is_async_ = is_async; }
+  bool is_async() const { return is_async_; }
 
   // Returns the clique key used by this collective thunk at run time.
   absl::StatusOr<GpuCliqueKey> GetCliqueKey(const ExecuteParams& params) const;
@@ -226,6 +232,7 @@ class CollectiveThunk : public Command {
 
   CommunicationId communication_id_;
   CollectivesMode collectives_mode_;
+  bool is_async_ = false;
 
   // Device assignment is owned by PjRtExecutable and never changes between
   // thunk executions, and replica groups are baked into the thunk at compile
@@ -282,6 +289,12 @@ struct DeviceBufferPair {
   se::DeviceAddressBase destination_buffer;
   int64_t source_memory_space;
   int64_t destination_memory_space;
+
+  // Only buffers in the collective memory space are remotely accessible.
+  bool IsRMA() const {
+    return source_memory_space == Layout::kCollectiveMemorySpace &&
+           destination_memory_space == Layout::kCollectiveMemorySpace;
+  }
 };
 
 absl::StatusOr<std::vector<DeviceBufferPair>> ConvertToDeviceBuffers(

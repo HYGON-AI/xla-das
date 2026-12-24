@@ -98,14 +98,14 @@ class StreamExecutorGpuRawClient : public PjRtStreamExecutorRawClient {
       bool abort_collectives_on_failure = false,
       std::unique_ptr<gpu::GpuExecutableRunOptions> gpu_run_options = nullptr,
       std::shared_ptr<gpu::AllocatorMemoryRegistration> memory_registration =
-          nullptr)
+          nullptr,
+      tsl::RCReference<const GpuMultiSliceConfig> multi_slice_config = {})
       : PjRtStreamExecutorRawClient(
-            std::move(local_device_states), std::move(allocator), client,
-            std::move(host_memory_allocator),
+            platform_id, std::move(local_device_states), std::move(allocator),
+            client, std::move(host_memory_allocator),
             should_stage_host_to_device_transfers, std::move(async_work_runner),
             executor, std::move(gpu_run_options),
-            confidential_computing_enabled),
-        platform_id_(platform_id),
+            confidential_computing_enabled, std::move(multi_slice_config)),
         kv_store_(std::move(kv_store)),
         cache_fabric_handles_(cache_fabric_handles),
         abort_collectives_on_failure_(abort_collectives_on_failure),
@@ -164,8 +164,6 @@ class StreamExecutorGpuRawClient : public PjRtStreamExecutorRawClient {
   GetOrImportFabricHandle(se::StreamExecutor* executor,
                           absl::string_view fabric_handle);
 
-  PjRtPlatformId platform_id_;
-
   std::shared_ptr<KeyValueStoreInterface> kv_store_;
   // Whether to cache fabric handles. Exporting and importing fabric handles can
   // be expensive, but it makes sense to cache them only if there are only a
@@ -210,9 +208,18 @@ absl::Status ExchangeEmptyStreamExecutorGpuTopology(
     absl::Duration get_global_topology_timeout = absl::Minutes(5));
 
 // Creates allocator memory registration and adds the required suballocator
-// visitors to `allocator_config`.
+// visitors to `allocator_config`. Returns nullptr when registration is off or
+// the pool is not preallocated.
 std::shared_ptr<gpu::AllocatorMemoryRegistration>
 CreateAllocatorMemoryRegistration(GpuAllocatorConfig* allocator_config);
+
+// Memory fraction the BFC allocator is built with: the client's resolved
+// policy unless --xla_gpu_memory_fraction_policy is set, pinned to a
+// FixedMemFraction (with a warning) when
+// --xla_gpu_enable_nccl_user_buffers_in_default_space requires a fixed arena
+// for the shared spatial pool. Fails if the flag does not parse.
+absl::StatusOr<MemFraction> ResolveBfcMemFraction(
+    const GpuAllocatorConfig& allocator_config);
 
 }  // namespace xla
 
