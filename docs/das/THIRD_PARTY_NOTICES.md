@@ -57,7 +57,7 @@ and are ordered to match that directory listing.
 | LLVM Project | https://github.com/llvm/llvm-project | `c03c4571b1b00894a559a265baefe1924db73a27` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/llvm` | Yes |
 | LLVM OpenMP Runtime | https://github.com/llvm/llvm-project (openmp 10.0.1 release tarball) | 10.0.1 | Apache License, Version 2.0 with LLVM Exceptions | `third_party/llvm_openmp` | — |
 | Intel MKL | https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html | n/a (license-declaration stub) | BSD-3-Clause License (as declared by the vendored Bazel package) | `third_party/mkl` | — |
-| oneDNN (MKL-DNN) | https://github.com/oneapi-src/oneDNN | 3.7.3 | Apache License, Version 2.0 | `third_party/mkl_dnn` | — |
+| oneDNN (MKL-DNN) | https://github.com/oneapi-src/oneDNN | 3.7.3 (default) / 3.14.1 (async, Linux x86_64) / `706abccc1fd48aa65fac796deed278b65311e203` (async AArch64) / 3.11.3 (ACL) | Apache License, Version 2.0 | `third_party/mkl_dnn` | Yes (3.7.3 and 3.14.1) |
 | MPItrampoline | https://github.com/eschnett/mpitrampoline | `25efb0f7a4cd00ed82bafb8b1a6285fc50d297ed` | MIT License | `third_party/mpitrampoline` | — |
 | nanobind | https://github.com/wjakob/nanobind | `da42c8a5890eff09e672e7cfd953627655aa3e28` | BSD-3-Clause License | `third_party/nanobind` | — |
 | NASM | https://www.nasm.us/ | 2.14.02 | BSD-2-Clause License | `third_party/nasm` | — |
@@ -72,7 +72,8 @@ and are ordered to match that directory listing.
 | PThreadpool | https://github.com/google/pthreadpool | `15a6644ba1c45f1acc16ac1e883efc3e56c6bed2` | BSD-2-Clause License | `third_party/pthreadpool` | — |
 | absl-py | https://github.com/abseil/abseil-py | 2.1.0 | Apache License, Version 2.0 | `third_party/py/absl_py` | — |
 | ml_dtypes | https://github.com/jax-ml/ml_dtypes | `00d98cd92ade342fef589c0470379abb27baebe9` | Apache License, Version 2.0 | `third_party/py/ml_dtypes` | — |
-| NumPy | https://github.com/numpy/numpy | 2.4.6 (pinned in `requirements_lock_3_11.txt`) | BSD-3-Clause License | `third_party/py/numpy` | — |
+| rules_ml_toolchain | https://github.com/google-ml-infra/rules_ml_toolchain | `9ff8598c6dfa182f4fd49f9af761c67bc2e50abd` | Apache License, Version 2.0 | `MODULE.bazel`, `third_party/py/hcu-adaptation.patch` | Yes |
+| NumPy | https://github.com/numpy/numpy | 2.4.6 (`requirements_lock_3_11.txt`) / 2.5.4 (`requirements_lock_3_12.txt`) | BSD-3-Clause License | `third_party/py/numpy` | — |
 | pybind11 | https://github.com/pybind/pybind11 | 3.0.0 | BSD-3-Clause License | `third_party/pybind11.BUILD` | — |
 | Bazel pybind11_abseil | https://github.com/pybind/pybind11_abseil | 202402.0 | Apache License, Version 2.0 | `third_party/pybind11_abseil` | — |
 | Bazel pybind11_bazel | https://github.com/pybind/pybind11_bazel | 3.0.0 | Apache License, Version 2.0 | `third_party/pybind11_bazel` | — |
@@ -96,7 +97,7 @@ and are ordered to match that directory listing.
 | Tensor IR | https://github.com/NVIDIA/tensor-ir | `f6e7e8c6270b119cdcbcfc5e952cf9186bdf074e` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/tensor_ir` | — |
 | TensorRT | https://github.com/NVIDIA/TensorRT | `9ec6eb6db39188c9f3d25f49c8ee3a9721636b56` | Apache License, Version 2.0 | `third_party/tensorrt` | — |
 | Transformer Engine | https://github.com/NVIDIA/TransformerEngine | 2.5 | Apache License, Version 2.0 | `third_party/transformer_engine` | — |
-| OpenAI Triton | https://github.com/triton-lang/triton | `f8cddb947b471d6902a39f62d0894d1e552e5e75` | MIT License | `third_party/triton` | Yes, use https://github.com/HYGON-AI/triton-das/commit/16adea467b6892a5625ccfbd38568f021326ea48 |
+| OpenAI Triton | https://github.com/triton-lang/triton | Upstream XLA 0.12.1 pin `f8cddb947b471d6902a39f62d0894d1e552e5e75` | MIT License | `third_party/triton` | Yes. HCU builds replace the upstream pin with [triton-das@16adea46](https://github.com/HYGON-AI/triton-das/commit/16adea467b6892a5625ccfbd38568f021326ea48), based on Triton `release/3.9.x`. |
 | TensorFlow Standard Library | https://github.com/openxla/xla/tree/main/xla/tsl | vendored with XLA `e64e58afaf8b489d66e49de0c937a356f9d04c93` | Apache License, Version 2.0 | `third_party/tsl`, `xla/tsl` | — |
 | libuv | https://github.com/libuv/libuv | 1.38.0 | MIT License | `third_party/uv` | — |
 | XNNPACK | https://github.com/google/XNNPACK | `7baca675bedab9b8a835deb0a3148f9a3364788c` | BSD-3-Clause License | `third_party/xnnpack` | — |
