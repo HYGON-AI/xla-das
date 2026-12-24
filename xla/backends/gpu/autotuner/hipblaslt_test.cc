@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -364,7 +368,7 @@ class HipblasLtFp8OutputTest : public HipblasLtBackendTest {
 };
 
 // The output is unfused only if hipBLASLt has no algorithm for the FP8 output.
-// It has D-scaled algorithms only for E4M3 x E4M3 -> E4M3 on gfx950.
+// gfx92a needs a separate D scale even for E4M3 inputs and output.
 TEST_F(HipblasLtFp8OutputTest, UnfusesOutputOnlyWithoutAlgorithms) {
   const auto* rocm_cc =
       target_config_.device_description.gpu_compute_capability()
@@ -372,9 +376,11 @@ TEST_F(HipblasLtFp8OutputTest, UnfusesOutputOnlyWithoutAlgorithms) {
   if (rocm_cc == nullptr || !rocm_cc->has_ocp_fp8_support()) {
     GTEST_SKIP() << "Requires OCP FP8 support.";
   }
+  const bool is_gfx92a = rocm_cc->gfx_version() == "gfx92a";
   // {A type, has a D scale, unfuses the output}
   for (auto [a_type, has_d_scale, unfused] :
-       {std::tuple{"f8e5m2", false, false}, std::tuple{"f8e4m3fn", true, false},
+       {std::tuple{"f8e5m2", false, false},
+        std::tuple{"f8e4m3fn", true, is_gfx92a},
         std::tuple{"f8e5m2", true, true}}) {
     SCOPED_TRACE(testing::Message() << a_type << " " << has_d_scale);
     ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
@@ -384,7 +390,8 @@ TEST_F(HipblasLtFp8OutputTest, UnfusesOutputOnlyWithoutAlgorithms) {
         backend_.GetSupportedConfigs(
             *module->entry_computation()->root_instruction()->operand(0)));
     ASSERT_THAT(configs, testing::Not(testing::IsEmpty()));
-    if (unfused && !configs[0]->gemm().unfuse_fp8_output()) {
+    if (has_d_scale && absl::string_view(a_type) == "f8e5m2" &&
+        !configs[0]->gemm().unfuse_fp8_output()) {
       GTEST_SKIP() << "hipBLASLt has D-scaled algorithms for E5M2 x E4M3.";
     }
     for (const std::unique_ptr<BackendConfig>& config : configs) {
