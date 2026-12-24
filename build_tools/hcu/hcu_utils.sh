@@ -5,6 +5,17 @@
 
 set -euo pipefail
 
+hcu_default_targets() {
+    local dtk_dir="${1:-/opt/dtk}"
+    local targets="gfx906,gfx926,gfx928,gfx936,gfx938,gfx92a"
+    # gfx946 needs both device bitcode and matching rocPRIM headers.
+    if [[ -f "${dtk_dir}/amdgcn/bitcode/oclc_isa_version_946.bc" ]] &&
+        grep -q 'gfx946' "${dtk_dir}/include/rocprim/config.hpp"; then
+        targets+=",gfx946"
+    fi
+    printf '%s\n' "${targets}"
+}
+
 hcu_profiler_supported() {
     local dtk_dir="${1:-/opt/dtk}"
     local version_file="${dtk_dir}/.info/rocm_version"
@@ -101,10 +112,11 @@ hcu_collect_failed_test_logs() {
 hcu_action="${1:-}"
 if (($#)); then shift; fi
 case "${hcu_action}" in
+    default_targets) hcu_default_targets "$@" ;;
     profiler_supported) hcu_profiler_supported "$@" ;;
     normalize_devices) hcu_normalize_devices "$@" ;;
     verify_devices) hcu_verify_devices "$@" ;;
     count_devices) hcu_count_devices "$@" ;;
     collect_failed_test_logs) hcu_collect_failed_test_logs "$@" ;;
-    *) echo "Usage: hcu_utils.sh {profiler_supported|normalize_devices|verify_devices|count_devices|collect_failed_test_logs} [args...]" >&2; exit 2 ;;
+    *) echo "Usage: hcu_utils.sh {default_targets|profiler_supported|normalize_devices|verify_devices|count_devices|collect_failed_test_logs} [args...]" >&2; exit 2 ;;
 esac
