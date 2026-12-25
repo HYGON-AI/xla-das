@@ -389,7 +389,7 @@ class RewriteExtract : public mlir::OpRewritePattern<ExtractOp> {
       Value result = DescriptorLoadOp::create(
           builder, ordered_type, cast_to_tensor_desc.getResult(0),
           xtriton::IndexCast(builder, builder.getI32Type(), ordered_offsets),
-          /*cachePolicy=*/mlir::Attribute());
+          /*cachePolicy=*/nullptr);
 
       // Insert a transpose if the layout is not major-to-minor, unless it only
       // moves unit dimensions. A reshape suffices then, and lets Triton feed
@@ -429,7 +429,7 @@ class RewriteExtract : public mlir::OpRewritePattern<ExtractOp> {
       Value result = DescriptorLoadOp::create(
           builder, ordered_type, desc.getResult(),
           xtriton::IndexCast(builder, builder.getI32Type(), ordered_offsets),
-          /*cachePolicy=*/mlir::Attribute());
+          /*cachePolicy=*/nullptr);
 
       if (!xtriton::IsMajorToMinorLayout(operands.layout)) {
         result = TransOp::create(
@@ -461,10 +461,8 @@ class RewriteExtract : public mlir::OpRewritePattern<ExtractOp> {
           builder, builder.getZeroAttr(RankedTensorType::get(
                        tile_shape, tile_type.getElementType())));
     }
-    auto load = LoadOp::create(
-        builder, ptr, mask, other,
-        /*cachePolicy=*/mlir::Attribute(),
-        builder.getBoolAttr(false));
+    auto load = LoadOp::create(builder, ptr, mask, other,
+                               /*isVolatile=*/false);
     rewriter.replaceOp(op, load);
     return mlir::success();
   }
@@ -589,10 +587,7 @@ class RewriteInsert : public mlir::OpRewritePattern<InsertOp> {
       auto [ptr, mask] = xtriton::CreateTensorOfPointersAndMask(
           builder, op.getDst(), dst_shape, dst_layout, offsets, sizes, strides,
           reduced_dims, tile_shape);
-      StoreOp::create(
-          builder, ptr, op.getSrc(), mask,
-          /*cachePolicy=*/mlir::Attribute(),
-          /*ignore_cta=*/mlir::UnitAttr());
+      StoreOp::create(builder, ptr, op.getSrc(), mask);
     }
     rewriter.eraseOp(op);
     return mlir::success();
@@ -619,11 +614,7 @@ class RewriteScalarInsert : public mlir::OpRewritePattern<tensor::InsertOp> {
     auto cast_dst_to_tensor_ptr_type = mlir::UnrealizedConversionCastOp::create(
                                            builder, ptr_type, op.getDest())
                                            .getResult(0);
-    StoreOp::create(
-        builder, cast_dst_to_tensor_ptr_type, op.getScalar(),
-        /*mask=*/Value(),
-        /*cachePolicy=*/mlir::Attribute(),
-        /*ignore_cta=*/mlir::UnitAttr());
+    StoreOp::create(builder, cast_dst_to_tensor_ptr_type, op.getScalar());
     rewriter.replaceOp(op, op.getDest());
     return mlir::success();
   }
@@ -645,11 +636,8 @@ class RewriteScalarExtract : public mlir::OpRewritePattern<tensor::ExtractOp> {
     auto cast_src_to_tensor_ptr_type = mlir::UnrealizedConversionCastOp::create(
                                            builder, ptr_type, op.getTensor())
                                            .getResult(0);
-    auto scalar = LoadOp::create(
-        builder, cast_src_to_tensor_ptr_type, /*mask=*/Value(),
-        /*other=*/Value(),
-        /*cachePolicy=*/mlir::Attribute(),
-        builder.getBoolAttr(false));
+    auto scalar = LoadOp::create(builder, cast_src_to_tensor_ptr_type,
+                                 /*isVolatile=*/false);
     rewriter.replaceOp(op, scalar.getResult());
     return mlir::success();
   }

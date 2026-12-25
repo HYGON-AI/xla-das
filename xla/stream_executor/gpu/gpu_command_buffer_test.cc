@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2023 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -18,6 +22,7 @@ limitations under the License.
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -27,6 +32,8 @@ limitations under the License.
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
+#include "absl/synchronization/notification.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "xla/service/platform_util.h"
 #include "xla/stream_executor/command_buffer.h"
@@ -143,6 +150,88 @@ TEST_F(GpuCommandBufferTest, LaunchSingleKernel) {
   std::fill(dst.begin(), dst.end(), 42);
   ASSERT_OK(stream->Memcpy(dst.data(), d, byte_length));
   ASSERT_EQ(dst, expected);
+}
+
+TEST_F(GpuCommandBufferTest, CommandBufferOutlivesSubmittedStream) {
+  Platform* platform = GpuPlatform();
+  StreamExecutor* executor = platform->ExecutorForDevice(0).value();
+
+  ASSERT_OK_AND_ASSIGN(auto cmd_buffer,
+                       executor->CreateCommandBuffer(primary));
+  ASSERT_OK(cmd_buffer->Finalize());
+
+  {
+    ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
+
+    ASSERT_OK_AND_ASSIGN(auto timer, stream->CreateEventBasedTimer(
+                                         /*use_delay_kernel=*/true));
+    constexpr int kSubmissionCount = 20;
+    for (int i = 0; i < kSubmissionCount; ++i) {
+      ASSERT_OK(cmd_buffer->Submit(stream.get()));
+    }
+
+    // Releasing the delay kernel synchronizes the submitted graphs.
+    timer.reset();
+    ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  }
+
+  cmd_buffer.reset();
+}
+
+TEST_F(GpuCommandBufferTest,
+       CommandBufferDestructionWaitsForInFlightGraphWhileStreamLives) {
+  StreamExecutor* executor = GpuPlatform()->ExecutorForDevice(0).value();
+  ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
+  ASSERT_OK_AND_ASSIGN(auto add, LoadAddI32TestKernel(executor));
+
+  constexpr int64_t kLength = 4;
+  constexpr int64_t kByteLength = sizeof(int32_t) * kLength;
+  DeviceAddress<int32_t> a = executor->AllocateArray<int32_t>(kLength, 0);
+  DeviceAddress<int32_t> b = executor->AllocateArray<int32_t>(kLength, 0);
+  DeviceAddress<int32_t> c = executor->AllocateArray<int32_t>(kLength, 0);
+  ASSERT_OK(stream->Memset32(&a, 1, kByteLength));
+  ASSERT_OK(stream->Memset32(&b, 2, kByteLength));
+  ASSERT_OK(stream->MemZero(&c, kByteLength));
+
+  ASSERT_OK_AND_ASSIGN(auto cmd_buffer, executor->CreateCommandBuffer(primary));
+  ASSERT_OK(cmd_buffer
+                ->CreateLaunch(add, ThreadDim(), BlockDim(4), {}, {}, a, b, c)
+                .status());
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK_AND_ASSIGN(auto timer,
+                       stream->CreateEventBasedTimer(/*use_delay_kernel=*/true));
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+
+  absl::Notification destruction_ready;
+  absl::Notification allow_destruction_reset;
+  absl::Notification destruction_reset_started;
+  absl::Notification destruction_finished;
+  std::thread destroyer([cmd_buffer = std::move(cmd_buffer),
+                         &destruction_ready, &allow_destruction_reset,
+                         &destruction_reset_started,
+                         &destruction_finished]() mutable {
+    destruction_ready.Notify();
+    allow_destruction_reset.WaitForNotification();
+    destruction_reset_started.Notify();
+    cmd_buffer.reset();
+    destruction_finished.Notify();
+  });
+  destruction_ready.WaitForNotification();
+  allow_destruction_reset.Notify();
+  destruction_reset_started.WaitForNotification();
+
+  // Release the delay kernel after the command buffer reset has started.
+  if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
+    EXPECT_FALSE(destruction_finished.WaitForNotificationWithTimeout(
+        absl::Milliseconds(50)));
+  }
+  timer.reset();
+  destroyer.join();
+
+  std::vector<int32_t> result(kLength, 0);
+  ASSERT_OK(stream->Memcpy(result.data(), c, kByteLength));
+  ASSERT_OK(stream->BlockHostUntilDone());
+  EXPECT_EQ(result, std::vector<int32_t>(kLength, 3));
 }
 
 // DynShmemKernel is an in-process kernel (loaded from its host symbol), so this

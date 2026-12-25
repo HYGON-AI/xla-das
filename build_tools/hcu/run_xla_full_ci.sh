@@ -17,6 +17,7 @@
 #   ARTIFACTS_DIR            run artifact logs, default <workspace>/ci-artifacts
 #   MAX_JOBS                 bazel --jobs
 #   HIP_VISIBLE_DEVICES      cards this run may use, unset means every card
+#   TF_ROCM_AMDGPU_TARGETS   GPU targets, default probed from the DTK install
 
 set -ex
 
@@ -36,6 +37,7 @@ fi
 EXCLUDED_TESTS=(
 # hcu support MaxGridDim to 2147483647 but rocm just support 65535
     "GpuKernelTilingTest.ReductionInputTooLarge"
+    "TooManyBlocksTest.FailsWithInvalidStatus"
 # The HipnnConvolution_1257 algorithm in convolution_test exhibits FP32-to-FP16 conversion mismatches against the IEEE standard
 # This behavior is intentionally designed in DTK, so the test is skipped
     "Convolve2D_1x3x3x5_3x3x5x3_Valid/1.Types"
@@ -46,10 +48,6 @@ EXCLUDED_TESTS=(
 # HCU Triton backend cannot legalize the f8e5m2->f32 upcast
     "DotTestTestSuite/DotTest.IsTritonSupportedExecutesCorrectlyForDot/f8e5m2_dot"
 # Align with rocm upstream excluded tests
-    "MxScaledDotExecutionTest.MxFp4Fp8MixedBatchedCorrectness"
-    "NumericTestsForBlas/NumericTestsForBlas.Infinity/dot_tf32_tf32_f32_x3"
-    "HloOpProfilerTest.BasicMeasurementsAreCorrect"
-    "PrngTest.PassInGlobalRngSeed"
     "ConvolutionTest.Convolve3D_1x4x2x3x3_2x2x2x3x3_Valid*"
     "ConvolutionTest.Convolve_1x1x4x4_1x1x2x2_Valid*"
     "ConvolutionTest.Convolve_1x1x4x4_1x1x2x2_Same*"
@@ -71,10 +69,21 @@ fi
 TAG_FILTERS=$(HCU_PROFILER_ENABLED="${HCU_PROFILER_ENABLED}" bash "${SCRIPT_DIR}/hcu_tag_filters.sh")
 
 TARGET_SET_ARGS=()
+TARGET_PATTERN_ARGS=()
 PASSTHROUGH_ARGS=()
 BUILD_ONLY=0
 GPU_MODE="single_gpu"
-for arg in "$@"; do
+while (($#)); do
+    arg=$1
+    shift
+    if [[ "$arg" == --repo_env || "$arg" == --action_env ]]; then
+        if (($# == 0)); then
+            echo "Missing value for $arg" >&2
+            exit 2
+        fi
+        arg+="=$1"
+        shift
+    fi
     case "$arg" in
         --build)
             BUILD_ONLY=1
@@ -98,19 +107,30 @@ for arg in "$@"; do
         --config=hcu_sgpu|--config=hcu_mgpu)
             TARGET_SET_ARGS+=("$arg")
             ;;
+        --repo_env=TF_ROCM_AMDGPU_TARGETS=*|--action_env=TF_ROCM_AMDGPU_TARGETS=*)
+            # The last target list controls both configuration and compilation.
+            TF_ROCM_AMDGPU_TARGETS=${arg#*=TF_ROCM_AMDGPU_TARGETS=}
+            ;;
+        --)
+            TARGET_PATTERN_ARGS=("--" "$@")
+            break
+            ;;
         *)
             PASSTHROUGH_ARGS+=("$arg")
             ;;
     esac
 done
 
+if [[ -z "${TF_ROCM_AMDGPU_TARGETS:-}" ]]; then
+    TF_ROCM_AMDGPU_TARGETS=$(bash "${SCRIPT_DIR}/hcu_utils.sh" default_targets "${DTK_DIR}")
+fi
+
 COMMAND_ARGS=(test --config=hcu_test)
-TARGET_PATTERN_ARGS=()
 MODE_ARGS=()
 if ((BUILD_ONLY)); then
     COMMAND_ARGS=(build)
     MODE_ARGS=(--build_tests_only)
-    if ((${#TARGET_SET_ARGS[@]})); then
+    if ((${#TARGET_SET_ARGS[@]} && !${#TARGET_PATTERN_ARGS[@]})); then
         TARGET_PATTERN_ARGS=(//xla/...)
     fi
     TARGET_SET_ARGS=()
@@ -207,6 +227,8 @@ bazel --bazelrc="${SCRIPT_DIR}/hcu_xla.bazelrc" "${COMMAND_ARGS[@]}" \
     "${DEVICE_ENV_ARGS[@]}" \
     --local_test_jobs="${LOCAL_TEST_JOBS}" \
     "${PASSTHROUGH_ARGS[@]}" \
+    --repo_env=TF_ROCM_AMDGPU_TARGETS="${TF_ROCM_AMDGPU_TARGETS}" \
+    --action_env=TF_ROCM_AMDGPU_TARGETS="${TF_ROCM_AMDGPU_TARGETS}" \
     --repo_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=ROCM_PATH="${DTK_DIR}" \
     --action_env=CLANG_COMPILER_PATH="${HCU_CLANG}" \
