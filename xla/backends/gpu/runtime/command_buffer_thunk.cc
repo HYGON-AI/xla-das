@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2023 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -586,37 +590,37 @@ void CommandBufferThunk::EvictCommandBuffers() {
   TraceMe trace("EvictCommandBuffers");
 
   auto* global_state = GetGlobalState();
-  absl::MutexLock global_state_lock(global_state->mutex);
-  VLOG(3) << "Evict command buffer thunk command buffers; tracked thunks = "
-          << global_state->state.size();
-
-  // Erase state for already destroyed thunks.
-  global_state->state.erase(
-      std::remove_if(global_state->state.begin(), global_state->state.end(),
-                     [](auto& weak_ptr) { return weak_ptr.expired(); }),
-      global_state->state.end());
-
-  // Evict command buffers for all tracked thunks.
+  std::vector<std::shared_ptr<ExecutorCommandBuffer>> to_destroy;
   int64_t num_evicted = 0;
-  for (auto& weak_ptr : global_state->state) {
-    auto ptr = weak_ptr.lock();
-    if (!ptr) {
-      continue;
-    }
+  {
+    absl::MutexLock global_state_lock(global_state->mutex);
+    VLOG(3) << "Evict command buffer thunk command buffers; tracked thunks = "
+            << global_state->state.size();
 
-    // Evict all command buffers.
-    ptr->device_states.ForEach([&](DeviceState& device_state) {
-      std::shared_ptr<ExecutorCommandBuffer> to_destroy;
-      {
+    // Erase state for already destroyed thunks.
+    global_state->state.erase(
+        std::remove_if(global_state->state.begin(), global_state->state.end(),
+                       [](auto& weak_ptr) { return weak_ptr.expired(); }),
+        global_state->state.end());
+
+    // Move command buffers out while holding locks, then destroy them below.
+    for (auto& weak_ptr : global_state->state) {
+      auto ptr = weak_ptr.lock();
+      if (!ptr) {
+        continue;
+      }
+
+      ptr->device_states.ForEach([&](DeviceState& device_state) {
         absl::MutexLock state_lock(device_state.mutex);
-        to_destroy = std::move(device_state.command_buffer);
-      }
-      if (to_destroy != nullptr) {
-        to_destroy.reset();
-        ++num_evicted;
-      }
-    });
+        if (device_state.command_buffer != nullptr) {
+          to_destroy.push_back(std::move(device_state.command_buffer));
+          ++num_evicted;
+        }
+      });
+    }
   }
+
+  to_destroy.clear();
 
   if (num_evicted > 0) {
     VLOG(3) << "Evicted " << num_evicted

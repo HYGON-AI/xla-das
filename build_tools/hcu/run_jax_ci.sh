@@ -16,7 +16,6 @@ SCRIPT_DIR=$(realpath "$(dirname "$0")")
 
 DTK_DIR="${DTK_DIR:-/opt/dtk}"
 AILLVM_DIR="${AILLVM_DIR:-${DTK_DIR}/aillvm}"
-TF_ROCM_AMDGPU_TARGETS="${TF_ROCM_AMDGPU_TARGETS:-gfx906,gfx926,gfx928,gfx936,gfx938,gfx92a}"
 HCU_CODEGEN_CONFIG="${HCU_CODEGEN_CONFIG:-hcu}"
 HCU_CLANG="${AILLVM_DIR}/bin/clang"
 HCU_CLANGXX="${AILLVM_DIR}/bin/clang++"
@@ -40,6 +39,10 @@ fi
 if [[ ! -f "${HCU_UTILS_SCRIPT}" ]]; then
   echo "HCU utility script not found: ${HCU_UTILS_SCRIPT}" >&2
   exit 1
+fi
+
+if [[ -z "${TF_ROCM_AMDGPU_TARGETS:-}" ]]; then
+  TF_ROCM_AMDGPU_TARGETS=$(bash "${HCU_UTILS_SCRIPT}" default_targets "${DTK_DIR}")
 fi
 
 OVERRIDE_XLA_REPO=()

@@ -1,4 +1,5 @@
 # Copyright 2026 The OpenXLA Authors. All Rights Reserved.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -1320,13 +1321,16 @@ cc_library(
     deps = [
         ":rocm_kernel",
         ":rocm_status",
+        "//xla/stream_executor:activate_context",
         "//xla/stream_executor:bit_pattern",
         "//xla/stream_executor:command_buffer",
         "//xla/stream_executor:device_address",
+        "//xla/stream_executor:event",
         "//xla/stream_executor:kernel",
         "//xla/stream_executor:kernel_args",
         "//xla/stream_executor:launch_dim",
         "//xla/stream_executor:platform",
+        "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_h",
         "//xla/stream_executor/gpu:gpu_command_buffer",
         "//xla/tsl/platform:env",

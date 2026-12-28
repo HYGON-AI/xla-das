@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2024 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -31,6 +35,7 @@ limitations under the License.
 #include "xla/stream_executor/bit_pattern.h"
 #include "xla/stream_executor/command_buffer.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/event.h"
 #include "xla/stream_executor/gpu/gpu_command_buffer.h"
 #include "xla/stream_executor/kernel.h"
 #include "xla/stream_executor/launch_dim.h"
@@ -54,6 +59,7 @@ class RocmCommandBuffer : public GpuCommandBuffer {
   RocmCommandBuffer(Mode mode, StreamExecutor* executor, hipGraph_t graph,
                     bool is_owned_graph)
       : GpuCommandBuffer(mode, executor),
+        executor_(executor),
         graph_(graph),
         is_owned_graph_(is_owned_graph) {}
 
@@ -209,11 +215,20 @@ class RocmCommandBuffer : public GpuCommandBuffer {
 
   absl::Status CheckCanBeUpdated() override;
 
+  void ReclaimCompletedEvents();
+  absl::StatusOr<std::unique_ptr<Event>> AcquireCompletionEvent();
+
   static_assert(std::is_pointer_v<hipGraph_t>, "hipGraph_t must be a pointer");
   static_assert(std::is_pointer_v<hipGraphExec_t>,
                 "hipGraphExec_t must be a pointer");
 
   RocmCommandBuffer* parent_ = nullptr;
+  StreamExecutor* executor_ = nullptr;
+
+  std::vector<std::unique_ptr<Event>> available_events_;
+  std::vector<std::unique_ptr<Event>> pending_events_;
+  size_t next_event_to_poll_ = 0;
+  bool completion_sync_failed_ = false;
 
   hipGraph_t graph_ = nullptr;
   bool is_owned_graph_ = true;

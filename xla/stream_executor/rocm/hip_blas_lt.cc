@@ -41,7 +41,6 @@ limitations under the License.
 #include "rocm/include/hipblaslt/hipblaslt-ext.hpp"
 #include "rocm/include/hipblaslt/hipblaslt.h"
 #include "rocm/include/rocblas/internal/rocblas-types.h"
-#include "rocm/rocm_config.h"
 #include "xla/primitive_util.h"
 #include "xla/status_macros.h"
 #include "xla/stream_executor/activate_context.h"
@@ -307,17 +306,9 @@ static absl::StatusOr<hipblasLtEpilogue_t> AsHipblasLtEpilogue(
     case gpu::BlasLt::Epilogue::kBiasThenGELUWithAux:
       return HIPBLASLT_EPILOGUE_GELU_AUX_BIAS;
     case gpu::BlasLt::Epilogue::kSILU:
-#if TF_ROCM_VERSION >= 70000
       return HIPBLASLT_EPILOGUE_SWISH_EXT;
-#else
-      return absl::InternalError("Unsupported epilogue: kSILU");
-#endif
     case gpu::BlasLt::Epilogue::kBiasThenSILU:
-#if TF_ROCM_VERSION >= 70000
       return HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT;
-#else
-      return absl::InternalError("Unsupported epilogue: kBiasThenSILU");
-#endif
     default:
       return absl::InternalError("Unsupported epilogue: " +
                                  std::to_string((int)epilogue));
@@ -749,7 +740,6 @@ absl::StatusOr<BlasLt::MatmulPlanPtr> BlasLt::GetHipBlasLtMatmulPlan(
                  HIP_R_8F_E4M3)
 
     // MX FP4 (F4E2M1FN) type combinations
-#if TF_ROCM_VERSION >= 70000
     TYPED_MATMUL(float, HIP_R_4F_E2M1, HIP_R_4F_E2M1, HIP_R_32F, HIP_R_32F)
     TYPED_MATMUL(float, HIP_R_4F_E2M1, HIP_R_4F_E2M1, HIP_R_32F, HIP_R_16F)
     TYPED_MATMUL(float, HIP_R_4F_E2M1, HIP_R_4F_E2M1, HIP_R_32F, HIP_R_16BF)
@@ -799,7 +789,6 @@ absl::StatusOr<BlasLt::MatmulPlanPtr> BlasLt::GetHipBlasLtMatmulPlan(
     TYPED_MATMUL(float, HIP_R_8F_E5M2, HIP_R_4F_E2M1, HIP_R_16BF, HIP_R_16BF)
     TYPED_MATMUL(float, HIP_R_8F_E5M2, HIP_R_4F_E2M1, HIP_R_16BF, HIP_R_32F)
     TYPED_MATMUL(float, HIP_R_8F_E5M2, HIP_R_4F_E2M1, HIP_R_16BF, HIP_R_16F)
-#endif  // TF_ROCM_VERSION >= 70000
 
     // Other data types:
     TYPED_MATMUL(float, HIP_R_16BF, HIP_R_16BF, HIP_R_16BF, HIP_R_16BF)
@@ -1088,12 +1077,7 @@ auto BlasLt::GroupedMatmulPlan::GetAlgorithms(size_t max_algorithm_count,
   std::unique_ptr<ActivateContext> activation = blas_lt_.executor_->Activate();
 
   TF_RET_CHECK(grouped_gemm_ != nullptr) << "Grouped GEMM is not initialized";
-#if TF_ROCM_VERSION >= 70000
   grouped_gemm_->setMaxWorkspaceBytes(max_workspace_size);
-#else
-  hipblaslt_ext::GemmPreferenceV2 preference;
-  preference.setMaxWorkspaceBytes(max_workspace_size);
-#endif
 
   const ProblemType& problem = problem_type_;
   hipblaslt_libstdcxx::Vector<hipblasLtMatmulHeuristicResult_t> heuristicResult;
@@ -1168,15 +1152,10 @@ absl::Status BlasLt::GroupedMatmulPlan::DoInitialize(
     }
   }
 
-#if TF_ROCM_VERSION >= 70000
   hipblaslt_libstdcxx::Vector<hipblaslt_ext::GemmEpilogue> epilogues(
       cfg_.group_count);
   hipblaslt_libstdcxx::Vector<hipblaslt_ext::GemmInputs> inputs(
       cfg_.group_count);
-#else
-  std::vector<hipblaslt_ext::GemmEpilogueV2> epilogues(cfg_.group_count);
-  std::vector<hipblaslt_ext::GemmInputsV2> inputs(cfg_.group_count);
-#endif
 
   // Convert the epilogue from the stored member variable
   ABSL_ASSIGN_OR_RETURN(auto hip_epilogue, AsHipblasLtEpilogue(epilogue));
@@ -1203,11 +1182,7 @@ absl::Status BlasLt::GroupedMatmulPlan::DoInitialize(
     inputs[i].setBeta(static_cast<void*>(&sbeta));
   }
 
-#if TF_ROCM_VERSION >= 70000
   hipblaslt_ext::GemmProblemType problem(
-#else
-  hipblaslt_ext::GemmProblemTypeV2 problem(
-#endif
       AsHipblasOperation(cfg_.trans_a), AsHipblasOperation(cfg_.trans_b),
       AsHipblasDataType(cfg_.type_a), AsHipblasDataType(cfg_.type_b),
       AsHipblasDataType(cfg_.type_c), AsHipblasDataType(cfg_.type_d),

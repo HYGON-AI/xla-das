@@ -34,6 +34,7 @@ limitations under the License.
 #include "xla/backends/autotuner/backends.pb.h"
 #include "xla/backends/autotuner/codegen_backend.h"
 #include "xla/backends/gpu/codegen/emitters/mlir_kernel_emitter.h"
+#include "xla/backends/gpu/transforms/config_assigner_pass.h"
 #include "xla/hlo/analysis/alias_info.h"
 #include "xla/hlo/analysis/symbolic_expr.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
@@ -106,6 +107,29 @@ class FactoryTest : public xla::HloHardwareIndependentTestBase,
             HloHardwareIndependentTestBase::GetDebugOptionsForTest()),
         allocator_(stream_executor_) {}
 };
+
+TEST_F(FactoryTest, ConfigAssignerPreservesFilteredEmptyAllowlist) {
+  debug_options_.clear_xla_config_assigner_backends();
+  debug_options_.add_xla_config_assigner_backends(Backend::ROCBLAS);
+  debug_options_.set_xla_gpu_experimental_disable_binary_libraries(true);
+  const auto& device = target_config_.device_description;
+  const std::vector<Backend> enabled =
+      GetEnabledBackendTypes(debug_options_, device.gpu_compute_capability());
+  ASSERT_THAT(enabled, testing::IsEmpty());
+
+  mlir::MLIRContext mlir_context;
+  AliasInfo alias_info;
+  RegisterSymbolicExprStorage(&mlir_context);
+  MlirContextPool mlir_context_pool(CreateMlirContext);
+  ASSERT_OK_AND_ASSIGN(
+      std::vector<std::unique_ptr<CodegenBackend>> backends,
+      ConfigAssignerPass::CreateBackends(
+          enabled, stream_executor_, &allocator_, &target_config_, &alias_info,
+          debug_options_, &mlir_context,
+          /*shape_size_fn=*/[](const Shape&) { return 0; }, compiler_.get(),
+          platform_->id(), /*thread_pool=*/nullptr, &mlir_context_pool));
+  EXPECT_THAT(backends, testing::IsEmpty());
+}
 
 TEST_P(FactoryTest, GetCodegenBackends) {
   const auto& device = stream_executor_->GetDeviceDescription();

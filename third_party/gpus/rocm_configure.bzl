@@ -290,6 +290,7 @@ def _create_dummy_repository(repository_ctx):
             # There is no ROCm installation to point at; the globs in rocm/BUILD
             # match nothing and none of the targets are meant to be built.
             "%{rocm_root}": _remove_root_dir(_DISTRIBUTION_PATH, "rocm"),
+            "%{hyhal_root}": "",
             "%{rocm_toolkit_path}": "/opt/rocm",
             "%{rocm_lib_paths}": "",
             "%{rocm_rbe_docker_image}": repository_ctx.os.environ.get(_TF_ROCM_RBE_DOCKER_IMAGE, _DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE),

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2024 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,6 +19,7 @@ limitations under the License.
 
 #include "xla/stream_executor/rocm/rocm_command_buffer.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -35,9 +40,11 @@ limitations under the License.
 #include "rocm/include/hip/driver_types.h"
 #include "rocm/include/hip/hip_runtime.h"
 #include "tsl/platform/casts.h"
+#include "xla/stream_executor/activate_context.h"
 #include "xla/stream_executor/bit_pattern.h"
 #include "xla/stream_executor/command_buffer.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/event.h"
 #include "xla/stream_executor/gpu/gpu_command_buffer.h"
 #include "xla/stream_executor/kernel.h"
 #include "xla/stream_executor/kernel_args.h"
@@ -45,6 +52,7 @@ limitations under the License.
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/rocm/rocm_kernel.h"
 #include "xla/stream_executor/rocm/rocm_status.h"
+#include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
@@ -52,6 +60,9 @@ limitations under the License.
 
 namespace stream_executor::gpu {
 namespace {
+constexpr size_t kMaxAvailableEvents = 16;
+constexpr size_t kMaxEventsPolledPerReclaim = 16;
+
 absl::StatusOr<hipGraph_t> CreateGraph() {
   VLOG(2) << "Create new HIP graph";
   hipGraph_t graph;
@@ -503,13 +514,87 @@ absl::Status RocmCommandBuffer::Trace(
   return absl::OkStatus();
 }
 
+void RocmCommandBuffer::ReclaimCompletedEvents() {
+  if (pending_events_.empty()) return;
+
+  const size_t poll_count =
+      std::min(kMaxEventsPolledPerReclaim, pending_events_.size());
+  size_t i = next_event_to_poll_ % pending_events_.size();
+  for (size_t polled = 0; polled < poll_count && !pending_events_.empty();
+       ++polled) {
+    Event::Status status = pending_events_[i]->PollForStatus();
+    if (status == Event::Status::kPending) {
+      i = (i + 1) % pending_events_.size();
+      continue;
+    }
+
+    std::unique_ptr<Event> event = std::move(pending_events_[i]);
+    pending_events_[i] = std::move(pending_events_.back());
+    pending_events_.pop_back();
+
+    if (status == Event::Status::kComplete) {
+      if (available_events_.size() < kMaxAvailableEvents) {
+        available_events_.push_back(std::move(event));
+      }
+    } else {
+      completion_sync_failed_ = true;
+      LOG(WARNING) << "Discarding non-complete ROCm command buffer completion "
+                      "event with status "
+                   << static_cast<int>(status);
+    }
+
+    if (!pending_events_.empty()) i %= pending_events_.size();
+  }
+  next_event_to_poll_ = pending_events_.empty() ? 0 : i;
+}
+
+absl::StatusOr<std::unique_ptr<Event>>
+RocmCommandBuffer::AcquireCompletionEvent() {
+  if (!available_events_.empty()) {
+    std::unique_ptr<Event> event = std::move(available_events_.back());
+    available_events_.pop_back();
+    return event;
+  }
+  ReclaimCompletedEvents();
+  if (!available_events_.empty()) {
+    std::unique_ptr<Event> event = std::move(available_events_.back());
+    available_events_.pop_back();
+    return event;
+  }
+  if (executor_ == nullptr) {
+    return absl::InternalError("ROCm command buffer has no executor");
+  }
+  return executor_->CreateEvent();
+}
+
 absl::Status RocmCommandBuffer::LaunchGraph(Stream* stream) {
   VLOG(3) << "Launch command buffer executable graph " << exec_
           << " on a stream: " << stream;
-  return ToStatus(
+
+  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<Event> completion_event,
+                       AcquireCompletionEvent());
+
+  absl::Status launch_status = ToStatus(
       hipGraphLaunch(exec_, static_cast<hipStream_t>(
                                 stream->platform_specific_handle().stream)),
       "Failed to launch HIP graph");
+  if (!launch_status.ok()) {
+    return launch_status;
+  }
+
+  absl::Status record_status = stream->RecordEvent(completion_event.get());
+  if (!record_status.ok()) {
+    if (absl::Status drain_status = stream->BlockHostUntilDone();
+        !drain_status.ok()) {
+      completion_sync_failed_ = true;
+      LOG(WARNING) << "Failed to drain stream after recording completion event: "
+                   << drain_status.message();
+    }
+    return record_status;
+  }
+
+  pending_events_.push_back(std::move(completion_event));
+  return absl::OkStatus();
 }
 absl::StatusOr<size_t> RocmCommandBuffer::GetNodeCount() const {
   size_t numNodes;
@@ -565,7 +650,23 @@ absl::Status RocmCommandBuffer::InstantiateGraph() {
 }
 
 RocmCommandBuffer::~RocmCommandBuffer() {
+  std::unique_ptr<ActivateContext> activation =
+      executor_ == nullptr ? nullptr : executor_->Activate();
+
   if (exec_ != nullptr) {
+    for (const std::unique_ptr<Event>& event : pending_events_) {
+      if (auto status = event->Synchronize(); !status.ok()) {
+        completion_sync_failed_ = true;
+        LOG(WARNING) << "Failed to synchronize completion event before "
+                        "destroying HIP executable graph: "
+                     << status.message();
+      }
+    }
+    if (completion_sync_failed_ && executor_ != nullptr &&
+        !executor_->SynchronizeAllActivity()) {
+      LOG(ERROR) << "Failed to synchronize all activity before destroying HIP "
+                    "executable graph";
+    }
     auto exec_num = NotifyExecDestroyed();
     VLOG(5) << "Destroy GPU command buffer executable graph " << exec_ << " "
             << "(remaining alive executable graphs: " << exec_num << ")";
@@ -575,6 +676,8 @@ RocmCommandBuffer::~RocmCommandBuffer() {
       LOG(ERROR) << status.message();
     }
   }
+  pending_events_.clear();
+  available_events_.clear();
   if (graph_ != nullptr && is_owned_graph_) {
     if (auto status =
             ToStatus(hipGraphDestroy(graph_), "Failed to destroy HIP graph");

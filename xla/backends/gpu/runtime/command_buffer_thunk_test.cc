@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2023 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -19,8 +23,11 @@ limitations under the License.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -34,6 +41,8 @@ limitations under the License.
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
+#include "absl/synchronization/notification.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "tsl/profiler/lib/profiler_lock.h"
 #include "xla/backends/gpu/codegen/gpu_kernel_spec.h"
@@ -198,6 +207,67 @@ class CountingDeviceToDeviceCopyThunk : public DeviceToDeviceCopyThunk {
 
  private:
   int* record_count_;
+};
+
+class BlockingResource : public se::CommandBuffer::Resource {
+ public:
+  BlockingResource(absl::Notification* entered, absl::Notification* allow)
+      : entered_(entered), allow_(allow) {}
+
+  ~BlockingResource() override {
+    entered_->Notify();
+    allow_->WaitForNotification();
+  }
+
+ private:
+  absl::Notification* entered_;
+  absl::Notification* allow_;
+};
+
+class BlockingDeviceToDeviceCopyThunk : public CountingDeviceToDeviceCopyThunk {
+ public:
+  BlockingDeviceToDeviceCopyThunk(
+      Thunk::ThunkInfo thunk_info, const ShapedSlice& source_buffer,
+      const ShapedSlice& destination_buffer, int64_t mem_size,
+      int* record_count, absl::Notification* entered,
+      absl::Notification* allow, std::atomic<bool>* entered_once)
+      : CountingDeviceToDeviceCopyThunk(
+            std::move(thunk_info), source_buffer, destination_buffer, mem_size,
+            record_count),
+        entered_(entered),
+        allow_(allow),
+        entered_once_(entered_once) {}
+
+  absl::StatusOr<const se::CommandBuffer::Command*> Record(
+      const Thunk::ExecuteParams& execute_params,
+      const RecordParams& record_params, RecordAction record_action,
+      se::CommandBuffer* command_buffer) override {
+    if (!entered_once_->exchange(true)) {
+      command_buffer->GetOrConstructResource<BlockingResource>(entered_,
+                                                                allow_);
+    }
+    return CountingDeviceToDeviceCopyThunk::Record(
+        execute_params, record_params, std::move(record_action), command_buffer);
+  }
+
+ private:
+  absl::Notification* entered_;
+  absl::Notification* allow_;
+  std::atomic<bool>* entered_once_;
+};
+
+class NotificationReleaser {
+ public:
+  explicit NotificationReleaser(absl::Notification* notification)
+      : notification_(notification) {}
+  ~NotificationReleaser() { Notify(); }
+
+  void Notify() {
+    if (!notification_->HasBeenNotified()) notification_->Notify();
+  }
+
+ private:
+  absl::Notification* notification_;
 };
 
 }  // namespace
@@ -1713,6 +1783,104 @@ TEST(CommandBufferThunkTest, EvictsAndReRecordsCommandBuffer) {
   std::vector<int32_t> result(kLength, 0);
   ASSERT_OK(stream->Memcpy(result.data(), b, kByteLength));
   EXPECT_EQ(result, std::vector<int32_t>(kLength, 42));
+}
+
+TEST(CommandBufferThunkTest, ConcurrentEvictionDoesNotBlockExecution) {
+  se::StreamExecutor* stream_executor = GpuExecutor();
+  ASSERT_OK_AND_ASSIGN(auto stream, stream_executor->CreateStream());
+  ASSERT_OK_AND_ASSIGN(auto execution_stream,
+                       stream_executor->CreateStream());
+
+  constexpr int64_t kLength = 4;
+  constexpr int64_t kByteLength = sizeof(int32_t) * kLength;
+  Shape shape = ShapeUtil::MakeShape(S32, {kLength});
+  se::DeviceAddress<int32_t> a =
+      stream_executor->AllocateArray<int32_t>(kLength, 0);
+  se::DeviceAddress<int32_t> b =
+      stream_executor->AllocateArray<int32_t>(kLength, 0);
+  ASSERT_OK(stream->Memset32(&a, 42, kByteLength));
+  ASSERT_OK(stream->MemZero(&b, kByteLength));
+
+  BufferAllocation source(/*index=*/0, kByteLength, /*color=*/0);
+  BufferAllocation destination(/*index=*/1, kByteLength, /*color=*/0);
+  BufferAllocation::Slice source_slice(&source, 0, kByteLength);
+  BufferAllocation::Slice destination_slice(&destination, 0, kByteLength);
+  int record_count = 0;
+  CommandSequence commands;
+  absl::Notification destruction_entered;
+  absl::Notification allow_destruction;
+  std::atomic<bool> destruction_entered_once{false};
+  commands.Emplace<BlockingDeviceToDeviceCopyThunk>(
+      Thunk::ThunkInfo(), ShapedSlice{source_slice, shape},
+      ShapedSlice{destination_slice, shape}, kByteLength, &record_count,
+      &destruction_entered, &allow_destruction, &destruction_entered_once);
+  ASSERT_OK_AND_ASSIGN(CommandExecutor executor,
+                       CommandExecutor::Create(std::move(commands), serialize));
+  CommandBufferThunk thunk(std::move(executor), Thunk::ThunkInfo(),
+                           /*devices_in_process=*/1);
+  NotificationReleaser allow_destruction_guard(&allow_destruction);
+
+  stream_executor::StreamExecutorAddressAllocator allocator(stream_executor);
+  BufferAllocations allocations({a, b}, /*device_ordinal=*/0, &allocator);
+  std::vector<BufferAllocation::Index> persistent_alloc_indices = {0, 1};
+  TestThunkParams stream_params(stream_executor, &allocations, stream.get());
+  stream_params.WithCommandBufferTraceStream(stream.get())
+      .WithPersistentAllocIndices(persistent_alloc_indices);
+  absl::Status initial_execution =
+      thunk.ExecuteOnStream(stream_params.ExecuteParams());
+  if (!initial_execution.ok()) allow_destruction_guard.Notify();
+  ASSERT_OK(initial_execution);
+
+  std::future<void> eviction = std::async(
+      std::launch::async,
+      [] { CommandBufferThunk evictor(CommandExecutor{}, Thunk::ThunkInfo(),
+                                      /*devices_in_process=*/1); });
+  const bool destruction_started =
+      destruction_entered.WaitForNotificationWithTimeout(absl::Seconds(5));
+  if (!destruction_started) {
+    allow_destruction_guard.Notify();
+  }
+  ASSERT_TRUE(destruction_started);
+
+  std::future<void> second_thunk = std::async(
+      std::launch::async,
+      [] { CommandBufferThunk thunk(CommandExecutor{}, Thunk::ThunkInfo(),
+                                    /*devices_in_process=*/1); });
+  const auto second_thunk_state =
+      second_thunk.wait_for(std::chrono::seconds(5));
+  if (second_thunk_state != std::future_status::ready) {
+    allow_destruction_guard.Notify();
+  }
+  ASSERT_EQ(second_thunk_state, std::future_status::ready);
+
+  se::DeviceAddress<int32_t> execution_a =
+      stream_executor->AllocateArray<int32_t>(kLength, 0);
+  se::DeviceAddress<int32_t> execution_b =
+      stream_executor->AllocateArray<int32_t>(kLength, 0);
+  BufferAllocations execution_allocations({execution_a, execution_b},
+                                          /*device_ordinal=*/0, &allocator);
+  TestThunkParams execution_params(stream_executor, &execution_allocations,
+                                   execution_stream.get());
+  execution_params.WithCommandBufferTraceStream(execution_stream.get())
+      .WithPersistentAllocIndices(persistent_alloc_indices);
+
+  std::future<absl::Status> execution = std::async(
+      std::launch::async,
+      [&thunk, &execution_params] {
+        return thunk.ExecuteOnStream(execution_params.ExecuteParams());
+      });
+  const auto execution_state = execution.wait_for(std::chrono::seconds(5));
+  if (execution_state != std::future_status::ready) {
+    allow_destruction_guard.Notify();
+  }
+  ASSERT_EQ(execution_state, std::future_status::ready);
+
+  allow_destruction_guard.Notify();
+  ASSERT_OK(execution.get());
+  ASSERT_TRUE(eviction.wait_for(std::chrono::seconds(5)) ==
+              std::future_status::ready);
+  ASSERT_OK(execution_stream->BlockHostUntilDone());
+  EXPECT_EQ(record_count, 2);
 }
 
 namespace {

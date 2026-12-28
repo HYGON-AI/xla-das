@@ -204,12 +204,8 @@ class XTileSelectBufferToTriton
     auto ptr_addr = mlir::triton::AddPtrOp::create(
         b, memref_to_ptr.getType(), memref_to_ptr, replica_id_i64);
     // Dereference the outer pointer.
-    auto addr_i64 =
-        mlir::triton::LoadOp::create(b, b.getI64Type(), ptr_addr.getResult(),
-                                     /*mask=*/mlir::Value(),
-                                     /*other=*/mlir::Value(),
-                                     /*cachePolicy=*/mlir::Attribute(),
-                                     b.getBoolAttr(false));
+    auto addr_i64 = mlir::triton::LoadOp::create(b, ptr_addr.getResult(),
+                                                 /*isVolatile=*/false);
     // Turn the 64-bit address into a typed Triton pointer (e.g. !tt.ptr<f32>).
     mlir::Value final_ptr = mlir::triton::IntToPtrOp::create(
         b, ttir::getPointerType(op.getType().getElementType()),
@@ -242,11 +238,9 @@ class XTileExtractToTriton
         CreateMemrefToPtr(rewriter, extract_op.getSource());
 
     if (result_type.getRank() == 0) {
-      mlir::Value scalar_value = ttir::LoadOp::create(
-          rewriter, extract_op->getLoc(), result_type.getElementType(),
-          memref_to_ptr, /*mask=*/nullptr, /*other=*/nullptr,
-          /*cachePolicy=*/mlir::Attribute(),
-          rewriter.getBoolAttr(false));
+      mlir::Value scalar_value =
+          ttir::LoadOp::create(rewriter, extract_op->getLoc(), memref_to_ptr,
+                               /*isVolatile=*/false);
 
       rewriter.replaceOpWithNewOp<mlir::tensor::FromElementsOp>(
           extract_op, result_type, scalar_value);
