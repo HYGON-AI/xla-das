@@ -17,14 +17,14 @@ limitations under the License.
 #include "llvm/Support/Casting.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/DialectImplementation.h"  // IWYU pragma: keep
-#include "mlir/IR/OpImplementation.h"  // IWYU pragma: keep
+#include "mlir/IR/OpImplementation.h"       // IWYU pragma: keep
 #include "mlir/Support/LLVM.h"
 #include "xla/backends/gpu/codegen/triton/ir/triton_xla_ops.h"
 
 // The order of includes here is important.
-#include "xla/backends/gpu/codegen/triton/ir/triton_xla_enums.cc.inc"
 #define GET_ATTRDEF_CLASSES
 #include "xla/backends/gpu/codegen/triton/ir/triton_xla_attrs.cc.inc"
+#include "xla/backends/gpu/codegen/triton/ir/triton_xla_enums.cc.inc"
 
 namespace mlir::triton::xla {
 

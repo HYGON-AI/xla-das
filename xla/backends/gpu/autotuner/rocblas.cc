@@ -19,6 +19,8 @@ limitations under the License.
 
 #include "xla/backends/gpu/autotuner/rocblas.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -61,6 +63,11 @@ RocblasBackend::GetSupportedConfigs(const HloInstruction& instr) {
     config->mutable_gemm()->set_algorithm(0);
     configs.push_back(std::move(config));
     return configs;
+  }
+
+  if (stream_executor() == nullptr) {
+    return absl::InvalidArgumentError(
+        "RocblasBackend cannot enumerate configs in deviceless mode.");
   }
 
   std::unique_ptr<se::DeviceAddressAllocator> allocator =
@@ -144,6 +151,12 @@ RocblasBackend::GetSupportedConfigs(const HloInstruction& instr) {
     VLOG(1) << "RocblasBackend: rocBLAS reported no solutions, falling back "
                "to the default algorithm";
     return default_only_configs();
+  }
+  // Nonpositive limits intentionally keep all rocBLAS candidates for tuning.
+  const int64_t max_algorithms = debug_options().xla_gpu_blas_max_algorithms();
+  if (max_algorithms > 0 &&
+      algorithms.size() > static_cast<size_t>(max_algorithms)) {
+    algorithms.resize(static_cast<size_t>(max_algorithms));
   }
 
   std::vector<std::unique_ptr<BackendConfig>> configs;

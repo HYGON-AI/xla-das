@@ -19,6 +19,7 @@ limitations under the License.
 #include <string>
 #include <utility>
 
+#include "absl/base/nullability.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
@@ -73,7 +74,8 @@ SerDesVersion GetRequestedSerDesVersion(const SerializeOptions* options) {
   return options->version;
 }
 
-void RegisterSerDes(const void* type_id, std::unique_ptr<SerDes> serdes) {
+void RegisterSerDes(const void* absl_nonnull type_id,
+                    absl_nonnull std::unique_ptr<SerDes> serdes) {
   Registry* const r = registry();
   absl::MutexLock l(r->mu);
 
@@ -109,7 +111,7 @@ absl::Status Serialize(const Serializable& serializable,
     serdes = it->second;
   }
   ABSL_ASSIGN_OR_RETURN(absl::Cord data,
-                   serdes->Serialize(serializable, std::move(options)));
+                        serdes->Serialize(serializable, std::move(options)));
 
   proto.Clear();
   proto.set_type_name(std::string(serdes->type_name()));

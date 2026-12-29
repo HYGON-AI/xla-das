@@ -147,7 +147,7 @@ class tstring {
   explicit tstring(const absl::string_view str);
 #ifdef PLATFORM_GOOGLE
   explicit tstring(const absl::Cord& cord);  // Zero-copy, holds reference.
-#endif  // PLATFORM_GOOGLE
+#endif                                       // PLATFORM_GOOGLE
 
   // Copy
   tstring(const tstring& str);
@@ -167,7 +167,7 @@ class tstring {
   tstring& operator=(const absl::string_view str);
 #ifdef PLATFORM_GOOGLE
   tstring& operator=(const absl::Cord& cord);  // Zero-copy, holds reference.
-#endif  // PLATFORM_GOOGLE
+#endif                                         // PLATFORM_GOOGLE
 
   // View Assignment
   tstring& operator=(const view& tsv);
@@ -388,7 +388,7 @@ inline tstring& tstring::operator=(const char* str) {
 }
 
 inline tstring& tstring::operator=(char c) {
-  resize_uninitialized(1);
+  resize_uninitialized(/*new_size=*/1);
   (*this)[0] = c;
 
   return *this;
@@ -516,7 +516,7 @@ inline void tstring::resize_uninitialized(size_t new_size) {
 }
 
 inline void tstring::clear() noexcept {
-  TF_TString_ResizeUninitialized(&tstr_, 0);
+  TF_TString_ResizeUninitialized(&tstr_, /*new_size=*/0);
 }
 
 inline void tstring::reserve(size_t n) { TF_TString_Reserve(&tstr_, n); }
@@ -674,7 +674,7 @@ inline void tstring::swap(tstring& str) noexcept {
   std::swap(tstr_, str.tstr_);
 }
 
-inline void tstring::push_back(char ch) { append(1, ch); }
+inline void tstring::push_back(char ch) { append(/*n=*/1, ch); }
 
 // Friends
 

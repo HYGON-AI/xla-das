@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2024 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,6 +19,7 @@ limitations under the License.
 
 #include "xla/stream_executor/rocm/rocm_command_buffer.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -34,28 +39,35 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "rocm/include/hip/driver_types.h"
 #include "rocm/include/hip/hip_runtime.h"
+#include "tsl/platform/casts.h"
+#include "xla/stream_executor/activate_context.h"
 #include "xla/stream_executor/bit_pattern.h"
 #include "xla/stream_executor/command_buffer.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/event.h"
 #include "xla/stream_executor/gpu/gpu_command_buffer.h"
 #include "xla/stream_executor/kernel.h"
+#include "xla/stream_executor/kernel_args.h"
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/rocm/rocm_kernel.h"
 #include "xla/stream_executor/rocm/rocm_status.h"
+#include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/statusor.h"
-#include "tsl/platform/casts.h"
 
 namespace stream_executor::gpu {
 namespace {
+constexpr size_t kMaxAvailableEvents = 16;
+constexpr size_t kMaxEventsPolledPerReclaim = 16;
+
 absl::StatusOr<hipGraph_t> CreateGraph() {
   VLOG(2) << "Create new HIP graph";
   hipGraph_t graph;
   ABSL_RETURN_IF_ERROR(ToStatus(hipGraphCreate(&graph, /*flags=*/0),
-                           "Failed to create HIP graph"));
+                                "Failed to create HIP graph"));
   VLOG(2) << "Created HIP graph " << graph;
   return graph;
 }
@@ -327,6 +339,25 @@ absl::StatusOr<GraphNodeHandle> RocmCommandBuffer::CreateKernelNode(
     const ThreadDim& threads, const BlockDim& blocks,
     const std::optional<ClusterDim>& cluster_dims, const Kernel& kernel,
     const KernelArgsPackedArrayBase& args) {
+  std::unique_ptr<KernelArgsPackedArrayBase> repacked;
+  const KernelArgsPackedArrayBase* packed_args = &args;
+  if (kernel.args_packing()) {
+    ABSL_ASSIGN_OR_RETURN(repacked, kernel.args_packing()(kernel, args));
+    packed_args = repacked.get();
+  }
+
+  return CreateKernelNode(
+      dependencies, priority, threads, blocks, cluster_dims,
+      NativeKernel{static_cast<const RocmKernel&>(kernel).gpu_function(),
+                   std::string(kernel.name()), kernel.use_pdl()},
+      *packed_args);
+}
+
+absl::StatusOr<GraphNodeHandle> RocmCommandBuffer::CreateKernelNode(
+    absl::Span<const GraphNodeHandle> dependencies, StreamPriority priority,
+    const ThreadDim& threads, const BlockDim& blocks,
+    const std::optional<ClusterDim>& cluster_dims, const NativeKernel& kernel,
+    const KernelArgsPackedArrayBase& args) {
   const uint64_t shared_mem_bytes = args.number_of_shared_bytes();
 
   VLOG(2) << "Add kernel node to a graph " << graph_
@@ -336,18 +367,8 @@ absl::StatusOr<GraphNodeHandle> RocmCommandBuffer::CreateKernelNode(
           << " bdz: " << threads.z << "; shmem: " << shared_mem_bytes
           << "; deps: " << dependencies.size();
 
-  std::unique_ptr<KernelArgsPackedArrayBase> repacked;
-  const KernelArgsPackedArrayBase* packed_args;
-  if (kernel.args_packing()) {
-    ABSL_ASSIGN_OR_RETURN(repacked, kernel.args_packing()(kernel, args));
-    packed_args = repacked.get();
-  } else {
-    packed_args = &args;
-  }
-
   hipKernelNodeParams params{};
-  hipFunction_t function =
-      static_cast<const RocmKernel&>(kernel).gpu_function();
+  hipFunction_t function = static_cast<hipFunction_t>(kernel.device_fn);
   params.func = function;
   params.gridDim.x = blocks.x;
   params.gridDim.y = blocks.y;
@@ -356,17 +377,11 @@ absl::StatusOr<GraphNodeHandle> RocmCommandBuffer::CreateKernelNode(
   params.blockDim.y = threads.y;
   params.blockDim.z = threads.z;
   params.sharedMemBytes = shared_mem_bytes;
-  params.kernelParams =
-      const_cast<void**>(packed_args->argument_addresses().data());
+  // HIP driver API requires void** for kernelParams even though it does not
+  // mutate the argument pointers.
+  // NOLINTNEXTLINE
+  params.kernelParams = const_cast<void**>(args.argument_addresses().data());
   params.extra = nullptr;
-
-  if (shared_mem_bytes != 0) {
-    ABSL_RETURN_IF_ERROR(
-        ToStatus(hipFuncSetAttribute(function,
-                                     hipFuncAttributeMaxDynamicSharedMemorySize,
-                                     shared_mem_bytes),
-                 "Failed to set shared memory size"));
-  }
 
   std::vector<hipGraphNode_t> deps = ToHipGraphHandles(dependencies);
 
@@ -383,6 +398,24 @@ absl::Status RocmCommandBuffer::UpdateKernelNode(
     GraphNodeHandle node_handle, const ThreadDim& threads,
     const BlockDim& blocks, const std::optional<ClusterDim>& cluster_dims,
     const Kernel& kernel, const KernelArgsPackedArrayBase& args) {
+  std::unique_ptr<KernelArgsPackedArrayBase> repacked;
+  const KernelArgsPackedArrayBase* packed_args = &args;
+  if (kernel.args_packing()) {
+    ABSL_ASSIGN_OR_RETURN(repacked, kernel.args_packing()(kernel, args));
+    packed_args = repacked.get();
+  }
+
+  return UpdateKernelNode(
+      node_handle, threads, blocks, cluster_dims,
+      NativeKernel{static_cast<const RocmKernel&>(kernel).gpu_function(),
+                   std::string(kernel.name()), kernel.use_pdl()},
+      *packed_args);
+}
+
+absl::Status RocmCommandBuffer::UpdateKernelNode(
+    GraphNodeHandle node_handle, const ThreadDim& threads,
+    const BlockDim& blocks, const std::optional<ClusterDim>& cluster_dims,
+    const NativeKernel& kernel, const KernelArgsPackedArrayBase& args) {
   const uint64_t shared_mem_bytes = args.number_of_shared_bytes();
 
   VLOG(2) << "Set kernel node params " << node_handle << " in graph executable "
@@ -391,18 +424,8 @@ absl::Status RocmCommandBuffer::UpdateKernelNode(
           << " bdx: " << threads.x << " bdy: " << threads.y
           << " bdz: " << threads.z << "; shmem: " << shared_mem_bytes;
 
-  std::unique_ptr<KernelArgsPackedArrayBase> repacked;
-  const KernelArgsPackedArrayBase* packed_args;
-  if (kernel.args_packing()) {
-    ABSL_ASSIGN_OR_RETURN(repacked, kernel.args_packing()(kernel, args));
-    packed_args = repacked.get();
-  } else {
-    packed_args = &args;
-  }
-
   hipKernelNodeParams params{};
-  hipFunction_t function =
-      static_cast<const RocmKernel&>(kernel).gpu_function();
+  hipFunction_t function = static_cast<hipFunction_t>(kernel.device_fn);
   params.func = function;
   params.gridDim.x = blocks.x;
   params.gridDim.y = blocks.y;
@@ -411,17 +434,11 @@ absl::Status RocmCommandBuffer::UpdateKernelNode(
   params.blockDim.y = threads.y;
   params.blockDim.z = threads.z;
   params.sharedMemBytes = shared_mem_bytes;
-  params.kernelParams =
-      const_cast<void**>(packed_args->argument_addresses().data());
+  // HIP driver API requires void** for kernelParams even though it does not
+  // mutate the argument pointers.
+  // NOLINTNEXTLINE
+  params.kernelParams = const_cast<void**>(args.argument_addresses().data());
   params.extra = nullptr;
-
-  if (shared_mem_bytes != 0) {
-    ABSL_RETURN_IF_ERROR(
-        ToStatus(hipFuncSetAttribute(function,
-                                     hipFuncAttributeMaxDynamicSharedMemorySize,
-                                     shared_mem_bytes),
-                 "Failed to set shared memory size"));
-  }
 
   return ToStatus(hipGraphExecKernelNodeSetParams(
                       exec_, ToHipGraphHandle(node_handle), &params),
@@ -467,8 +484,9 @@ absl::Status RocmCommandBuffer::Trace(
   // Always stop capturing the stream before checking `traced` result.
   VLOG(5) << "End stream " << stream << " capture";
   hipGraph_t captured_graph;
-  ABSL_RETURN_IF_ERROR(ToStatus(hipStreamEndCapture(stream_handle, &captured_graph),
-                           "Failed to end stream capture"));
+  ABSL_RETURN_IF_ERROR(
+      ToStatus(hipStreamEndCapture(stream_handle, &captured_graph),
+               "Failed to end stream capture"));
   ABSL_RETURN_IF_ERROR(
       ToStatus(hipGraphDestroy(std::exchange(graph_, captured_graph)),
                "Failed to destroy HIP graph"));
@@ -488,20 +506,95 @@ absl::Status RocmCommandBuffer::Trace(
 
   if (num_root_nodes == 0) {
     VLOG(5) << "Traced HIP graph is empty; adding an empty node";
-    ABSL_ASSIGN_OR_RETURN(auto* empty, CreateEmptyCmd({}, StreamPriority::Default));
+    ABSL_ASSIGN_OR_RETURN(auto* empty,
+                          CreateEmptyCmd({}, StreamPriority::Default));
     (void)empty;
   }
 
   return absl::OkStatus();
 }
 
+void RocmCommandBuffer::ReclaimCompletedEvents() {
+  if (pending_events_.empty()) return;
+
+  const size_t poll_count =
+      std::min(kMaxEventsPolledPerReclaim, pending_events_.size());
+  size_t i = next_event_to_poll_ % pending_events_.size();
+  for (size_t polled = 0; polled < poll_count && !pending_events_.empty();
+       ++polled) {
+    Event::Status status = pending_events_[i]->PollForStatus();
+    if (status == Event::Status::kPending) {
+      i = (i + 1) % pending_events_.size();
+      continue;
+    }
+
+    std::unique_ptr<Event> event = std::move(pending_events_[i]);
+    pending_events_[i] = std::move(pending_events_.back());
+    pending_events_.pop_back();
+
+    if (status == Event::Status::kComplete) {
+      if (available_events_.size() < kMaxAvailableEvents) {
+        available_events_.push_back(std::move(event));
+      }
+    } else {
+      completion_sync_failed_ = true;
+      LOG(WARNING) << "Discarding non-complete ROCm command buffer completion "
+                      "event with status "
+                   << static_cast<int>(status);
+    }
+
+    if (!pending_events_.empty()) i %= pending_events_.size();
+  }
+  next_event_to_poll_ = pending_events_.empty() ? 0 : i;
+}
+
+absl::StatusOr<std::unique_ptr<Event>>
+RocmCommandBuffer::AcquireCompletionEvent() {
+  if (!available_events_.empty()) {
+    std::unique_ptr<Event> event = std::move(available_events_.back());
+    available_events_.pop_back();
+    return event;
+  }
+  ReclaimCompletedEvents();
+  if (!available_events_.empty()) {
+    std::unique_ptr<Event> event = std::move(available_events_.back());
+    available_events_.pop_back();
+    return event;
+  }
+  if (executor_ == nullptr) {
+    return absl::InternalError("ROCm command buffer has no executor");
+  }
+  return executor_->CreateEvent();
+}
+
 absl::Status RocmCommandBuffer::LaunchGraph(Stream* stream) {
   VLOG(3) << "Launch command buffer executable graph " << exec_
           << " on a stream: " << stream;
-  return ToStatus(
+
+  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<Event> completion_event,
+                       AcquireCompletionEvent());
+
+  absl::Status launch_status = ToStatus(
       hipGraphLaunch(exec_, static_cast<hipStream_t>(
                                 stream->platform_specific_handle().stream)),
       "Failed to launch HIP graph");
+  if (!launch_status.ok()) {
+    return launch_status;
+  }
+
+  absl::Status record_status = stream->RecordEvent(completion_event.get());
+  if (!record_status.ok()) {
+    if (absl::Status drain_status = stream->BlockHostUntilDone();
+        !drain_status.ok()) {
+      completion_sync_failed_ = true;
+      LOG(WARNING) << "Failed to drain stream after recording completion event: "
+                   << drain_status.message();
+    }
+    return record_status;
+  }
+
+  pending_events_.push_back(std::move(completion_event));
+  return absl::OkStatus();
 }
 absl::StatusOr<size_t> RocmCommandBuffer::GetNodeCount() const {
   size_t numNodes;
@@ -513,6 +606,11 @@ absl::StatusOr<size_t> RocmCommandBuffer::GetNodeCount() const {
 }
 
 absl::Status RocmCommandBuffer::PrepareFinalization() {
+  // Only Create* methods add nodes, and they all require State::kCreate, so
+  // the create-time finalization already made this graph non-empty.
+  if (state() == State::kUpdate) {
+    return absl::OkStatus();
+  }
   ABSL_ASSIGN_OR_RETURN(auto node_count, GetNodeCount());
   if (node_count > 0) {
     return absl::OkStatus();
@@ -522,10 +620,11 @@ absl::Status RocmCommandBuffer::PrepareFinalization() {
   // graphs. Insert an empty node so the graph is non-empty, analogous to
   // CUDA's NoOp kernel insertion for the same case.
   hipGraphNode_t node_handle = nullptr;
-  ABSL_RETURN_IF_ERROR(ToStatus(hipGraphAddEmptyNode(&node_handle, graph_,
-                                                /*pDependencies=*/nullptr,
-                                                /*numDependencies=*/0),
-                           "Failed to add empty node in PrepareFinalization"));
+  ABSL_RETURN_IF_ERROR(
+      ToStatus(hipGraphAddEmptyNode(&node_handle, graph_,
+                                    /*pDependencies=*/nullptr,
+                                    /*numDependencies=*/0),
+               "Failed to add empty node in PrepareFinalization"));
   return absl::OkStatus();
 }
 
@@ -551,7 +650,23 @@ absl::Status RocmCommandBuffer::InstantiateGraph() {
 }
 
 RocmCommandBuffer::~RocmCommandBuffer() {
+  std::unique_ptr<ActivateContext> activation =
+      executor_ == nullptr ? nullptr : executor_->Activate();
+
   if (exec_ != nullptr) {
+    for (const std::unique_ptr<Event>& event : pending_events_) {
+      if (auto status = event->Synchronize(); !status.ok()) {
+        completion_sync_failed_ = true;
+        LOG(WARNING) << "Failed to synchronize completion event before "
+                        "destroying HIP executable graph: "
+                     << status.message();
+      }
+    }
+    if (completion_sync_failed_ && executor_ != nullptr &&
+        !executor_->SynchronizeAllActivity()) {
+      LOG(ERROR) << "Failed to synchronize all activity before destroying HIP "
+                    "executable graph";
+    }
     auto exec_num = NotifyExecDestroyed();
     VLOG(5) << "Destroy GPU command buffer executable graph " << exec_ << " "
             << "(remaining alive executable graphs: " << exec_num << ")";
@@ -561,6 +676,8 @@ RocmCommandBuffer::~RocmCommandBuffer() {
       LOG(ERROR) << status.message();
     }
   }
+  pending_events_.clear();
+  available_events_.clear();
   if (graph_ != nullptr && is_owned_graph_) {
     if (auto status =
             ToStatus(hipGraphDestroy(graph_), "Failed to destroy HIP graph");

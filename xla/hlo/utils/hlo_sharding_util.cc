@@ -472,7 +472,8 @@ static bool IsLeafShardingMoreSpecific(const HloSharding& lhs,
   if (lhs.IsManualLeaf() && rhs.IsReplicatedOrSingleDeviceLeaf()) {
     return true;
   }
-  if (lhs.IsManualLeaf() || rhs.IsManualLeaf()) {
+  if (lhs.IsManualLeaf() || rhs.IsManualLeaf() || lhs.IsUnreducedLeaf() ||
+      rhs.IsUnreducedLeaf() || lhs.IsUnknownLeaf() || rhs.IsUnknownLeaf()) {
     return false;
   }
   if (!rhs.IsReplicatedOrSingleDeviceLeaf()) {
@@ -3150,8 +3151,7 @@ Shape UntileShape(const HloSharding& sharding, const Shape& shape) {
 }
 
 Shape UntileLeafShape(const HloSharding& sharding, const Shape& shape) {
-  if (sharding.IsReplicatedOrSingleDevice() || sharding.IsManual() ||
-      sharding.IsUnknown()) {
+  if (!sharding.IsTiled()) {
     return shape;
   }
   if (!shape.IsArray()) {
@@ -3186,8 +3186,7 @@ Shape TileShape(const HloSharding& sharding, const Shape& shape) {
 }
 
 Shape TileLeafShape(const HloSharding& sharding, const Shape& shape) {
-  if (sharding.IsReplicatedOrSingleDevice() || sharding.IsManual() ||
-      sharding.IsUnknown() || sharding.IsUnreduced()) {
+  if (!sharding.IsTiled()) {
     return shape;
   }
   if (!shape.IsArray()) {
@@ -3289,14 +3288,15 @@ absl::Status CanonicalizeLayoutAfterShardingPropagation(
     return absl::OkStatus();
   }
   ABSL_ASSIGN_OR_RETURN(auto shapes_with_layout,
-                   module->layout_canonicalization_callback()(*module));
+                        module->layout_canonicalization_callback()(*module));
 
   if (module->entry_computation_layout().result_layout().LayoutIsSet() &&
       absl::c_any_of(update_output_layout, [](bool v) { return v; })) {
     if (absl::c_all_of(update_output_layout, [](bool v) { return v; })) {
-      ABSL_RETURN_IF_ERROR(module->mutable_entry_computation_layout()
-                          ->mutable_result_layout()
-                          ->CopyLayoutFromShape(shapes_with_layout.second));
+      ABSL_RETURN_IF_ERROR(
+          module->mutable_entry_computation_layout()
+              ->mutable_result_layout()
+              ->CopyLayoutFromShape(shapes_with_layout.second));
     } else {
       Shape result_shape = module->mutable_entry_computation_layout()
                                ->mutable_result_layout()
@@ -3310,8 +3310,8 @@ absl::Status CanonicalizeLayoutAfterShardingPropagation(
         }
       }
       ABSL_RETURN_IF_ERROR(module->mutable_entry_computation_layout()
-                          ->mutable_result_layout()
-                          ->CopyLayoutFromShape(result_shape));
+                               ->mutable_result_layout()
+                               ->CopyLayoutFromShape(result_shape));
     }
   }
 
@@ -3324,9 +3324,10 @@ absl::Status CanonicalizeLayoutAfterShardingPropagation(
       bool parameter_layout_is_set =
           module->entry_computation_layout().parameter_layout(i).LayoutIsSet();
       if (update_parameter_layout && parameter_layout_is_set) {
-        ABSL_RETURN_IF_ERROR(module->mutable_entry_computation_layout()
-                            ->mutable_parameter_layout(i)
-                            ->CopyLayoutFromShape(shapes_with_layout.first[i]));
+        ABSL_RETURN_IF_ERROR(
+            module->mutable_entry_computation_layout()
+                ->mutable_parameter_layout(i)
+                ->CopyLayoutFromShape(shapes_with_layout.first[i]));
       }
     }
   }
@@ -3391,8 +3392,9 @@ std::optional<HloSharding> ReturnImprovedShardingImpl(
   if (to_improved != nullptr && IsShardingStrictlyBetter(from, *to_improved)) {
     return from;
   }
-  // We don't want to propagate single device shardings.
-  if (from.IsSingleDevice()) {
+  // We don't want to propagate single device, unreduced, or unknown shardings.
+  if (from.IsSingleDevice() || from.IsUnreduced() ||
+      from.IsUnreducedSubgroup() || from.IsUnknown()) {
     return std::nullopt;
   }
   // Any sharding is better than no sharding.

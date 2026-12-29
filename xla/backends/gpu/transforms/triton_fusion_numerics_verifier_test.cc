@@ -15,11 +15,12 @@ limitations under the License.
 
 #include "xla/backends/gpu/transforms/triton_fusion_numerics_verifier.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <memory>
 #include <utility>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
@@ -151,7 +152,8 @@ TEST_P(TritonFusionNumericsVerifierTest, Softmax) {
 
 TEST_P(TritonFusionNumericsVerifierTest, DotAlgorithms) {
   if (GetParam() == F64) {
-    // 'Algorithm not supported by the ElementalIrEmitter: ALG_DOT_F64_F64_F64'.
+    // 'Algorithm not supported by the ElementalDotEmitter:
+    // ALG_DOT_F64_F64_F64'.
     GTEST_SKIP() << "Skipping test for F64.";
   }
   constexpr absl::string_view kHlo = R"hlo(
@@ -302,10 +304,9 @@ TEST_F(TritonFusionNumericsVerifierTest, DetectMismatch) {
   ASSERT_OK(f32_result);
 
   // Compare the fusions from the different modules, triggering a mismatch.
-  EXPECT_THAT(
-      profile_util->CheckOutputBuffer(
-          *f64_result, *f32_result, debug_options.xla_gpu_autotune_gemm_rtol()),
-      absl_testing::StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(profile_util->CheckOutputBuffer(
+                  *f64_result, *f32_result, debug_options.xla_autotune_rtol()),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
 }
 
 // By default, AutotunerCompileUtil filters out kernels that cause registers to

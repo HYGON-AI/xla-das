@@ -23,8 +23,10 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "tsl/platform/casts.h"
 #include "xla/core/host_offloading/hlo_host_device_type_call_wrapper.h"
 #include "xla/hlo/ir/hlo_computation.h"
+#include "xla/hlo/ir/hlo_computation_utils.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
@@ -36,7 +38,6 @@ limitations under the License.
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/casts.h"
 
 namespace xla {
 
@@ -65,7 +66,13 @@ void RemoveTilesAndMemorySpaces(HloComputation* computation) {
 absl::StatusOr<bool> HostComputeAsyncifier::RunImpl(
     HloModule* module,
     const absl::flat_hash_set<absl::string_view>& execution_threads) {
-  bool modified = false;
+  bool modified = hlo_computation_utils::SpecializeComputations(
+      module,
+      [this](const HloInstruction* inst) {
+        return inst->opcode() == HloOpcode::kCall &&
+               backend_config_device_type_is_host_fn_(inst);
+      },
+      /*suffix=*/"host");
   for (HloComputation* computation :
        module->MakeNonfusionComputations(execution_threads)) {
     for (HloInstruction* call : computation->instructions()) {
@@ -125,7 +132,8 @@ absl::StatusOr<bool> HostComputeAsyncifier::RunImpl(
 
       VLOG(1) << "Replacing" << call_instr_no_constants->name() << " with "
               << async_done->name();
-      ABSL_RETURN_IF_ERROR(call_instr_no_constants->ReplaceAllUsesWith(async_done));
+      ABSL_RETURN_IF_ERROR(
+          call_instr_no_constants->ReplaceAllUsesWith(async_done));
 
       RemoveTilesAndMemorySpaces(host_computation);
 

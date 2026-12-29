@@ -1,0 +1,40 @@
+diff --git a/include/mori/cco/cco.hpp b/include/mori/cco/cco.hpp
+index d5c2b36..cf9c883 100644
+--- a/include/mori/cco/cco.hpp
++++ b/include/mori/cco/cco.hpp
+@@ -111,7 +111,12 @@ struct ccoSdmaQueueDeviceHandle;  // ccoSdmaContext / ccoComm member (pointer)
+ namespace impl {
+ __device__ inline unsigned threadIdxX() { return __builtin_amdgcn_workitem_id_x(); }
+ __device__ inline unsigned blockDimX() { return __builtin_amdgcn_workgroup_size_x(); }
++#if defined(XLA_ROCM_ENABLE_HCU)
++// HCU: the DTK device compiler lacks this builtin; HCU targets are wave64.
++__device__ inline int warpSize() { return 64; }
++#else
+ __device__ inline int warpSize() { return __builtin_amdgcn_wavefrontsize(); }
++#endif
+ 
+ #define CCO_GLOBAL_SPACE __attribute__((address_space(1)))
+ // Implicit cast to global memory space.
+diff --git a/src/application/transport/sdma/anvil.cpp b/src/application/transport/sdma/anvil.cpp
+--- a/src/application/transport/sdma/anvil.cpp
++++ b/src/application/transport/sdma/anvil.cpp
+@@ -253,10 +253,19 @@ SdmaQueue::SdmaQueue(uint32_t hsakmtNodeId, uint32_t engineId) {
+   // TODO needed here?
+   memset(&queue_, 0, sizeof(HsaQueueResource));
+ 
++#if !defined(XLA_ROCM_ENABLE_HCU) || defined(HSA_QUEUE_SDMA_BY_ENG_ID)
+   CHECK_HSAKMT_SUCCESS(
+       hsaKmtCreateQueueExt(hsakmtNodeId, HSA_QUEUE_SDMA_BY_ENG_ID, 100, HSA_QUEUE_PRIORITY_MAXIMUM,
+                            engineId, queueBuffer_, SDMA_QUEUE_SIZE, nullptr, &queue_),
+       "Failed");
++#else
++  // Use the default SDMA queue when DTK lacks engine selection.
++  (void)engineId;
++  CHECK_HSAKMT_SUCCESS(
++      hsaKmtCreateQueue(hsakmtNodeId, HSA_QUEUE_SDMA, 100, HSA_QUEUE_PRIORITY_MAXIMUM,
++                        queueBuffer_, SDMA_QUEUE_SIZE, nullptr, &queue_),
++      "Failed");
++#endif
+ 
+   // Populate Device Handle
+   // TODO uncached

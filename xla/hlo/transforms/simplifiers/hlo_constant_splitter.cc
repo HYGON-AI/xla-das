@@ -26,10 +26,11 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
-#include "xla/hlo/ir/hlo_instruction.h"
-#include "xla/hlo/ir/hlo_opcode.h"
 #include "tsl/platform/errors.h"
 #include "tsl/platform/statusor.h"
+#include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/hlo/pass/hlo_pass_registry.h"
 
 namespace xla {
 
@@ -113,6 +114,10 @@ absl::StatusOr<bool> DuplicateConstantExpressionPerUser(
   }
   return changed;
 }
+
+const HloPassFactory* const kHloConstantSplitterRegistration =
+    RegisterHloPassFactory<DefaultHloPassFactory<HloConstantSplitter>>(
+        "hlo-constant-splitter");
 
 }  // namespace
 
@@ -208,8 +213,9 @@ absl::StatusOr<bool> HloConstantSplitter::RunImpl(
         }
       }
       for (auto* u : users) {
-        ABSL_ASSIGN_OR_RETURN(bool duplicated, DuplicateConstantExpressionPerUser(
-                                              computation, instruction, u));
+        ABSL_ASSIGN_OR_RETURN(
+            bool duplicated,
+            DuplicateConstantExpressionPerUser(computation, instruction, u));
         changed |= duplicated;
       }
     }

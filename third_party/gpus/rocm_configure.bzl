@@ -55,9 +55,10 @@ _TMPDIR = "TMPDIR"
 _HYHAL_PATH = "HYHAL_PATH"
 _DEFAULT_HYHAL_PATH = "/opt/hyhal"
 _HCU_SMI_STAGE = "rocm/rocm_smi"
+_HCU_AMD_SMI_STAGE = "rocm/amd_smi"
 
 # Default hermetic ROCm redistributable version
-_DEFAULT_ROCM_DISTRO_VERSION = "rocm_7.13.0_gfx94X"
+_DEFAULT_ROCM_DISTRO_VERSION = "rocm_latest_multiarch"
 
 _TF_ROCM_RBE_DOCKER_IMAGE = "TF_ROCM_RBE_DOCKER_IMAGE"
 _TF_ROCM_RBE_POOL = "TF_ROCM_RBE_POOL"
@@ -146,6 +147,7 @@ def verify_build_defines(params):
     missing = []
     for param in [
         "host_compiler_path",
+        "hyhal_compile_flags",
         "unfiltered_compile_flags",
     ]:
         if ("%{" + param + "}") not in params:
@@ -184,24 +186,6 @@ def _amdgpu_targets(repository_ctx, rocm_toolkit_path, bash_bin):
             else:
                 auto_configure_fail("Invalid AMDGPU target: %s" % amdgpu_target)
     return amdgpu_targets
-
-def _lib_name(lib, version = "", static = False):
-    """Constructs the name of a library on Linux.
-
-    Args:
-      lib: The name of the library, such as "hip"
-      version: The version of the library.
-      static: True the library is static or False if it is a shared object.
-
-    Returns:
-      The platform-specific name of the library.
-    """
-    if static:
-        return "lib%s.a" % lib
-    else:
-        if version:
-            version = ".%s" % version
-        return "lib%s.so%s" % (lib, version)
 
 def find_rocm_config(repository_ctx, rocm_path):
     """Returns ROCm config dictionary from running find_rocm_config.py
@@ -296,33 +280,24 @@ def _create_dummy_repository(repository_ctx):
         "rocm:build_defs.bzl",
         {
             "%{rocm_is_configured}": "False",
+            "%{hcu_profiler_enabled}": "False",
             "%{gpu_is_configured}": "if_true" if enable_cuda(repository_ctx) or enable_sycl(repository_ctx) else "if_false",
             "%{cuda_or_rocm}": "if_true" if enable_cuda(repository_ctx) else "if_false",
             "%{rocm_gpu_architectures}": "[]",
             "%{rocm_version_number}": "0",
-            "%{hcu_profiler_enabled}": "False",
             "%{single_gpu_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_SINGLE_GPU_POOL, _DEFAULT_TF_ROCM_RBE_SINGLE_GPU_POOL),
             "%{multi_gpu_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_MULTI_GPU_POOL, _DEFAULT_TF_ROCM_RBE_MULTI_GPU_POOL),
+            # There is no ROCm installation to point at; the globs in rocm/BUILD
+            # match nothing and none of the targets are meant to be built.
+            "%{rocm_root}": _remove_root_dir(_DISTRIBUTION_PATH, "rocm"),
+            "%{hyhal_root}": "",
+            "%{rocm_toolkit_path}": "/opt/rocm",
+            "%{rocm_lib_paths}": "",
+            "%{rocm_rbe_docker_image}": repository_ctx.os.environ.get(_TF_ROCM_RBE_DOCKER_IMAGE, _DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE),
+            "%{rocm_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_POOL, _DEFAULT_TF_ROCM_RBE_POOL),
         },
     )
-    _tpl(
-        repository_ctx,
-        "rocm:BUILD",
-        {
-            "%{hip_lib}": _lib_name("hip"),
-            "%{rocblas_lib}": _lib_name("rocblas"),
-            "%{hipblas_lib}": _lib_name("hipblas"),
-            "%{miopen_lib}": _lib_name("miopen"),
-            "%{rccl_lib}": _lib_name("rccl"),
-            "%{hiprand_lib}": _lib_name("hiprand"),
-            "%{hipsparse_lib}": _lib_name("hipsparse"),
-            "%{roctracer_lib}": _lib_name("roctracer64"),
-            "%{rocsolver_lib}": _lib_name("rocsolver"),
-            "%{hipsolver_lib}": _lib_name("hipsolver"),
-            "%{hipblaslt_lib}": _lib_name("hipblaslt"),
-            "%{rocm_headers}": "",
-        },
-    )
+    _tpl(repository_ctx, "rocm:BUILD")
 
     # Create dummy files for the ROCm toolkit since they are still required by
     # tensorflow/compiler/xla/stream_executor/rocm:rocm_rpath
@@ -411,6 +386,8 @@ def _rocm_host_include_directories(repository_ctx, rocm_path, rocm_version_numbe
                 "/opt/dtk/include"
                 ])
 
+    # The DTK runtime keeps hsakmt and the hsa headers in its own include dir.
+    dirs.extend(_hyhal_include_dirs(repository_ctx))
     return dirs
 
 def _leading_int(value):
@@ -445,22 +422,42 @@ def _hcu_profiler_enabled(repository_ctx, rocm_config):
             return False
     return True
 
-def _hyhal_include_dir(repository_ctx, rocm_config):
-    hyhal_path = get_host_environ(repository_ctx, _HYHAL_PATH, _DEFAULT_HYHAL_PATH)
-    if repository_ctx.path(hyhal_path + "/include").exists:
-        source_root = hyhal_path
-    else:
-        source_root = rocm_config.rocm_toolkit_path + "/.hyhal"
-    include_dir = repository_ctx.path(source_root + "/include")
-    return str(include_dir.realpath) if include_dir.exists else str(include_dir)
+def _hyhal_path(repository_ctx):
+    """Returns the root of the hyhal installation."""
+    return get_host_environ(repository_ctx, _HYHAL_PATH, _DEFAULT_HYHAL_PATH)
 
-def _hcu_profiler_compile_flags(repository_ctx, rocm_config):
-    if not _hcu_profiler_enabled(repository_ctx, rocm_config):
-        return []
-    include_dir = _hyhal_include_dir(repository_ctx, rocm_config)
-    if repository_ctx.path(include_dir).exists:
-        return ["-isystem", include_dir]
-    return []
+def _hyhal_include_dirs(repository_ctx):
+    """Returns the hyhal include directories that exist on this host."""
+    candidates = [
+        _hyhal_path(repository_ctx) + "/include",
+        _hyhal_path(repository_ctx) + "/include/hydrm",
+        _DISTRIBUTION_PATH + "/.hyhal/include",
+    ]
+    include_dirs = []
+    for candidate in candidates:
+        path = repository_ctx.path(candidate)
+        if path.exists:
+            include_dirs.append(str(path.realpath))
+    return include_dirs
+
+def _hyhal_compile_flags(repository_ctx):
+    """Returns the compile flags that hyhal requires."""
+    flags = []
+    for include_dir in _hyhal_include_dirs(repository_ctx):
+        flags += ["-isystem", include_dir]
+    return flags
+
+def _rocm_lib_paths(repository_ctx):
+    """Returns the host library directories of a multi-path ROCm installation.
+
+    The directories of TF_ROCM_MULTIPLE_PATHS are merged into a single tree of
+    symlinks, so binaries need an rpath pointing back at the original installs.
+    Returns an empty string if TF_ROCM_MULTIPLE_PATHS is not set.
+    """
+    multiple_paths = repository_ctx.os.environ.get(_TF_ROCM_MULTIPLE_PATHS)
+    if not multiple_paths:
+        return ""
+    return ":".join([path + "/lib" for path in multiple_paths.split(":")])
 
 def _remove_root_dir(path, root_dir):
     if path.startswith(root_dir + "/"):
@@ -550,6 +547,14 @@ def _link_runtime_rocm_smi(repository_ctx, rocm_path):
         target = _HCU_SMI_STAGE + "/" + relative
         if repository_ctx.path(source).exists and not repository_ctx.path(target).exists:
             repository_ctx.symlink(source, target)
+    for relative in [
+        "lib/libamd_smi.so",
+        "include/amd_smi",
+    ]:
+        source = source_root + "/" + relative
+        target = _HCU_AMD_SMI_STAGE + "/" + relative
+        if repository_ctx.path(source).exists and not repository_ctx.path(target).exists:
+            repository_ctx.symlink(source, target)
 
 def _create_local_rocm_repository(repository_ctx):
     """Creates the repository containing files set up to build with ROCm."""
@@ -572,34 +577,33 @@ def _create_local_rocm_repository(repository_ctx):
 
     bash_bin = get_bash_bin(repository_ctx)
 
-    # Set up BUILD file for rocm/
+    # Set up BUILD file for rocm/. The BUILD file itself is copied verbatim; all
+    # values detected here are exposed to it through rocm_info().
     repository_ctx.template(
         "rocm/build_defs.bzl",
         tpl_paths["rocm:build_defs.bzl"],
         {
             "%{rocm_is_configured}": "True",
+            "%{hcu_profiler_enabled}": str(_hcu_profiler_enabled(repository_ctx, rocm_config)),
             "%{gpu_is_configured}": "if_true",
             "%{cuda_or_rocm}": "if_true",
             "%{single_gpu_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_SINGLE_GPU_POOL, _DEFAULT_TF_ROCM_RBE_SINGLE_GPU_POOL),
             "%{multi_gpu_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_MULTI_GPU_POOL, _DEFAULT_TF_ROCM_RBE_MULTI_GPU_POOL),
             "%{rocm_gpu_architectures}": str(rocm_config.amdgpu_targets),
             "%{rocm_version_number}": str(rocm_version_number),
-            "%{hcu_profiler_enabled}": str(_hcu_profiler_enabled(repository_ctx, rocm_config)),
+            "%{rocm_root}": rocm_toolkit_path,
+            "%{rocm_toolkit_path}": str(repository_ctx.path(rocm_config.rocm_toolkit_path)),
+            "%{rocm_lib_paths}": _rocm_lib_paths(repository_ctx),
+            "%{hyhal_root}": str(repository_ctx.path(_hyhal_path(repository_ctx))),
+            "%{rocm_rbe_docker_image}": repository_ctx.os.environ.get(_TF_ROCM_RBE_DOCKER_IMAGE, _DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE),
+            "%{rocm_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_POOL, _DEFAULT_TF_ROCM_RBE_POOL),
         },
     )
-
-    repository_dict = {
-        "%{rocm_root}": rocm_toolkit_path,
-        "%{rocm_toolkit_path}": str(repository_ctx.path(rocm_config.rocm_toolkit_path)),
-        "%{rocm_rbe_docker_image}": repository_ctx.os.environ.get(_TF_ROCM_RBE_DOCKER_IMAGE, _DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE),
-        "%{rocm_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_POOL, _DEFAULT_TF_ROCM_RBE_POOL),
-        "%{rocm_repo_name}": repository_ctx.name,
-    }
 
     repository_ctx.template(
         "rocm/BUILD",
         tpl_paths["rocm:BUILD"],
-        repository_dict,
+        {},
     )
 
     rocm_path = str(repository_ctx.path(rocm_config.rocm_toolkit_path).realpath)
@@ -609,12 +613,12 @@ def _create_local_rocm_repository(repository_ctx):
         "crosstool/BUILD",
         tpl_paths["crosstool:BUILD.rocm"],
         {
+            "%{hyhal_compile_flags}": str(_hyhal_compile_flags(repository_ctx)),
+            "%{hyhal_root}": str(repository_ctx.path(_hyhal_path(repository_ctx))),
             "%{rocm_path}": rocm_path,
             "%{rocm_host_include_directories}": str(
                 _rocm_host_include_directories(repository_ctx, rocm_path, rocm_version_number),
             ),
-            "%{hyhal_include_directory}": _hyhal_include_dir(repository_ctx, rocm_config),
-            "%{hcu_profiler_compile_flags}": str(_hcu_profiler_compile_flags(repository_ctx, rocm_config)),
         },
     )
 
@@ -670,6 +674,7 @@ def _create_remote_rocm_repository(repository_ctx, remote_config_repo):
         "rocm:build_defs.bzl",
         {
             "%{rocm_is_configured}": "True",
+            "%{hcu_profiler_enabled}": "False",
             "%{gpu_is_configured}": "if_true",
             "%{cuda_or_rocm}": "if_true",
         },

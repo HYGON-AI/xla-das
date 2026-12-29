@@ -15,13 +15,14 @@ limitations under the License.
 
 #include "xla/hlo/transforms/host_offloader.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -51,6 +52,11 @@ namespace m = ::xla::match;
 namespace xla {
 namespace {
 
+using ::absl_testing::StatusIs;
+using ::testing::AllOf;
+using ::testing::HasSubstr;
+using ::testing::Not;
+
 class HostOffloaderTest : public HloHardwareIndependentTestBase {
  protected:
   absl::StatusOr<bool> RunHostOffloader(HloModule* module) const {
@@ -60,7 +66,8 @@ class HostOffloaderTest : public HloHardwareIndependentTestBase {
     }
     bool changed = false;
     HostOffloadLegalize host_offload_legalize;
-    ABSL_ASSIGN_OR_RETURN(bool legal_changed, host_offload_legalize.Run(module));
+    ABSL_ASSIGN_OR_RETURN(bool legal_changed,
+                          host_offload_legalize.Run(module));
     changed |= legal_changed;
     HostOffloader host_offloader(&alias_info_);
     ABSL_ASSIGN_OR_RETURN(bool offload_changed, host_offloader.Run(module));
@@ -775,6 +782,62 @@ ENTRY main {
   // The fact that SetMemorySpace skipped the token subshape and executed
   // without crashing fulfills the goal of the test.
   TestShapeHasMemorySpace(copy_to_host->shape(), Layout::kHostMemorySpace);
+}
+
+TEST_F(HostOffloaderTest, SendDoneTokenReturnedFromEntryNoCrash) {
+  constexpr absl::string_view hlo_string = R"(
+HloModule my_module
+
+ENTRY main {
+  data_param = f32[2048] parameter(0)
+  offload_custom_call = f32[2048] custom-call(data_param), custom_call_target="MoveToHost"
+  tok = token[] after-all()
+  send = (f32[2048], u32[], token[]) send(offload_custom_call, tok), channel_id=2, frontend_attributes={_xla_send_recv_source_target_pairs="{{0,1}}"}
+  send-done = token[] send-done(send), channel_id=2
+  ROOT out_tuple = (token[]) tuple(send-done)
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_string));
+
+  ASSERT_OK_AND_ASSIGN(const bool changed, RunHostOffloader(module.get()));
+
+  EXPECT_TRUE(changed);
+
+  // The token returned from the entry computation is not an offloaded buffer;
+  // the send still reads the data from a copy in host memory.
+  HloInstruction* param;
+  HloInstruction* copy_to_host;
+  ASSERT_THAT(
+      module->entry_computation()->root_instruction(),
+      GmockMatch(m::Tuple(m::SendDone(m::Send(
+          m::Copy(&copy_to_host, m::Parameter(&param, 0)), m::AfterAll())))));
+  TestShapeHasMemorySpace(param->shape(), Layout::kDefaultMemorySpace);
+  TestShapeHasMemorySpace(copy_to_host->shape(), Layout::kHostMemorySpace);
+  EXPECT_FALSE(HaveRemainingOffloadAnnotations(module.get()));
+}
+
+TEST_F(HostOffloaderTest, SendResultReturnedFromEntryNoCrash) {
+  constexpr absl::string_view hlo_string = R"(
+HloModule my_module
+
+ENTRY main {
+  data_param = f32[2048] parameter(0)
+  offload_custom_call = f32[2048] custom-call(data_param), custom_call_target="MoveToHost"
+  tok = token[] after-all()
+  ROOT send = (f32[2048], u32[], token[]) send(offload_custom_call, tok), channel_id=2, frontend_attributes={_xla_send_recv_source_target_pairs="{{0,1}}"}
+  send-done = token[] send-done(send), channel_id=2
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_string));
+
+  // The offloaded data is returned in an output that is not in host memory.
+  // This must be a clean error, not a CHECK failure on the token leaf.
+  const absl::StatusOr<bool> result = RunHostOffloader(module.get());
+  EXPECT_FALSE(result.ok());
 }
 
 TEST_F(HostOffloaderTest, NoCopyThroughTuple) {
@@ -5271,6 +5334,248 @@ ENTRY main {
   for (const Shape& subshape : reduce->shape().tuple_shapes()) {
     TestShapeHasMemorySpace(subshape, Layout::kHostMemorySpace);
   }
+}
+
+TEST_F(HostOffloaderTest, SecondRunUsesItsOwnCallGraph) {
+  // Both modules cross a computation boundary, so each run queries the call
+  // graph the pass keeps for a run; module_a offloads through an annotation,
+  // module_b through a host memory entry parameter. The second run must see
+  // its own module's graph, not the graph of the first module. The call graph
+  // is the only per run state the pass drops between runs, so module_b is
+  // shaped to read none of the rest: no annotation, no DynamicUpdateSlice, no
+  // copy insertion.
+  const std::string& hlo_string_a = R"(
+HloModule module_a
+
+callee {
+  callee_param = f32[2048] parameter(0)
+  ROOT callee_root = (f32[2048]) tuple(callee_param)
+}
+
+ENTRY main {
+  data_param = f32[2048] parameter(0)
+  offload = f32[2048] custom-call(data_param), custom_call_target="MoveToHost"
+  call = (f32[2048]) call(offload), to_apply=callee
+  gte = f32[2048] get-tuple-element(call), index=0
+  ROOT load = f32[2048] custom-call(gte), custom_call_target="MoveToDevice"
+}
+)";
+  const std::string& hlo_string_b = R"(
+HloModule module_b, entry_computation_layout={(f32[2048]{0:S(5)})->f32[2048]{0}}
+
+while_condition {
+  cond_param = (s32[], f32[2048]) parameter(0)
+  i = s32[] get-tuple-element(cond_param), index=0
+  limit = s32[] constant(4)
+  ROOT lt = pred[] compare(i, limit), direction=LT
+}
+
+while_body {
+  body_param = (s32[], f32[2048]) parameter(0)
+  i = s32[] get-tuple-element(body_param), index=0
+  data = f32[2048] get-tuple-element(body_param), index=1
+  one = s32[] constant(1)
+  next = s32[] add(i, one)
+  ROOT body_root = (s32[], f32[2048]) tuple(next, data)
+}
+
+ENTRY main {
+  param = f32[2048] parameter(0)
+  zero = s32[] constant(0)
+  init = (s32[], f32[2048]) tuple(zero, param)
+  loop = (s32[], f32[2048]) while(init), condition=while_condition, body=while_body
+  gte = f32[2048] get-tuple-element(loop), index=1
+  ROOT load = f32[2048] custom-call(gte), custom_call_target="MoveToDevice"
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module_a,
+                       ParseAndReturnVerifiedModule(hlo_string_a));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module_b,
+                       ParseAndReturnVerifiedModule(hlo_string_b));
+  HostOffloader host_offloader(&alias_info_);
+
+  ASSERT_OK_AND_ASSIGN(bool changed_a, host_offloader.Run(module_a.get()));
+  EXPECT_TRUE(changed_a);
+  EXPECT_FALSE(HaveRemainingOffloadAnnotations(module_a.get()));
+  HloInstruction* copy_to_host;
+  HloInstruction* call;
+  ASSERT_THAT(module_a->entry_computation()->root_instruction(),
+              GmockMatch(m::Copy(m::GetTupleElement(
+                  m::Call(&call, m::Copy(&copy_to_host, m::Parameter(0)))))));
+  TestShapeHasMemorySpace(copy_to_host->shape(), Layout::kHostMemorySpace);
+  TestShapeHasMemorySpace(call->shape().tuple_shapes(0),
+                          Layout::kHostMemorySpace);
+
+  ASSERT_OK_AND_ASSIGN(bool changed_b, host_offloader.Run(module_b.get()));
+  EXPECT_TRUE(changed_b);
+  EXPECT_FALSE(HaveRemainingOffloadAnnotations(module_b.get()));
+  HloInstruction* loop;
+  ASSERT_THAT(module_b->entry_computation()->root_instruction(),
+              GmockMatch(m::Copy(m::GetTupleElement(m::While(&loop)))));
+  TestShapeHasMemorySpace(loop->shape().tuple_shapes(1),
+                          Layout::kHostMemorySpace);
+  TestShapeHasMemorySpace(
+      loop->while_body()->parameter_instruction(0)->shape().tuple_shapes(1),
+      Layout::kHostMemorySpace);
+}
+
+TEST_F(HostOffloaderTest, StreamedHostComputeIntoDeviceLoopStateIsRejected) {
+  // The sliding window at tuple index 2 starts in device memory, while each
+  // iteration slices streamed host data without MoveToDevice and concatenates
+  // it into the window. HostOffloader must reject the inconsistent loop state
+  // with an actionable InvalidArgument and Python source location.
+  constexpr absl::string_view kHlo = R"hlo(
+HloModule m, entry_computation_layout={(f32[16,256]{1,0:S(5)}, f32[2,256]{1,0}, f32[1,256]{1,0})->f32[1,256]{1,0}}
+
+while_condition {
+  cond_param = (s32[], f32[16,256], f32[2,256], f32[1,256]) parameter(0)
+  cond_i = s32[] get-tuple-element(cond_param), index=0
+  limit = s32[] constant(16)
+  ROOT lt = pred[] compare(cond_i, limit), direction=LT
+}
+
+while_body {
+  body_param = (s32[], f32[16,256], f32[2,256], f32[1,256]) parameter(0)
+  i = s32[] get-tuple-element(body_param), index=0
+  host_data = f32[16,256] get-tuple-element(body_param), index=1
+  window = f32[2,256] get-tuple-element(body_param), index=2
+  acc = f32[1,256] get-tuple-element(body_param), index=3
+  zero = s32[] constant(0)
+  row = f32[1,256] dynamic-slice(host_data, i, zero), dynamic_slice_sizes={1,256}
+  newest = f32[1,256] slice(window), slice={[1:2], [0:256]}
+  new_window = f32[2,256] concatenate(newest, row), dimensions={0}, metadata={op_name="jit(step)/while/body/concatenate" source_file="step.py" source_line=42}
+  oldest = f32[1,256] slice(window), slice={[0:1], [0:256]}
+  new_acc = f32[1,256] add(acc, oldest)
+  one = s32[] constant(1)
+  next_i = s32[] add(i, one)
+  ROOT body_root = (s32[], f32[16,256], f32[2,256], f32[1,256]) tuple(next_i, host_data, new_window, new_acc)
+}
+
+ENTRY main {
+  data = f32[16,256] parameter(0)
+  window_init = f32[2,256] parameter(1)
+  acc_init = f32[1,256] parameter(2)
+  start = s32[] constant(0)
+  init = (s32[], f32[16,256], f32[2,256], f32[1,256]) tuple(start, data, window_init, acc_init)
+  loop = (s32[], f32[16,256], f32[2,256], f32[1,256]) while(init), condition=while_condition, body=while_body
+  ROOT result = f32[1,256] get-tuple-element(loop), index=3
+}
+)hlo";
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kHlo));
+  EXPECT_THAT(
+      RunHostOffloader(module.get()),
+      StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          AllOf(HasSubstr("Host memory or host compute value \"new_window\""),
+                HasSubstr("jit(step)/while/body/concatenate"),
+                HasSubstr("body computation \"while_body\""),
+                HasSubstr("while loop \"loop\" at tuple index {2}"),
+                HasSubstr("jax.device_put"),
+                HasSubstr("Suspected Python Code Location:"),
+                HasSubstr("step.py:42"))));
+}
+
+TEST_F(HostOffloaderTest,
+       HostComputeDynamicUpdateSliceAtWhileBodyRootIsRejected) {
+  // When an unannotated host-to-device DynamicUpdateSlice is directly the root
+  // of a single-array while_body, HandleDynamicUpdateSlices() marks it as host
+  // compute while leaving its output memory space in device memory, whereas the
+  // walk marks the caller while instruction as host memory.
+  // ValidateWhileLoopMemorySpaces() must still reject the loop. The body root
+  // has an op_name but no source location, so the error must fall back to the
+  // while instruction's source location rather than "<no source information>".
+  constexpr absl::string_view kHlo = R"hlo(
+HloModule m, entry_computation_layout={(f32[4,256]{1,0})->f32[4,256]{1,0}}
+
+while_condition {
+  cond_param = f32[4,256] parameter(0)
+  zero = s32[] constant(0)
+  elem = f32[1,1] dynamic-slice(cond_param, zero, zero), dynamic_slice_sizes={1,1}
+  scalar = f32[] reshape(elem)
+  limit = f32[] constant(10)
+  ROOT lt = pred[] compare(scalar, limit), direction=LT
+}
+
+while_body {
+  window = f32[4,256] parameter(0)
+  zero = s32[] constant(0)
+  row = f32[1,256] slice(window), slice={[0:1], [0:256]}
+  to_host = f32[1,256] custom-call(row), custom_call_target="MoveToHost"
+  scaled_row = f32[1,256] add(to_host, to_host)
+  ROOT updated = f32[4,256] dynamic-update-slice(window, scaled_row, zero, zero), metadata={op_name="jit(sim)/while/body/dynamic_update_slice"}
+}
+
+ENTRY main {
+  window_init = f32[4,256] parameter(0)
+  loop = f32[4,256] while(window_init), condition=while_condition, body=while_body, metadata={source_file="sim.py" source_line=99}
+  ROOT result = f32[4,256] custom-call(loop), custom_call_target="MoveToDevice"
+}
+)hlo";
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kHlo));
+  EXPECT_THAT(
+      RunHostOffloader(module.get()),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("Host memory or host compute value \"updated\""),
+                     HasSubstr("jit(sim)/while/body/dynamic_update_slice"),
+                     HasSubstr("for while loop \"loop\", whose initial value"),
+                     Not(HasSubstr("tuple index")),
+                     HasSubstr("Suspected Python Code Location:"),
+                     HasSubstr("sim.py:99"),
+                     Not(HasSubstr("<no source information>")))));
+}
+
+TEST_F(HostOffloaderTest, DeviceValueIntoHostLoopStateIsRejected) {
+  // The loop state at tuple index 1 starts in host memory, but each iteration
+  // moves it to device, computes on device, and returns the device result at
+  // the body root. HostOffloader must reject the loop rather than leave the
+  // while operand in host memory and the body root in device memory.
+  constexpr absl::string_view kHlo = R"hlo(
+HloModule m, entry_computation_layout={(f32[8,256]{1,0:S(5)})->f32[8,256]{1,0}}
+
+while_condition {
+  cond_param = (s32[], f32[8,256]) parameter(0)
+  cond_i = s32[] get-tuple-element(cond_param), index=0
+  limit = s32[] constant(2)
+  ROOT lt = pred[] compare(cond_i, limit), direction=LT
+}
+
+while_body {
+  body_param = (s32[], f32[8,256]) parameter(0)
+  i = s32[] get-tuple-element(body_param), index=0
+  host_buf = f32[8,256] get-tuple-element(body_param), index=1
+  to_device = f32[8,256] custom-call(host_buf), custom_call_target="MoveToDevice"
+  dev_next = f32[8,256] add(to_device, to_device), metadata={op_name="jit(step)/while/body/add" source_file="step.py" source_line=7}
+  one = s32[] constant(1)
+  next_i = s32[] add(i, one)
+  ROOT body_root = (s32[], f32[8,256]) tuple(next_i, dev_next)
+}
+
+ENTRY main {
+  data = f32[8,256] parameter(0)
+  start = s32[] constant(0)
+  init = (s32[], f32[8,256]) tuple(start, data)
+  loop = (s32[], f32[8,256]) while(init), condition=while_condition, body=while_body
+  ROOT result = f32[8,256] get-tuple-element(loop), index=1
+}
+)hlo";
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kHlo));
+  EXPECT_THAT(
+      RunHostOffloader(module.get()),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("Device memory value \"dev_next\""),
+                     HasSubstr("jit(step)/while/body/add"),
+                     HasSubstr("while loop \"loop\" at tuple index {1}"),
+                     HasSubstr("initial value is in host memory"),
+                     HasSubstr("jax.memory.Space.Host"),
+                     HasSubstr("Suspected Python Code Location:"),
+                     HasSubstr("step.py:7"))));
 }
 
 }  // namespace

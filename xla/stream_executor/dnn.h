@@ -36,12 +36,12 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include "google/protobuf/wrappers.pb.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "google/protobuf/wrappers.pb.h"
 #include "xla/stream_executor/data_type.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/device_description.pb.h"
@@ -1104,6 +1104,13 @@ class VersionInfo {
 
 class DnnSupport;
 
+// The device a serialized DnnGraph was compiled for.
+struct DnnGraphTargetDevice {
+  int core_count = 0;
+  // Backend-specific serialized device properties.
+  std::string serialized_device_properties;
+};
+
 class DnnGraph {
  public:
   DnnGraph() = default;
@@ -1503,7 +1510,8 @@ class DnnSupport {
       std::optional<dnn::TensorDescriptor> dbias_descriptor);
 
   virtual absl::StatusOr<std::unique_ptr<DnnGraph>> DeserializeGraph(
-      Stream& stream, absl::string_view) const {
+      Stream& stream, absl::string_view serialized_data,
+      const std::optional<DnnGraphTargetDevice>& target_device) const {
     return absl::UnimplementedError("Graph support requires cuDNN >= 8.1.");
   };
 

@@ -15,6 +15,8 @@ limitations under the License.
 
 #include "xla/python/ifrt/ir/ifrt_ir_loaded_executable_test_base.h"
 
+#include <gmock/gmock.h>
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -22,20 +24,17 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include <gmock/gmock.h>
 #include "absl/container/inlined_vector.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
 #include "absl/types/span.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
-#include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "shardy/dialect/sdy/ir/dialect.h"
@@ -47,8 +46,8 @@ limitations under the License.
 #include "xla/python/ifrt/dtype.h"
 #include "xla/python/ifrt/executable.h"
 #include "xla/python/ifrt/ir/ifrt_ir_program.h"
+#include "xla/python/ifrt/ir/import/passes.h"
 #include "xla/python/ifrt/ir/support/module_parsing.h"
-#include "xla/python/ifrt/ir/transforms/passes.h"
 #include "xla/python/ifrt/ir/version.h"
 #include "xla/python/ifrt/memory.h"
 #include "xla/python/ifrt/serdes.h"
@@ -61,33 +60,17 @@ namespace xla {
 namespace ifrt {
 namespace test_util {
 
-IfrtIrLoadedExecutableTestBase::IfrtIrLoadedExecutableTestBase() {
-  mlir::registerMLIRContextCLOptions();
-  xla::ifrt::support::RegisterMlirDialects(mlir_context_);
-}
-
 void IfrtIrLoadedExecutableTestBase::SetUp() {
   ASSERT_OK_AND_ASSIGN(client_, GetClient());
-}
-
-absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>>
-IfrtIrLoadedExecutableTestBase::LoadFromSource(absl::string_view source) {
-  mlir::BaseScopedDiagnosticHandler diagnostic_handler(&mlir_context_);
-  auto op_ref = mlir::parseSourceString<mlir::ModuleOp>(source, &mlir_context_);
-  if (!op_ref) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Failed to parse IFRT IR module string: %s",
-                        diagnostic_handler.ConsumeStatus().message()));
-  }
-  return op_ref;
 }
 
 absl::StatusOr<LoadedExecutableRef>
 IfrtIrLoadedExecutableTestBase::CompileProgram(absl::string_view source,
                                                DeviceListRef devices) {
   auto context = std::make_unique<mlir::MLIRContext>();
-  ABSL_ASSIGN_OR_RETURN(mlir::OwningOpRef<mlir::ModuleOp> mlir_module,
-                   xla::ifrt::support::ParseMlirModuleString(source, *context));
+  ABSL_ASSIGN_OR_RETURN(
+      mlir::OwningOpRef<mlir::ModuleOp> mlir_module,
+      xla::ifrt::support::ParseMlirModuleString(source, *context));
   return client_->GetDefaultCompiler()
       ->CompileAndLoad(std::make_unique<xla::ifrt::IfrtIRProgram>(
                            std::move(context), std::move(mlir_module)),
@@ -127,8 +110,8 @@ IfrtIrLoadedExecutableTestBase::SerDeRoundTrip(
               mlir::sdy::SdyDialectVersion::getCurrentVersion().toString())));
 
   // Deserialize the versioned IFRT IR program.
-  ABSL_ASSIGN_OR_RETURN(program,
-                   Deserialize<IfrtIRProgram>(serialized, /*options=*/nullptr));
+  ABSL_ASSIGN_OR_RETURN(
+      program, Deserialize<IfrtIRProgram>(serialized, /*options=*/nullptr));
   return program;
 }
 
@@ -137,8 +120,9 @@ IfrtIrLoadedExecutableTestBase::CompileProgramWithSerDe(
     absl::string_view source, DeviceListRef devices,
     Version::CompatibilityRequirement compatibility_requirement) {
   auto context = std::make_unique<mlir::MLIRContext>();
-  ABSL_ASSIGN_OR_RETURN(mlir::OwningOpRef<mlir::ModuleOp> mlir_module,
-                   xla::ifrt::support::ParseMlirModuleString(source, *context));
+  ABSL_ASSIGN_OR_RETURN(
+      mlir::OwningOpRef<mlir::ModuleOp> mlir_module,
+      xla::ifrt::support::ParseMlirModuleString(source, *context));
   auto program = std::make_unique<xla::ifrt::IfrtIRProgram>(
       std::move(context), std::move(mlir_module));
   ABSL_ASSIGN_OR_RETURN(

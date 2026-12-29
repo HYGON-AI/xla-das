@@ -38,6 +38,7 @@ limitations under the License.
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/types/span.h"
+#include "tsl/platform/ml_dtypes.h"
 #include "xla/stream_executor/data_type.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/engine_options.h"
@@ -46,7 +47,6 @@ limitations under the License.
 #include "xla/tsl/lib/strings/proto_serialization.h"
 #include "xla/tsl/protobuf/dnn.pb.h"
 #include "xla/util.h"
-#include "tsl/platform/ml_dtypes.h"
 
 namespace stream_executor {
 namespace dnn {
@@ -823,7 +823,7 @@ FilterDescriptor::FilterDescriptor(int ndims) {
 
 FilterDescriptor::FilterDescriptor() : FilterDescriptor(/*ndims=*/2) {}
 
-FilterDescriptor::~FilterDescriptor() {}
+FilterDescriptor::~FilterDescriptor() = default;
 
 std::string FilterDescriptor::ToString() const {
   std::string desc = absl::StrFormat(
@@ -899,7 +899,7 @@ ConvolutionDescriptor::ConvolutionDescriptor(int ndims) {
 ConvolutionDescriptor::ConvolutionDescriptor()
     : ConvolutionDescriptor(/*ndims=*/2) {}
 
-ConvolutionDescriptor::~ConvolutionDescriptor() {}
+ConvolutionDescriptor::~ConvolutionDescriptor() = default;
 
 std::string ConvolutionDescriptor::ToString() const {
   std::string padding;

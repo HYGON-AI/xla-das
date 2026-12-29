@@ -19,11 +19,12 @@ limitations under the License.
 
 #include "xla/backends/gpu/codegen/triton/compilation_pipeline.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <string>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/strings/ascii.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -58,7 +59,8 @@ std::vector<std::string> GetRocmPassNames(absl::string_view gfx,
   stream_executor::RocmComputeCapability rocm_cc{std::string(gfx)};
   CreateTritonPipeline(
       &pm, stream_executor::GpuComputeCapability(std::move(rocm_cc)),
-      /*num_warps=*/4, /*num_ctas=*/1, /*num_stages=*/2, tuning);
+      /*num_warps=*/4, /*num_ctas=*/1, /*num_stages=*/2, /*mfma_size=*/0,
+      tuning);
   return GetPassNames(pm);
 }
 
@@ -99,6 +101,13 @@ TEST(CompilationPipelineTest, HcuRegisterFileClass) {
     EXPECT_FALSE(IsHcuRocmTarget(stream_executor::RocmComputeCapability(arch)))
         << arch;
   }
+}
+
+TEST(CompilationPipelineTest, AllocatesHcuScaleBuffersForMx) {
+  EXPECT_TRUE(AnyNameContains(GetRocmPassNames("gfx946", TritonHcuTuning()),
+                              "AllocateScaleBuffer"));
+  EXPECT_FALSE(AnyNameContains(GetRocmPassNames("gfx942", TritonHcuTuning()),
+                               "AllocateScaleBuffer"));
 }
 
 // Warp specialization must be requested explicitly; without the flag the HCU
@@ -147,6 +156,7 @@ TEST(CompilationPipelineTest, ContainsUnswitchLoopsCompositePass) {
 
   std::vector<std::string> pass_names = GetPassNames(pm);
   ASSERT_THAT(pass_names, Contains("TritonXLAUnswitchLoopsComposite"));
+  EXPECT_THAT(pass_names, Contains("TritonXLACollapseContiguousMinorDimsPass"));
 
   std::string pipeline_str;
   llvm::raw_string_ostream os(pipeline_str);

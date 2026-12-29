@@ -29,6 +29,7 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "xla/future.h"
 #include "xla/pjrt/pjrt_client.h"
+#include "xla/runtime/device_id.h"
 
 namespace xla {
 
@@ -46,7 +47,7 @@ PjRtClient* TfPjRtExecutable::client() const { return client_; }
 absl::StatusOr<std::unique_ptr<PjRtBuffer>> TfPjRtBuffer::CopyToMemorySpace(
     PjRtMemorySpace* dst_memory_space) {
   ABSL_ASSIGN_OR_RETURN(std::unique_ptr<PjRtBuffer> result,
-                   wrapped_->CopyToMemorySpace(dst_memory_space));
+                        wrapped_->CopyToMemorySpace(dst_memory_space));
   return std::unique_ptr<PjRtBuffer>(
       std::make_unique<TfPjRtBuffer>(client_, std::move(result)));
 }
@@ -72,7 +73,7 @@ TfPjRtExecutable::Execute(
     }
   }
   ABSL_ASSIGN_OR_RETURN(auto out, wrapped_->Execute(unwrapped_argument_handles,
-                                               options, returned_futures));
+                                                    options, returned_futures));
   for (auto& buffer_list : out) {
     for (std::unique_ptr<PjRtBuffer>& buffer : buffer_list) {
       buffer = std::make_unique<TfPjRtBuffer>(client_, std::move(buffer));
@@ -94,8 +95,8 @@ TfPjRtExecutable::ExecuteSharded(absl::Span<PjRtBuffer* const> argument_handles,
         absl::down_cast<TfPjRtBuffer*>(buffer)->wrapped());
   }
   ABSL_ASSIGN_OR_RETURN(auto out, wrapped_->ExecuteSharded(
-                                 unwrapped_argument_handles, device, options,
-                                 returned_future, fill_future));
+                                      unwrapped_argument_handles, device,
+                                      options, returned_future, fill_future));
   for (std::unique_ptr<PjRtBuffer>& buffer : out) {
     buffer = std::make_unique<TfPjRtBuffer>(client_, std::move(buffer));
   }
@@ -113,8 +114,8 @@ TfPjRtExecutable::ExecutePortable(
         absl::down_cast<TfPjRtBuffer*>(buffer)->wrapped());
   }
   ABSL_ASSIGN_OR_RETURN(auto out, wrapped_->ExecutePortable(
-                                 unwrapped_argument_handles, device, options,
-                                 returned_future, fill_future));
+                                      unwrapped_argument_handles, device,
+                                      options, returned_future, fill_future));
   for (std::unique_ptr<PjRtBuffer>& buffer : out) {
     buffer = std::make_unique<TfPjRtBuffer>(client_, std::move(buffer));
   }
@@ -128,7 +129,7 @@ TfPjRtClient::TfPjRtClient(std::unique_ptr<PjRtClient> wrapped)
   alive_buffers_ = std::vector<DeviceBuffers>(num_mutexes);
   for (int i = 0; i < num_mutexes; ++i) {
     mutex_id_from_device_id_.insert(
-        {wrapped_->addressable_devices()[i]->id(), i});
+        {wrapped_->addressable_devices()[i]->global_device_id(), i});
   }
 }
 
@@ -145,18 +146,19 @@ absl::StatusOr<std::unique_ptr<PjRtLoadedExecutable>>
 TfPjRtClient::WrapExecutable(
     absl::StatusOr<std::unique_ptr<PjRtLoadedExecutable>> to_wrap) {
   ABSL_ASSIGN_OR_RETURN(std::unique_ptr<PjRtLoadedExecutable> executable,
-                   std::move(to_wrap));
+                        std::move(to_wrap));
   return std::unique_ptr<PjRtLoadedExecutable>(
       std::make_unique<TfPjRtExecutable>(this, std::move(executable)));
 }
 
 static int GetMutexId(
     const TfPjRtBuffer* buffer,
-    const absl::flat_hash_map<int, int>& mutex_id_from_device_id) {
-  auto iters = mutex_id_from_device_id.find(buffer->wrapped()->device()->id());
+    const absl::flat_hash_map<GlobalDeviceId, int>& mutex_id_from_device_id) {
+  auto iters = mutex_id_from_device_id.find(
+      buffer->wrapped()->device()->global_device_id());
   CHECK(iters != mutex_id_from_device_id.end())
       << "Mutex id not found for device id: "
-      << buffer->wrapped()->device()->id();
+      << buffer->wrapped()->device()->global_device_id();
   return iters->second;
 }
 

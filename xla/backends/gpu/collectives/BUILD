@@ -1,9 +1,12 @@
 # Modified by Hygon Information Technology Co., Ltd., 2026.
 
 load(
+    "@config_rocm_hipcc//rocm:build_defs.bzl",
+    "rocm_library",
+)
+load(
     "@local_config_rocm//rocm:build_defs.bzl",
     "if_rocm_is_configured",
-    "rocm_library",
 )
 load("@local_config_sycl//sycl:build_defs.bzl", "if_sycl_is_configured")
 load("//xla:xla.default.bzl", "xla_cc_test")
@@ -47,6 +50,7 @@ alias(
 
 # Build target that registers all available GPU collectives implementations with
 # the collectives registry at link time.
+# HCU leaves out :mori_collectives: its device kernels need a newer compiler.
 cc_library(
     name = "gpu_collectives_plugin",
     deps = [
@@ -54,9 +58,10 @@ cc_library(
         ":loopback_collectives",
     ] + if_cuda_or_rocm_is_configured([
         ":nccl_or_rccl_collectives",
-    ]) + if_rocm_is_configured([
-        ":mori_collectives",
-    ]) + if_sycl_is_configured([
+    ]) + if_rocm_is_configured(select({
+        "//xla/pjrt/c:use_hcu": [],
+        "//conditions:default": [":mori_collectives"],
+    })) + if_sycl_is_configured([
         ":oneccl_collectives",
     ]),
 )
@@ -248,6 +253,8 @@ xla_test(
     backends = [
         "gpu",
     ],
+    # Non-blocking NCCL initialization is required to cancel pending cliques.
+    env = {"XLA_FLAGS": "--xla_gpu_nccl_async_execution=true --xla_gpu_nccl_blocking_communicators=false"},
     deps = [
         ":gpu_clique",
         ":gpu_clique_key",
@@ -271,6 +278,7 @@ xla_test(
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",
@@ -280,10 +288,6 @@ xla_test(
 xla_test(
     name = "gpu_cliques_test",
     srcs = ["gpu_cliques_test.cc"],
-    backend_args = if_google(
-        {"gpu": ["--heap_check="]},
-        {},
-    ),
     backend_tags = {
         "gpu": [
             "multi_gpu",
@@ -315,11 +319,11 @@ xla_test(
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",  # fixdeps: keep
-        "@tsl//tsl/platform:casts",
     ] + if_cuda_or_rocm_is_configured([
         ":nccl_or_rccl_collectives",
     ]),
@@ -347,7 +351,6 @@ cc_library(
         "//xla/runtime:process_id",
         "//xla/stream_executor:device_address",
         "//xla/stream_executor:device_description",
-        "//xla/stream_executor:device_interconnect_resource",
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_h",
         "@com_google_absl//absl/base",
@@ -395,10 +398,6 @@ cc_library(
 xla_test(
     name = "gpu_collectives_test",
     srcs = ["gpu_collectives_test.cc"],
-    backend_args = if_google(
-        {"gpu": ["--heap_check="]},
-        {},
-    ),
     backend_tags = {
         "gpu": [
             "multi_gpu",
@@ -440,19 +439,16 @@ xla_test(
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",  # buildcleaner: keep
     ] + if_cuda_or_rocm_is_configured([
-        ":nccl_or_rccl_collectives",
-    ]) + if_rocm_is_configured([
-        ":mori_collectives",
-    ]),
+        ":nccl_or_rccl_collectives",  # buildcleaner: keep
+    ]) + if_rocm_is_configured(select({
+        "//xla/pjrt/c:use_hcu": [],
+        "//conditions:default": [":mori_collectives"],
+    })),
 )
 
 xla_test(
     name = "nccl_communicator_test",
     srcs = ["nccl_communicator_test.cc"],
-    backend_args = if_google(
-        {"gpu": ["--heap_check="]},
-        {},
-    ),
     backend_tags = {
         "h100": [
             "full",
@@ -472,10 +468,14 @@ xla_test(
         ":gpu_collectives",
         ":gpu_communicator",
         ":nccl_or_rccl_collectives",  # buildcleaner: keep
+        "//xla:debug_options_flags",
         "//xla:future",
         "//xla:xla_data_proto_cc",
+        "//xla/core/collectives:rank_id",
         "//xla/core/collectives:reduction_kind",
+        "//xla/core/collectives:symmetric_memory",
         "//xla/runtime:device_id",
+        "//xla/stream_executor:device_address",
         "//xla/stream_executor:memory_allocation",
         "//xla/stream_executor:platform",
         "//xla/stream_executor:platform_manager",
@@ -484,13 +484,26 @@ xla_test(
         "//xla/stream_executor/cuda:cuda_compute_capability",
         "//xla/stream_executor/cuda:cuda_platform",  # buildcleaner: keep
         "//xla/tsl/concurrency:executor",
+        "//xla/tsl/cuda",  # buildcleaner: keep
+        "//xla/tsl/cuda:nccl",
         "//xla/tsl/platform:env",
+        "//xla/tsl/util:tied_ref",
+        "@com_google_absl//absl/cleanup",
+        "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/log:globals",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",  # buildcleaner: keep
+        "@local_config_cuda//cuda:cuda_headers",
     ],
 )
 
@@ -507,15 +520,69 @@ cc_library(
         "//xla/core/collectives:reduction_kind",
         "//xla/core/collectives:registered_memory",
         "//xla/core/collectives:symmetric_memory",
+        "//xla/ffi/api:c_api",
+        "//xla/stream_executor:command_buffer",
         "//xla/stream_executor:device_address",
         "//xla/stream_executor:kernel_args",
         "//xla/stream_executor:memory_allocation",
         "//xla/tsl/util:tied_ref",
+        "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "mock_gpu_communicator",
+    testonly = True,
+    hdrs = ["mock_gpu_communicator.h"],
+    deps = [
+        ":gpu_communicator",
+        ":gxl_communicator",
+        "//xla:future",
+        "//xla:xla_data_proto_cc",
+        "//xla/core/collectives:communicator",
+        "//xla/core/collectives:rank_id",
+        "//xla/core/collectives:reduction_kind",
+        "//xla/core/collectives:registered_memory",
+        "//xla/core/collectives:symmetric_memory",
+        "//xla/ffi/api:c_api",
+        "//xla/stream_executor:command_buffer",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:kernel_args",
+        "//xla/stream_executor:memory_allocation",
+        "//xla/tsl/util:tied_ref",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/container:inlined_vector",
+        "@com_google_absl//absl/functional:any_invocable",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_for_library",
+    ],
+)
+
+cc_library(
+    name = "mock_gpu_collectives",
+    testonly = True,
+    hdrs = ["mock_gpu_collectives.h"],
+    deps = [
+        ":cancellation_token",
+        ":gpu_collectives",
+        ":gpu_communicator",
+        "//xla/core/collectives",
+        "//xla/core/collectives:clique_id",
+        "//xla/core/collectives:clique_key",
+        "//xla/core/collectives:communicator",
+        "//xla/core/collectives:rank_id",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_for_library",
     ],
 )
 
@@ -880,6 +947,7 @@ cc_library(
         "//xla/tsl/cuda:nccl",
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:logging",
+        "//xla:xla_proto_cc",
         "@tsl//tsl/platform:numbers",
         "@tsl//tsl/profiler/lib:traceme",
     ],
@@ -1005,7 +1073,13 @@ cc_library(
     tags = [
         "gpu",
         "oneapi-only",
-    ],
+    ] + if_google([
+        # TODO(b/456585142): Currently we don't support building the SYCL backend.
+        "manual",
+        "nobuilder",
+        "nofixdeps",
+        "notap",
+    ]),
     visibility = ["//visibility:private"],
     deps = [
         "//xla:util",
@@ -1024,7 +1098,13 @@ cc_library(
     tags = [
         "gpu",
         "oneapi-only",
-    ],
+    ] + if_google([
+        # TODO(b/456585142): Currently we don't support building the SYCL backend.
+        "manual",
+        "nobuilder",
+        "nofixdeps",
+        "notap",
+    ]),
     visibility = ["//visibility:private"],
     deps = [
         ":gpu_clique_key",
@@ -1064,7 +1144,13 @@ cc_library(
     tags = [
         "gpu",
         "oneapi-only",
-    ],
+    ] + if_google([
+        # TODO(b/456585142): Currently we don't support building the SYCL backend.
+        "manual",
+        "nobuilder",
+        "nofixdeps",
+        "notap",
+    ]),
     visibility = ["//visibility:private"],
     deps = [
         ":gpu_collectives",
@@ -1125,11 +1211,14 @@ cc_library(
         "//xla/core/collectives:reduction_kind",
         "//xla/core/collectives:registered_memory",
         "//xla/core/collectives:symmetric_memory",
+        "//xla/ffi/api:c_api",
+        "//xla/stream_executor:command_buffer",
         "//xla/stream_executor:device_address",
         "//xla/stream_executor:kernel_args",
         "//xla/stream_executor:memory_allocation",
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/gpu:multi_gpu_barrier_kernel",
         "//xla/tsl/concurrency:executor",
         "//xla/tsl/cuda:nccl",
         "//xla/tsl/platform:env",
@@ -1164,12 +1253,10 @@ xla_cc_test(
         "rocm-only",
     ],
     deps = [
-        ":rccl_errors",
         ":rccl_symmetric_memory",
         "//xla/stream_executor:device_address",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:str_format",
         "@com_google_googletest//:gtest_main",
         "@local_config_rocm//rocm:hip",  # buildcleaner: keep
         "@local_config_rocm//rocm:rocm_headers",
@@ -1189,12 +1276,10 @@ cc_library(
     deps = [
         ":rccl_errors",
         "//xla:util",
-        "//xla/core/collectives:rank_id",
         "//xla/core/collectives:symmetric_memory",
         "//xla/stream_executor:device_address",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/memory",
-        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:str_format",
         "@local_config_rocm//rocm:rccl",  # buildcleaner: keep
@@ -1286,19 +1371,18 @@ rocm_library(
     srcs = [
         "mori_kernels.cu.cc",
     ],
-    hdrs = [
-        "mori_kernels.h",
-        "mori_stub.h",
-    ],
+    hdrs = ["mori_kernels.h"],
     # copybara:uncomment compatible_with = ["//buildenv/target:non_prod"],
-    copts = ["-U__HIP_DISABLE_CPP_FUNCTIONS__"],  # <-- only if needed
-    linkstatic = True,
     tags = [
         "gpu",
         "no-oneapi",
         "rocm-only",
     ],
-    deps = [],
+    deps = [
+        "@roc_mori//:mori_application_headers",
+        "@roc_mori//src/application:mori_application",  # build_cleaner: keep
+        "@roc_mori//src/cco:mori_cco",  # build_cleaner: keep
+    ],
 )
 
 cc_library(
@@ -1310,8 +1394,6 @@ cc_library(
     hdrs = [
         "mori_collectives.h",
         "mori_communicator.h",
-        "mori_kernels.h",
-        "mori_stub.h",
     ],
     tags = [
         "gpu",
@@ -1321,12 +1403,11 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":cancellation_token",
-        ":gpu_clique_key",
         ":gpu_collectives",
         ":gpu_communicator",
+        ":gxl_communicator",
         "//xla:future",
         "//xla:shape_util",
-        "//xla:status_macros",
         "//xla:util",
         "//xla:xla_data_proto_cc",
         "//xla/core/collectives",
@@ -1347,15 +1428,13 @@ cc_library(
         "//xla/stream_executor:stream_executor_h",
         "//xla/stream_executor/rocm:rocm_status",
         "//xla/tsl/platform:env",
+        "//xla/tsl/util:env_var",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base",
-        "@com_google_absl//absl/base:core_headers",
-        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
-        "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/memory",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
@@ -1363,7 +1442,6 @@ cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/strings:string_view",
-        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
         "@tsl//tsl/platform:casts",

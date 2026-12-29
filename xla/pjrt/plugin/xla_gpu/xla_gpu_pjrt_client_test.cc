@@ -17,6 +17,7 @@ limitations under the License.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
 #include "xla/pjrt/gpu/se_gpu_pjrt_client.h"
 
 namespace xla {
@@ -27,7 +28,7 @@ TEST(XlaCpuPjrtClientTest, GetXlaPjrtGpuClient) {
   auto* common_client = dynamic_cast<CommonPjRtClient*>(client.get());
   ASSERT_NE(common_client, nullptr);
   ASSERT_NE(
-      dynamic_cast<StreamExecutorGpuRawClient*>(common_client->raw_client()),
+      common_client->raw_client()->down_cast<StreamExecutorGpuRawClient>(),
       nullptr);
 }
 

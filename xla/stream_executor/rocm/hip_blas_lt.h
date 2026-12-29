@@ -23,7 +23,6 @@ limitations under the License.
 #include <cstdint>
 #include <optional>
 #include <utility>
-
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
@@ -42,7 +41,6 @@ limitations under the License.
 
 namespace hipblaslt_ext {
 class GroupedGemm;
-struct UserArguments;
 }  // namespace hipblaslt_ext
 
 namespace stream_executor {
@@ -82,6 +80,7 @@ class BlasLt : public gpu::BlasLt {
     hipblasComputeType_t compute_type() const { return compute_type_; }
     hipDataType scale_type() const { return datatype_; }
     bool has_bias_epilogue() const { return has_bias_epilogue_; }
+    bool has_aux_epilogue() const { return has_aux_epilogue_; }
     gpu::ScaleMode scale_mode() const { return scale_mode_; }
     hipblasPointerMode_t pointer_mode() const {
       return HIPBLAS_POINTER_MODE_HOST;
@@ -90,18 +89,20 @@ class BlasLt : public gpu::BlasLt {
 
    private:
     MatmulDesc(hipblasLtMatmulDesc_t handle, hipblasComputeType_t compute_type,
-               hipDataType datatype, bool bias_epilogue,
+               hipDataType datatype, bool bias_epilogue, bool aux_epilogue,
                gpu::ScaleMode scale_mode)
         : handle_(handle, hipblasLtMatmulDescDestroy),
           compute_type_(compute_type),
           datatype_(datatype),
           has_bias_epilogue_(bias_epilogue),
+          has_aux_epilogue_(aux_epilogue),
           scale_mode_(scale_mode) {}
 
     Owned<hipblasLtMatmulDesc_t> handle_;
     hipblasComputeType_t compute_type_;
     hipDataType datatype_;
     bool has_bias_epilogue_;
+    bool has_aux_epilogue_;
     gpu::ScaleMode scale_mode_;
   };
 
@@ -115,14 +116,15 @@ class BlasLt : public gpu::BlasLt {
     RegularMatmulPlan(const BlasLt& blas_lt, MatmulDesc&& op_desc,
                       MatrixLayout&& a_desc, MatrixLayout&& b_desc,
                       MatrixLayout&& c_desc, MatrixLayout&& d_desc,
-                      bool must_swap_operands)
+                      bool must_swap_operands, bool has_d_scale)
         : blas_lt_(blas_lt),
           op_desc_(std::move(op_desc)),
           a_desc_(std::move(a_desc)),
           b_desc_(std::move(b_desc)),
           c_desc_(std::move(c_desc)),
           d_desc_(std::move(d_desc)),
-          must_swap_operands_(must_swap_operands) {}
+          must_swap_operands_(must_swap_operands),
+          has_d_scale_(has_d_scale) {}
 
     ~RegularMatmulPlan() override = default;
 
@@ -156,6 +158,7 @@ class BlasLt : public gpu::BlasLt {
     MatrixLayout d_desc_;
     alignas(16) std::array<uint8_t, kMaxScaleBytes> alpha_, beta_;
     bool must_swap_operands_;
+    bool has_d_scale_;
     mutable std::optional<hipblasLtMatmulAlgo_t> algorithm_;
     size_t workspace_size_ = 0;
     int64_t batch_size_ = 1;
@@ -189,12 +192,26 @@ class BlasLt : public gpu::BlasLt {
     }
 
    private:
+    // Transposes, data types and compute type shared by all GEMMs in the
+    // group, kept here rather than read back from hipblaslt_ext::GroupedGemm,
+    // whose getter returns a std::vector.
+    struct ProblemType {
+      hipblasOperation_t op_a;
+      hipblasOperation_t op_b;
+      hipDataType type_a;
+      hipDataType type_b;
+      hipDataType type_c;
+      hipDataType type_d;
+      hipblasComputeType_t compute_type;
+    };
+
     absl::Status DoInitialize(blas::ComputationType compute_type,
                               Epilogue epilogue);
 
     const BlasLt& blas_lt_;
     gpu::GroupedGemmConfig cfg_;
     Epilogue epilogue_ = Epilogue::kDefault;
+    ProblemType problem_type_{};
     std::unique_ptr<hipblaslt_ext::GroupedGemm> grouped_gemm_;
     mutable std::optional<hipblasLtMatmulAlgo_t> algorithm_;
     mutable bool algorithm_dirty_ = false;
@@ -204,8 +221,8 @@ class BlasLt : public gpu::BlasLt {
     int8_t bias_type_ = 0;
   };  // class GroupedMatmulPlan
 
-  // Executes complex (C64/C128) matmuls via rocBLAS (rocblas_cgemm/zgemm),
-  // since hipBLASLt has no complex GEMM kernels in current ROCm releases.
+  // Executes complex (C64/C128) matmuls via rocBLAS (rocblas_cgemm/zgemm) when
+  // the hipBLASLt loaded at runtime has no algorithm for them.
   class RocBlasGemmPlan : public gpu::BlasLt::MatmulPlan {
    public:
     friend class BlasLt;
@@ -241,8 +258,8 @@ class BlasLt : public gpu::BlasLt {
 
   absl::Status Init() override;
 
-  absl::StatusOr<MatmulPlanPtr> GetMatmulPlan(
-      const gpu::GemmConfig& cfg, Epilogue epilogue) const override;
+  absl::StatusOr<MatmulPlanPtr> GetMatmulPlan(const gpu::GemmConfig& cfg,
+                                              Epilogue epilogue) const override;
 
   absl::StatusOr<MatmulPlanPtr> GetMatmulPlan(const gpu::GroupedGemmConfig& cfg,
                                               Epilogue epilogue) const override;
@@ -250,6 +267,10 @@ class BlasLt : public gpu::BlasLt {
   ~BlasLt() override = default;
 
  private:
+  // Fails if hipBLASLt does not handle the requested types.
+  absl::StatusOr<MatmulPlanPtr> GetHipBlasLtMatmulPlan(
+      const gpu::GemmConfig& cfg, Epilogue epilogue) const;
+
   StreamExecutor* executor_;
   mutable absl::Mutex mu_;
   Owned<hipblasLtHandle_t> handle_ ABSL_GUARDED_BY(mu_);

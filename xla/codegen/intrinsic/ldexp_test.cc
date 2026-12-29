@@ -15,6 +15,9 @@ limitations under the License.
 
 #include "xla/codegen/intrinsic/ldexp.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -24,8 +27,6 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "llvm/ExecutionEngine/Orc/CompileUtils.h"
 #include "llvm/ExecutionEngine/Orc/IRCompileLayer.h"
 #include "llvm/IR/BasicBlock.h"
@@ -106,7 +107,7 @@ TEST(LdexpTest, EmitLdexpF64) {
 TEST(LdexpTest, ClampsExponent) {
   Type type = Type::S(F64);
   JitRunner runner = CreateJitRunnerWithLdexpF64(type);
-  auto* run = runner.GetScalarFn<double(double, int)>(
+  auto run = runner.GetScalarFn<double(double, int)>(
       Ldexp::Name({type, Type::S(S32)}));
 
   EXPECT_THAT(run(2.0, 1e9), Eq(std::numeric_limits<double>::infinity()));

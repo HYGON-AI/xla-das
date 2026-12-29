@@ -28,12 +28,14 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
+#include "tsl/platform/errors.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/ir/hlo_original_value_util.h"
+#include "xla/hlo/pass/hlo_pass_registry.h"
 #include "xla/literal.h"
 #include "xla/service/call_graph.h"
 #include "xla/service/call_inliner.h"
@@ -43,7 +45,6 @@ limitations under the License.
 #include "xla/status_macros.h"
 #include "xla/types.h"
 #include "xla/util.h"
-#include "tsl/platform/errors.h"
 
 namespace xla {
 
@@ -448,6 +449,11 @@ bool MergeDuplicateTupleElements(HloInstruction* conditional) {
   }
   return changed;
 }
+
+const HloPassFactory* const kConditionalSimplifierRegistration =
+    RegisterHloPassFactory<DefaultHloPassFactory<ConditionalSimplifier>>(
+        "simplify-conditional");
+
 }  // namespace
 
 // Tries to replace a conditional with a call operation of the corresponding
@@ -699,7 +705,7 @@ absl::StatusOr<bool> ConditionalSimplifier::RunImpl(
     auto entry = calling_conditionals.find(comp);
     CHECK(entry != calling_conditionals.end());
     ABSL_ASSIGN_OR_RETURN(bool result, TryRemoveUnusedConditionalOperands(
-                                      entry->first, entry->second));
+                                           entry->first, entry->second));
     changed |= result;
   }
 

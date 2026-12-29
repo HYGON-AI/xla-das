@@ -53,7 +53,6 @@ limitations under the License.
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
-#include "xla/tsl/platform/rocm_rocdl_path.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
@@ -69,6 +68,9 @@ limitations under the License.
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Metadata.h"
@@ -96,6 +98,9 @@ limitations under the License.
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
 #include "llvm/Transforms/IPO/Internalize.h"
 #include "llvm/Transforms/Scalar.h"
+#include "tsl/platform/path.h"
+#include "tsl/platform/random.h"
+#include "tsl/profiler/lib/traceme.h"
 #include "xla/service/gpu/llvm_gpu_backend/gpu_backend_lib.h"
 #include "xla/service/gpu/llvm_gpu_backend/load_ir_module.h"
 #include "xla/service/llvm_ir/llvm_command_line_options.h"
@@ -104,15 +109,13 @@ limitations under the License.
 #include "xla/stream_executor/kernel_stats.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
+#include "xla/tsl/platform/rocm_rocdl_path.h"
 #include "xla/tsl/platform/sha256.h"
 #include "xla/tsl/platform/status.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/util/env_var.h"
 #include "xla/util.h"
 #include "xla/xla.pb.h"
-#include "tsl/platform/path.h"
-#include "tsl/platform/random.h"
-#include "tsl/profiler/lib/traceme.h"
 
 #ifdef HAS_SUPPORT_FOR_LLD_AS_A_LIBRARY
 #include <array>
@@ -750,6 +753,86 @@ class ScopedTempFileRemover {
   std::vector<std::string> paths_;
 };
 
+// DTK clang accepts only one- or two-operand domains, but newer LLVM can
+// emit three-operand domains. Conservatively drop all !alias.scope and
+// !noalias attachments and scope declarations before exporting IR to DTK.
+// This also discards valid alias information that DTK could otherwise use.
+void StripAliasScopesForHcu(llvm::Module* module) {
+  llvm::SmallVector<llvm::CallInst*, 8> scope_decls;
+  for (llvm::Function& function : *module) {
+    for (llvm::BasicBlock& block : function) {
+      for (llvm::Instruction& inst : block) {
+        inst.setMetadata(llvm::LLVMContext::MD_alias_scope, nullptr);
+        inst.setMetadata(llvm::LLVMContext::MD_noalias, nullptr);
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if (call == nullptr) continue;
+        llvm::Function* callee = call->getCalledFunction();
+        if (callee != nullptr &&
+            callee->getName() == "llvm.experimental.noalias.scope.decl") {
+          scope_decls.push_back(call);
+        }
+      }
+    }
+  }
+  for (llvm::CallInst* call : scope_decls) {
+    call->eraseFromParent();
+  }
+}
+
+// Widens make.buffer.rsrc NumRecords operands to i64 as HCU clang expects,
+// replacing the i32 calls that newer LLVM accepts.
+void WidenBufferRsrcNumRecordsForHcu(llvm::Module* module) {
+  llvm::SmallVector<llvm::CallInst*, 8> calls;
+  for (llvm::Function& function : *module) {
+    for (llvm::BasicBlock& block : function) {
+      for (llvm::Instruction& inst : block) {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if (call == nullptr || call->arg_size() != 4) continue;
+        llvm::Function* callee = call->getCalledFunction();
+        if (callee == nullptr ||
+            !callee->getName().starts_with("llvm.amdgcn.make.buffer.rsrc")) {
+          continue;
+        }
+        if (call->getArgOperand(2)->getType()->isIntegerTy(32)) {
+          calls.push_back(call);
+        }
+      }
+    }
+  }
+  for (llvm::CallInst* call : calls) {
+    llvm::Function* old_callee = call->getCalledFunction();
+    llvm::Type* i64_type = llvm::Type::getInt64Ty(module->getContext());
+    llvm::SmallVector<llvm::Type*, 4> param_types = {
+        call->getArgOperand(0)->getType(), call->getArgOperand(1)->getType(),
+        i64_type, call->getArgOperand(3)->getType()};
+    llvm::FunctionType* new_type = llvm::FunctionType::get(
+        old_callee->getReturnType(), param_types, /*isVarArg=*/false);
+    // The overload suffix ends with the NumRecords type; point it at i64.
+    std::string name = old_callee->getName().str();
+    const size_t suffix = name.rfind(".i32");
+    if (suffix != std::string::npos) {
+      name.replace(suffix, name.size() - suffix, ".i64");
+    }
+    llvm::FunctionCallee new_callee = module->getOrInsertFunction(name, new_type);
+    llvm::IRBuilder<> builder(call);
+    llvm::Value* num_records =
+        builder.CreateSExt(call->getArgOperand(2), i64_type);
+    llvm::CallInst* new_call = builder.CreateCall(
+        new_callee,
+        {call->getArgOperand(0), call->getArgOperand(1), num_records,
+         call->getArgOperand(3)});
+    new_call->setTailCallKind(call->getTailCallKind());
+    new_call->setDebugLoc(call->getDebugLoc());
+    if (!call->use_empty()) {
+      call->replaceAllUsesWith(new_call);
+    }
+    call->eraseFromParent();
+    if (old_callee->use_empty()) {
+      old_callee->eraseFromParent();
+    }
+  }
+}
+
 absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
     llvm::Module* module, absl::string_view gfx_version,
     int32_t optimization_level) {
@@ -820,6 +903,9 @@ absl::StatusOr<std::string> OptimizeAndEmitModuleToHsacoByHcu(
       function.setAttributes(updated_attributes);
     }
   }
+
+  StripAliasScopesForHcu(module);
+  WidenBufferRsrcNumRecordsForHcu(module);
 
   std::error_code error;
   {
@@ -906,63 +992,28 @@ absl::Status AMDGPUTargetModuleLinker(llvm::Module* module,
   module->addModuleFlag(llvm::Module::Error, "amdhsa_code_object_version",
                         kAMDGPUAbiVersion);
 
+  absl::InlinedVector<absl::string_view, 3> tokens =
+      absl::StrSplit(compute_capability->gcn_arch_name(), ':');
+  CHECK(!tokens.empty());
+  for (auto token : absl::MakeSpan(tokens).subspan(1)) {
+    if (token == "xnack+") {
+      module->addModuleFlag(llvm::Module::Error, "amdgpu.xnack", 1u);
+    } else if (token == "xnack-") {
+      module->addModuleFlag(llvm::Module::Error, "amdgpu.xnack", 0u);
+    } else if (token == "sramecc+") {
+      module->addModuleFlag(llvm::Module::Error, "amdgpu.sramecc", 1u);
+    } else if (token == "sramecc-") {
+      module->addModuleFlag(llvm::Module::Error, "amdgpu.sramecc", 0u);
+    } else {
+      LOG(FATAL) << "Unknown feature'" << token << "' in '"
+                 << compute_capability->gcn_arch_name() << "'";
+    }
+  }
+
   return absl::OkStatus();
 }
 
-// The following routine maps a feature token extracted from the
-// hipDeviceProp_t::gcnArchName string, and maps it to a valid feature_str
-// to be used for creating the AMDGPUTarget.
-// This mapping is currently in a state of flux because TF XLA uses its
-// own copy of LLVM, which is different from the LLVM version used by
-// hipcc/runtime in the ROCm install. Ordinarily this is not a problem,
-// but right now, the LLVM version used by hipcc/runtime has "targetID"
-// related changes which have not yet been upstreamed (to the LLVM repo)
-// When that upstreaming happens (and TF LLVM pointer moves past the
-// upstream commit), the following mapping will need to change
-std::string MapGCNArchNameTokenToFeatureStr(const std::string& token,
-                                            const std::string& gfx) {
-  if (token == "sramecc+") {
-    return "+sramecc";
-  }
-  if (token == "sramecc-") {
-    if (gfx == "gfx90a" || gfx == "gfx942") {
-      return "";
-    }
-    return "-sramecc";
-  }
-  if (token == "xnack+") {
-    return "+xnack";
-  }
-  if (token == "xnack-") {
-    return "-xnack";
-  }
-  return "";
-}
-
-std::pair<std::string, std::string> GetFeatureStrFromGCNArchName(
-    const std::string& gcn_arch_name) {
-  std::string gfx = gcn_arch_name;
-  // For ROCm versions 4.0 and greater, we need to specify the correct
-  // feature str, based on the underlying GPU HW to get max performance.
-  std::vector<std::string> tokens = absl::StrSplit(gcn_arch_name, ':');
-  if (!tokens.empty()) {
-    gfx = tokens[0];
-  }
-
-  std::string mapped_tokens;
-  for (size_t i = 1; i < tokens.size(); i++) {
-    // Skip the first token, that is the gfxNNN str
-    // The rest of the tokens are the feature/targetid strings
-    auto mapped_token = MapGCNArchNameTokenToFeatureStr(tokens[i], gfx);
-    if (!mapped_token.empty()) {
-      if (!mapped_tokens.empty()) mapped_tokens += ",";
-      mapped_tokens += mapped_token;
-    }
-  }
-  return std::pair{gfx, mapped_tokens};
-}
-
-void AMDGPUBackendInit(const DebugOptions& debug_options) {
+void AMDGPUBackendInit() {
   // Initialize the AMDGPU target; it's the only target we link with, so call
   // its specific initialization functions instead of the catch-all
   // InitializeAll*.
@@ -980,7 +1031,7 @@ absl::StatusOr<amdgpu::HsacoResult> CompileToHsacoInternal(
     llvm::Module* module, se::GpuComputeCapability gpu_version,
     const DebugOptions& debug_options, std::string* hsaco_temp_path) {
   static absl::once_flag backend_init_flag;
-  absl::call_once(backend_init_flag, AMDGPUBackendInit, debug_options);
+  absl::call_once(backend_init_flag, AMDGPUBackendInit);
 
   auto cc = gpu_version.rocm_compute_capability();
   if (!cc) {
@@ -988,13 +1039,13 @@ absl::StatusOr<amdgpu::HsacoResult> CompileToHsacoInternal(
   }
   llvm::Triple default_target_triple("amdgcn--amdhsa-amdgiz");
   // Construct LLVM TargetMachine for AMDGPU.
-  auto [gfx, feature_str] = GetFeatureStrFromGCNArchName(cc->gcn_arch_name());
   // Upstream LLVM has no entry for vendor-only arch names such as gfx936 and
   // warns about them; the HCU clang below honors the real device arch.
+  const std::string gfx = cc->gfx_version();
   const std::string inproc_cpu =
       llvm::AMDGPU::getIsaVersion(gfx).Major != 0 ? gfx : std::string();
   auto target_machine = GetTargetMachine(default_target_triple, inproc_cpu,
-                                         debug_options, feature_str);
+                                         debug_options, "");
 
   // Link with ROCm-Device-Libs, and optimize the LLVM module.
   ABSL_RETURN_IF_ERROR(gpu::LinkAndOptimizeModule(

@@ -18,13 +18,13 @@ limitations under the License.
 #include <optional>
 
 #include "absl/synchronization/mutex.h"
+#include "tsl/platform/mem.h"
+#include "tsl/profiler/lib/scoped_memory_debug_annotation.h"
+#include "tsl/profiler/lib/traceme.h"
 #include "xla/tsl/framework/allocator.h"
 #include "xla/tsl/framework/allocator_registry.h"
 #include "xla/tsl/framework/tracking_allocator.h"
 #include "xla/tsl/platform/types.h"
-#include "tsl/platform/mem.h"
-#include "tsl/profiler/lib/scoped_memory_debug_annotation.h"
-#include "tsl/profiler/lib/traceme.h"
 
 namespace tsl {
 
@@ -126,7 +126,9 @@ class CPUAllocator : public Allocator {
                              {"id", annotation.pending_step_id},
                              {"region_type", annotation.pending_region_type},
                              {"data_type", annotation.pending_data_type},
-                             {"shape", annotation.pending_shape_func()}});
+                             {"shape", annotation.pending_shape_func != nullptr
+                                           ? annotation.pending_shape_func(0)
+                                           : std::string()}});
         },
         /*level=*/tsl::profiler::TraceMeLevel::kInfo);
   }

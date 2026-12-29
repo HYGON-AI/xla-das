@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2023 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -13,18 +17,23 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <gtest/gtest.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
+#include "absl/synchronization/notification.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "xla/service/platform_util.h"
 #include "xla/stream_executor/command_buffer.h"
@@ -32,6 +41,7 @@ limitations under the License.
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/gpu/gpu_test_kernels.h"
 #include "xla/stream_executor/kernel.h"
+#include "xla/stream_executor/kernel_args.h"
 #include "xla/stream_executor/kernel_spec.h"
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/stream_executor/platform.h"
@@ -56,7 +66,7 @@ static Platform* GpuPlatform() {
 static constexpr auto nested = CommandBuffer::Mode::kNested;    // NOLINT
 static constexpr auto primary = CommandBuffer::Mode::kPrimary;  // NOLINT
 
-// Some of the tests rely on CUDA 12.3+ features.
+// CUDA command buffers require CUDA 12.3+.
 static bool IsAtLeastCuda12300(
     const stream_executor::StreamExecutor* executor) {
   if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
@@ -76,7 +86,20 @@ absl::StatusOr<std::vector<const CommandBuffer::Command*>> Wrap(
   return std::vector<const CommandBuffer::Command*>{*command};
 }
 
-TEST(GpuCommandBufferTest, LaunchSingleKernel) {
+// CUDA command buffers are built with graph APIs that require CUDA 12.3.
+class GpuCommandBufferTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    StreamExecutor* executor = GpuPlatform()->ExecutorForDevice(0).value();
+    if (executor->GetPlatform()->id() == cuda::kCudaPlatformId &&
+        !IsAtLeastCuda12300(executor)) {
+      GTEST_SKIP()
+          << "CUDA command buffers require CUDA runtime and driver >= 12.3";
+    }
+  }
+};
+
+TEST_F(GpuCommandBufferTest, LaunchSingleKernel) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -129,11 +152,152 @@ TEST(GpuCommandBufferTest, LaunchSingleKernel) {
   ASSERT_EQ(dst, expected);
 }
 
-TEST(GpuCommandBufferTest, TraceSingleKernel) {
+TEST_F(GpuCommandBufferTest, CommandBufferOutlivesSubmittedStream) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
-  if (!IsAtLeastCuda12300(executor)) {
+  ASSERT_OK_AND_ASSIGN(auto cmd_buffer,
+                       executor->CreateCommandBuffer(primary));
+  ASSERT_OK(cmd_buffer->Finalize());
+
+  {
+    ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
+
+    ASSERT_OK_AND_ASSIGN(auto timer, stream->CreateEventBasedTimer(
+                                         /*use_delay_kernel=*/true));
+    constexpr int kSubmissionCount = 20;
+    for (int i = 0; i < kSubmissionCount; ++i) {
+      ASSERT_OK(cmd_buffer->Submit(stream.get()));
+    }
+
+    // Releasing the delay kernel synchronizes the submitted graphs.
+    timer.reset();
+    ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  }
+
+  cmd_buffer.reset();
+}
+
+TEST_F(GpuCommandBufferTest,
+       CommandBufferDestructionWaitsForInFlightGraphWhileStreamLives) {
+  StreamExecutor* executor = GpuPlatform()->ExecutorForDevice(0).value();
+  ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
+  ASSERT_OK_AND_ASSIGN(auto add, LoadAddI32TestKernel(executor));
+
+  constexpr int64_t kLength = 4;
+  constexpr int64_t kByteLength = sizeof(int32_t) * kLength;
+  DeviceAddress<int32_t> a = executor->AllocateArray<int32_t>(kLength, 0);
+  DeviceAddress<int32_t> b = executor->AllocateArray<int32_t>(kLength, 0);
+  DeviceAddress<int32_t> c = executor->AllocateArray<int32_t>(kLength, 0);
+  ASSERT_OK(stream->Memset32(&a, 1, kByteLength));
+  ASSERT_OK(stream->Memset32(&b, 2, kByteLength));
+  ASSERT_OK(stream->MemZero(&c, kByteLength));
+
+  ASSERT_OK_AND_ASSIGN(auto cmd_buffer, executor->CreateCommandBuffer(primary));
+  ASSERT_OK(cmd_buffer
+                ->CreateLaunch(add, ThreadDim(), BlockDim(4), {}, {}, a, b, c)
+                .status());
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK_AND_ASSIGN(auto timer,
+                       stream->CreateEventBasedTimer(/*use_delay_kernel=*/true));
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+
+  absl::Notification destruction_ready;
+  absl::Notification allow_destruction_reset;
+  absl::Notification destruction_reset_started;
+  absl::Notification destruction_finished;
+  std::thread destroyer([cmd_buffer = std::move(cmd_buffer),
+                         &destruction_ready, &allow_destruction_reset,
+                         &destruction_reset_started,
+                         &destruction_finished]() mutable {
+    destruction_ready.Notify();
+    allow_destruction_reset.WaitForNotification();
+    destruction_reset_started.Notify();
+    cmd_buffer.reset();
+    destruction_finished.Notify();
+  });
+  destruction_ready.WaitForNotification();
+  allow_destruction_reset.Notify();
+  destruction_reset_started.WaitForNotification();
+
+  // Release the delay kernel after the command buffer reset has started.
+  if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
+    EXPECT_FALSE(destruction_finished.WaitForNotificationWithTimeout(
+        absl::Milliseconds(50)));
+  }
+  timer.reset();
+  destroyer.join();
+
+  std::vector<int32_t> result(kLength, 0);
+  ASSERT_OK(stream->Memcpy(result.data(), c, kByteLength));
+  ASSERT_OK(stream->BlockHostUntilDone());
+  EXPECT_EQ(result, std::vector<int32_t>(kLength, 3));
+}
+
+// DynShmemKernel is an in-process kernel (loaded from its host symbol), so this
+// also covers recording such kernels with dynamic shared memory.
+TEST_F(GpuCommandBufferTest, LaunchKernelWithDynamicSharedMemory) {
+  Platform* platform = GpuPlatform();
+  StreamExecutor* executor = platform->ExecutorForDevice(0).value();
+
+  ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
+  ASSERT_OK_AND_ASSIGN(auto kernel, LoadDynShmemTestKernel(executor));
+
+  // DynShmemKernel reverses an n_cols x n_rows byte buffer through dynamic
+  // shared memory of n_cols * n_rows bytes, one thread per column.
+  constexpr uint32_t kCols = 64;
+  constexpr uint32_t kMaxRows = 512;
+  DeviceAddress<uint8_t> buf =
+      executor->AllocateArray<uint8_t>(kCols * kMaxRows);
+  DeviceAddress<uint32_t> cols = executor->AllocateScalar<uint32_t>();
+  DeviceAddress<uint32_t> rows = executor->AllocateScalar<uint32_t>();
+  ASSERT_OK(stream->Memcpy(&cols, &kCols, sizeof(kCols)));
+
+  auto upload = [&](uint32_t n_rows) -> absl::StatusOr<std::vector<uint8_t>> {
+    uint32_t n = kCols * n_rows;
+    std::vector<uint8_t> host(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      host[i] = static_cast<uint8_t>(i * 7 + 3);
+    }
+    ABSL_RETURN_IF_ERROR(stream->Memcpy(&buf, host.data(), n));
+    ABSL_RETURN_IF_ERROR(stream->Memcpy(&rows, &n_rows, sizeof(n_rows)));
+    return host;
+  };
+  auto expect_reversed = [&](const std::vector<uint8_t>& before) {
+    std::vector<uint8_t> after(before.size());
+    ASSERT_OK(stream->Memcpy(after.data(), buf, after.size()));
+    ASSERT_OK(stream->BlockHostUntilDone());
+    std::vector<uint8_t> expected(before.rbegin(), before.rend());
+    ASSERT_EQ(after, expected);
+  };
+
+  // Create with a small dynamic shared memory request.
+  ASSERT_OK_AND_ASSIGN(std::vector<uint8_t> before, upload(16));
+  ASSERT_OK_AND_ASSIGN(auto cmd_buffer, executor->CreateCommandBuffer(primary));
+  ASSERT_OK_AND_ASSIGN(auto* launch,
+                       cmd_buffer->CreateLaunch(
+                           ThreadDim(kCols), BlockDim(1), {}, *kernel,
+                           *PackKernelArgs(kCols * 16, buf, cols, rows), {}));
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  ASSERT_NO_FATAL_FAILURE(expect_reversed(before));
+
+  // Update to a larger request.
+  ASSERT_OK_AND_ASSIGN(before, upload(kMaxRows));
+  ASSERT_OK(cmd_buffer->Update());
+  ASSERT_OK(cmd_buffer->UpdateLaunch(
+      launch, ThreadDim(kCols), BlockDim(1), {}, *kernel,
+      *PackKernelArgs(kCols * kMaxRows, buf, cols, rows)));
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  ASSERT_NO_FATAL_FAILURE(expect_reversed(before));
+}
+
+TEST_F(GpuCommandBufferTest, TraceSingleKernel) {
+  Platform* platform = GpuPlatform();
+  StreamExecutor* executor = platform->ExecutorForDevice(0).value();
+
+  if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
     GTEST_SKIP() << "Command buffer tracing is not supported";
   }
 
@@ -175,14 +339,9 @@ TEST(GpuCommandBufferTest, TraceSingleKernel) {
   ASSERT_EQ(dst, expected);
 }
 
-TEST(GpuCommandBufferTest, TraceEmptyChildCommand) {
+TEST_F(GpuCommandBufferTest, TraceEmptyChildCommand) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
-
-  if (executor->GetPlatform()->id() == cuda::kCudaPlatformId &&
-      !IsAtLeastCuda12300(executor)) {
-    GTEST_SKIP() << "Command buffer tracing is supported after CUDA 12.3";
-  }
 
   ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
 
@@ -201,7 +360,7 @@ TEST(GpuCommandBufferTest, TraceEmptyChildCommand) {
   ASSERT_OK(stream->BlockHostUntilDone());
 }
 
-TEST(GpuCommandBufferTest, LaunchNestedCommandBuffer) {
+TEST_F(GpuCommandBufferTest, LaunchNestedCommandBuffer) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -261,7 +420,7 @@ TEST(GpuCommandBufferTest, LaunchNestedCommandBuffer) {
   ASSERT_EQ(dst, expected);
 }
 
-TEST(GpuCommandBufferTest, MemcpyDeviceToDevice) {
+TEST_F(GpuCommandBufferTest, MemcpyDeviceToDevice) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -307,7 +466,7 @@ TEST(GpuCommandBufferTest, MemcpyDeviceToDevice) {
   ASSERT_EQ(dst, expected);
 }
 
-TEST(GpuCommandBufferTest, Memset) {
+TEST_F(GpuCommandBufferTest, Memset) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -349,12 +508,12 @@ TEST(GpuCommandBufferTest, Memset) {
   ASSERT_EQ(dst, expected);
 }
 
-TEST(GpuCommandBufferTest, ConditionalCaseEmptyGraph) {
+TEST_F(GpuCommandBufferTest, ConditionalCaseEmptyGraph) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
   // See b/362769658.
-  if (!IsAtLeastCuda12300(executor)) {
+  if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
     GTEST_SKIP() << "CUDA graph conditionals are not supported";
   }
 
@@ -525,11 +684,11 @@ INSTANTIATE_TEST_SUITE_P(ConditionalMultipleCaseTest, GpuCommandBufferCaseTest,
                          testing::Range(1, 32),
                          testing::PrintToStringParamName());
 
-TEST(GpuCommandBufferTest, ConditionalCase) {
+TEST_F(GpuCommandBufferTest, ConditionalCase) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
-  if (!IsAtLeastCuda12300(executor)) {
+  if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
     GTEST_SKIP() << "CUDA graph conditionals are not supported";
   }
 
@@ -612,11 +771,11 @@ TEST(GpuCommandBufferTest, ConditionalCase) {
   ASSERT_EQ(dst, expected_mul);
 }
 
-TEST(GpuCommandBufferTest, ConditionalWhile) {
+TEST_F(GpuCommandBufferTest, ConditionalWhile) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
-  if (!IsAtLeastCuda12300(executor)) {
+  if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
     GTEST_SKIP() << "CUDA graph conditionals are not supported";
   }
 
@@ -674,11 +833,11 @@ TEST(GpuCommandBufferTest, ConditionalWhile) {
 }
 
 // TODO(b/339653343): Re-enable when not failing.
-TEST(GpuCommandBufferTest, DISABLED_WhileNestedConditional) {
+TEST_F(GpuCommandBufferTest, DISABLED_WhileNestedConditional) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
-  if (!IsAtLeastCuda12300(executor)) {
+  if (executor->GetPlatform()->id() != cuda::kCudaPlatformId) {
     GTEST_SKIP() << "CUDA graph conditionals are not supported";
   }
 
@@ -766,7 +925,7 @@ struct TestResource : public CommandBuffer::Resource {
   int32_t value = 0;
 };
 
-TEST(GpuCommandBufferTest, GetOrCreateResource) {
+TEST_F(GpuCommandBufferTest, GetOrCreateResource) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -814,7 +973,7 @@ BENCHMARK_SIZES(BM_CreateCommandBuffer);
 // Tests that CreateEmptyCmd works: an empty node can be added to a command
 // buffer alongside real commands, the graph finalizes and executes correctly,
 // and the empty node does not interfere with kernel results.
-TEST(GpuCommandBufferTest, EmptyNodeWithKernel) {
+TEST_F(GpuCommandBufferTest, EmptyNodeWithKernel) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -853,7 +1012,7 @@ TEST(GpuCommandBufferTest, EmptyNodeWithKernel) {
 
 // Tests that a command buffer with only an empty node can be finalized and
 // executed without crashing (exercises PrepareFinalization on HIP).
-TEST(GpuCommandBufferTest, EmptyNodeOnly) {
+TEST_F(GpuCommandBufferTest, EmptyNodeOnly) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -868,9 +1027,30 @@ TEST(GpuCommandBufferTest, EmptyNodeOnly) {
   ASSERT_OK(stream->BlockHostUntilDone());
 }
 
+// Tests that an empty command buffer can be updated and submitted again.
+TEST_F(GpuCommandBufferTest, UpdateEmptyCommandBuffer) {
+  Platform* platform = GpuPlatform();
+  StreamExecutor* executor = platform->ExecutorForDevice(0).value();
+
+  if (executor->GetPlatform()->id() == cuda::kCudaPlatformId) {
+    GTEST_SKIP() << "Tests a ROCm-only code path";
+  }
+
+  ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
+
+  ASSERT_OK_AND_ASSIGN(auto cmd_buffer, executor->CreateCommandBuffer(primary));
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+
+  ASSERT_OK(cmd_buffer->Update());
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  ASSERT_OK(stream->BlockHostUntilDone());
+}
+
 // Tests a chain of empty nodes followed by a kernel: exercises dependency
 // propagation through multiple empty nodes.
-TEST(GpuCommandBufferTest, EmptyNodeChain) {
+TEST_F(GpuCommandBufferTest, EmptyNodeChain) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 
@@ -910,7 +1090,7 @@ TEST(GpuCommandBufferTest, EmptyNodeChain) {
 // Tests that an empty node can act as a synchronization barrier between two
 // kernels: kernel_1 -> empty -> kernel_2, where kernel_2 reads kernel_1's
 // output.
-TEST(GpuCommandBufferTest, EmptyNodeAsDependencyBarrier) {
+TEST_F(GpuCommandBufferTest, EmptyNodeAsDependencyBarrier) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
 

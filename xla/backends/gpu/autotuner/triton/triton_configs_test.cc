@@ -21,6 +21,7 @@ limitations under the License.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
@@ -38,17 +39,20 @@ TEST(TritonConfigsTest, PlatformsReturnNonEmptyConfig) {
   EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kDefaultCuda),
               SizeIs(25));
   EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kDefaultRocm),
-              SizeIs(2));
+              SizeIs(3));
   EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kDefaultHcu),
               SizeIs(18));
   EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kHcuBowen),
               SizeIs(35));
   EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kHopper),
               SizeIs(25));
+  // 33 tuned configs + 20 mfma_size=16 variants.
   EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kMI300),
-              SizeIs(33));
+              SizeIs(53));
   EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kMI350),
               SizeIs(58));
+  EXPECT_THAT(GetTritonConfigsForPlatform(TritonConfigsPlatform::kRubin),
+              SizeIs(40));
 }
 
 TEST(TritonConfigsTest, GetDefaultTritonConfigsCuda) {
@@ -64,6 +68,15 @@ TEST(TritonConfigsTest, GetDefaultTritonConfigsCuda) {
                                          0};
   EXPECT_EQ(GetDefaultTritonConfigs(se::GpuComputeCapability{blackwell_cc}),
             GetTritonConfigsForPlatform(TritonConfigsPlatform::kBlackwell));
+
+  se::CudaComputeCapability rubin_cc = se::CudaComputeCapability::Rubin();
+  EXPECT_EQ(GetDefaultTritonConfigs(se::GpuComputeCapability{rubin_cc}),
+            GetTritonConfigsForPlatform(TritonConfigsPlatform::kRubin));
+
+  se::CudaComputeCapability blackwell_consumer_cc{12, 0};
+  EXPECT_EQ(
+      GetDefaultTritonConfigs(se::GpuComputeCapability{blackwell_consumer_cc}),
+      GetTritonConfigsForPlatform(TritonConfigsPlatform::kBlackwellConsumer));
 
   se::CudaComputeCapability volta_cc{se::CudaComputeCapability::kVolta, 0};
   EXPECT_EQ(GetDefaultTritonConfigs(se::GpuComputeCapability{volta_cc}),

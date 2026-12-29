@@ -1,3 +1,5 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
+
 """MORI - ROCm Modular RDMA Interface.
 
 Hermetic Bazel build of @roc_mori from a GitHub source tarball, with all
@@ -13,9 +15,9 @@ To update to a new commit:
 
 load("//third_party:repo.bzl", "tf_http_archive", "tf_mirror_urls")
 
-# Vendored from mori:main on 13-August-2026
-_MORI_COMMIT = "9e6ca3817f16a83ea50bd0e935e2c56e092bf77f"
-_MORI_SHA256 = "f2eb8f59511867834749f8791af935cdf93460d4eb961641fdcd11f4eb42055d"
+# Vendored from mori tag: xla-pin-20261126
+_MORI_COMMIT = "92f6bfeeb03dd28f62685a25fed4e298da332267"
+_MORI_SHA256 = "c0085a7c93449a2c113b2c80b4d8ffc18ab4f284c2d00b32d8c24e6c3f682e48"
 
 def xla_repo():
     """Registers @roc_mori, fetched from GitHub and overlaid with our BUILD files."""
@@ -34,12 +36,13 @@ def xla_repo():
         ),
         # Top-level BUILD (exports headers-only targets and the config header).
         build_file = "//third_party/roc_mori:roc_mori.BUILD",
+        # HCU needs a wave64 constant and the legacy SDMA queue call.
+        patch_file = ["//third_party/roc_mori:hcu-adaptation.patch"],
         # Additional BUILD overlays, one per MORI sub-library we have bazelified.
         # Adding a new sub-library (e.g. src/application) is a single extra
         # entry here plus a sibling BUILD.<name> file in this directory.
         link_files = {
-            "//third_party/roc_mori:src_shmem.BUILD": "src/shmem/BUILD.bazel",
             "//third_party/roc_mori:src_application.BUILD": "src/application/BUILD.bazel",
-            "//third_party/roc_mori:src_collective.BUILD": "src/collective/BUILD.bazel",
+            "//third_party/roc_mori:src_cco.BUILD": "src/cco/BUILD.bazel",
         },
     )

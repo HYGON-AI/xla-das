@@ -15,6 +15,9 @@ limitations under the License.
 
 #include "xla/codegen/intrinsic/exp.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -23,8 +26,6 @@ limitations under the License.
 #include <memory>
 #include <utility>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "llvm/ExecutionEngine/Orc/CompileUtils.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -76,7 +77,7 @@ TEST(ExpTest, EmitExpF64) {
                    -706,
                    std::numeric_limits<double>::infinity(),
                    std::numeric_limits<double>::quiet_NaN()};
-  auto* fn = jit.GetScalarFn<double(double)>(Exp::Name(type));
+  auto fn = jit.GetScalarFn<double(double)>(Exp::Name(type));
   for (double val : vals) {
     double actual = fn(val);
     double expected = std::exp(val);

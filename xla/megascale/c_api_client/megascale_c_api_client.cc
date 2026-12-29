@@ -41,6 +41,7 @@ limitations under the License.
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+#include "tsl/platform/casts.h"
 #include "xla/backends/cpu/collectives/cpu_collectives.h"
 #include "xla/core/collectives/clique_id.h"
 #include "xla/core/collectives/clique_key.h"
@@ -66,12 +67,12 @@ limitations under the License.
 #include "xla/pjrt/plugin/plugin_names.h"
 #include "xla/service/collective_rendezvous.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/tsl/concurrency/ref_count.h"
 #include "xla/tsl/platform/logging.h"
 #include "xla/tsl/platform/macros.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/casts.h"
 
 // Return error future if not success and frees the PJRT_Error returned by
 // `expr`.
@@ -516,13 +517,13 @@ absl::StatusOr<PJRT_MultiSlice_Extension*> GetMultiSliceExtension(
 
 }  // namespace
 
-absl::StatusOr<std::unique_ptr<xla::MultiSliceConfig>> CreateAoTMegascaleConfig(
+absl::StatusOr<xla::MultiSliceConfigRef> CreateAoTMegascaleConfig(
     const xla::PjRtTopologyDescription& topology_description, int num_slices) {
   ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
   ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
-                   GetMegascaleExtension(c_api));
+                        GetMegascaleExtension(c_api));
   ABSL_ASSIGN_OR_RETURN(PJRT_MultiSlice_Extension * multi_slice_extension,
-                   GetMultiSliceExtension(c_api));
+                        GetMultiSliceExtension(c_api));
 
   PJRT_Megascale_CreateAoTConfig_Args args;
   args.struct_size = PJRT_Megascale_CreateAoTConfig_Args_STRUCT_SIZE;
@@ -534,7 +535,7 @@ absl::StatusOr<std::unique_ptr<xla::MultiSliceConfig>> CreateAoTMegascaleConfig(
 
   RETURN_STATUS_IF_PJRT_ERROR(extension->create_aot_config(&args), c_api);
 
-  return std::make_unique<pjrt::PjRtCApiMultiSliceConfig>(
+  return tsl::MakeRef<pjrt::PjRtCApiMultiSliceConfig>(
       args.multi_slice_config, c_api, multi_slice_extension);
 }
 
@@ -542,7 +543,7 @@ absl::StatusOr<std::shared_ptr<CApiMegascaleErrorAggregator>>
 CreateMegascaleErrorAggregator(absl::string_view app_type) {
   ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
   ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
-                   GetMegascaleExtension(c_api));
+                        GetMegascaleExtension(c_api));
 
   PJRT_Megascale_ErrorAggregator_Create_Args args{};
   args.struct_size = PJRT_Megascale_ErrorAggregator_Create_Args_STRUCT_SIZE;
@@ -553,8 +554,7 @@ CreateMegascaleErrorAggregator(absl::string_view app_type) {
                                                         extension, c_api);
 }
 
-absl::StatusOr<std::unique_ptr<const xla::MultiSliceConfig>>
-CreateMultiSliceMegascaleConfig(
+absl::StatusOr<xla::MultiSliceConfigRef> CreateMultiSliceMegascaleConfig(
     const xla::PjRtTopologyDescription& topology_description, int num_slices,
     int32_t local_slice_id, int32_t local_host_id,
     const xla::megascale::runtime::EndpointAddresses& endpoint_addresses,
@@ -563,7 +563,7 @@ CreateMultiSliceMegascaleConfig(
   const PJRT_Api* c_api = megascale_client_ctx->c_api();
   const PJRT_Megascale_Extension* extension = megascale_client_ctx->extension();
   ABSL_ASSIGN_OR_RETURN(PJRT_MultiSlice_Extension * multi_slice_extension,
-                   GetMultiSliceExtension(c_api));
+                        GetMultiSliceExtension(c_api));
 
   std::string endpoint_addresses_str = endpoint_addresses.SerializeAsString();
   std::string dcn_topology_str = dcn_topology.SerializeAsString();
@@ -587,7 +587,7 @@ CreateMultiSliceMegascaleConfig(
                               c_api);
 
   CHECK(args.multi_slice_config != nullptr);
-  return std::make_unique<pjrt::PjRtCApiMultiSliceConfig>(
+  return tsl::MakeRef<pjrt::PjRtCApiMultiSliceConfig>(
       args.multi_slice_config, c_api, multi_slice_extension);
 }
 
@@ -617,7 +617,7 @@ absl::StatusOr<std::shared_ptr<CApiPjRtClientContext>>
 CreateDefaultMegaScaleClientContext() {
   ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
   ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
-                   GetMegascaleExtension(c_api));
+                        GetMegascaleExtension(c_api));
 
   PJRT_Megascale_CreateDefaultClientContext_Args args;
   args.struct_size = PJRT_Megascale_CreateDefaultClientContext_Args_STRUCT_SIZE;
@@ -638,7 +638,7 @@ CreateMegascaleCollectives(
   const PJRT_Api* c_api = megascale_client_ctx.c_api();
   const PJRT_Megascale_Extension* extension = megascale_client_ctx.extension();
   ABSL_ASSIGN_OR_RETURN(PJRT_Collectives_Extension * collectives_extension,
-                   GetCollectivesExtension(c_api));
+                        GetCollectivesExtension(c_api));
 
   std::vector<const char*> addresses_ptrs;
   std::vector<size_t> address_sizes;
@@ -695,7 +695,7 @@ CreateMegascaleCollectives(
 }
 
 typedef absl::AnyInvocable<void(
-    const runtime::MegaScaleRuntimeErrorOverlay& error)>
+    const runtime::external::MegaScaleRuntimeError& error)>
     MegaScaleErrorHandler;
 
 static absl::Mutex megascale_error_handlers_mutex(absl::kConstInit);
@@ -707,7 +707,7 @@ absl::Status RegisterMegascaleErrorHandler(absl::string_view handler_name,
                                            MegaScaleErrorHandler handler) {
   ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
   ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
-                   GetMegascaleExtension(c_api));
+                        GetMegascaleExtension(c_api));
 
   auto heap_handler =
       std::make_unique<MegaScaleErrorHandler>(std::move(handler));
@@ -718,7 +718,7 @@ absl::Status RegisterMegascaleErrorHandler(absl::string_view handler_name,
   args.handler_name_size = handler_name.size();
   args.handler = +[](const char* serialized_error, size_t serialized_error_size,
                      void* user_data) {
-    runtime::MegaScaleRuntimeErrorOverlay error;
+    runtime::external::MegaScaleRuntimeError error;
     error.ParseFromString(
         absl::string_view(serialized_error, serialized_error_size));
     MegaScaleErrorHandler* handler =
@@ -739,7 +739,7 @@ absl::Status RegisterMegascaleErrorHandler(absl::string_view handler_name,
 absl::Status UnregisterMegascaleErrorHandler(absl::string_view handler_name) {
   ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
   ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
-                   GetMegascaleExtension(c_api));
+                        GetMegascaleExtension(c_api));
 
   PJRT_Megascale_UnregisterErrorHandler_Args args{};
   args.struct_size = PJRT_Megascale_UnregisterErrorHandler_Args_STRUCT_SIZE;
@@ -763,7 +763,7 @@ GetInterfaceAddressesHelper(absl::string_view megascale_port_name,
                             bool limit_to_process_numa_local_interfaces) {
   ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
   ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
-                   GetMegascaleExtension(c_api));
+                        GetMegascaleExtension(c_api));
 
   std::vector<const char*> prefixes_ptrs;
   std::vector<size_t> prefixes_sizes;
@@ -815,15 +815,16 @@ GetInterfaceAddressesHelper(absl::string_view megascale_port_name,
   return addresses;
 }
 
-absl::StatusOr<std::tuple<runtime::MegaScaleRuntimeErrorOverlay, bool>>
+absl::StatusOr<std::tuple<runtime::external::MegaScaleRuntimeError, bool>>
 GetOrCreateRuntimeError(
-    runtime::MegaScaleRuntimeErrorOverlay::ErrorType error_type,
+    runtime::external::MegaScaleRuntimeError::ErrorType error_type,
     absl::Time start_time, const absl::Status& status, int32_t launch_id,
-    std::optional<runtime::MegaScaleRuntimeErrorOverlay::UnrecoverableErrorType>
+    std::optional<
+        runtime::external::MegaScaleRuntimeError::UnrecoverableErrorType>
         unrecoverable_error_type) {
   ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
   ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
-                   GetMegascaleExtension(c_api));
+                        GetMegascaleExtension(c_api));
 
   PJRT_Megascale_GetOrCreateRuntimeError_Args args{};
   args.struct_size = PJRT_Megascale_GetOrCreateRuntimeError_Args_STRUCT_SIZE;
@@ -849,15 +850,184 @@ GetOrCreateRuntimeError(
   };
 
   CHECK_NOTNULL(args.serialized_error);
-  runtime::MegaScaleRuntimeErrorOverlay error;
+  runtime::external::MegaScaleRuntimeError error;
   if (!error.ParseFromString(absl::string_view(args.serialized_error,
                                                args.serialized_error_size))) {
     return absl::InternalError(
-        "Failed to parse MegaScaleRuntimeErrorOverlay proto from serialized "
+        "Failed to parse MegaScaleRuntimeError proto from serialized "
         "error.");
   }
 
   return std::make_tuple(std::move(error), args.is_new_error);
+}
+
+absl::StatusOr<xla::MultiSliceConfigRef> DiscoverSlices(
+    std::shared_ptr<CApiPjRtClientContext> megascale_client_ctx) {
+  if (megascale_client_ctx == nullptr) {
+    return absl::InvalidArgumentError("Megascale client context is null.");
+  }
+  const PJRT_Api* c_api = megascale_client_ctx->c_api();
+  const PJRT_Megascale_Extension* extension = megascale_client_ctx->extension();
+  ABSL_ASSIGN_OR_RETURN(PJRT_MultiSlice_Extension * multi_slice_extension,
+                        GetMultiSliceExtension(c_api));
+
+  if (extension->base.struct_size <
+          PJRT_STRUCT_SIZE(PJRT_Megascale_Extension, discover_slices) ||
+      extension->discover_slices == nullptr) {
+    return absl::UnimplementedError(
+        "PJRT Megascale extension does not implement discover_slices.");
+  }
+
+  PJRT_Megascale_DiscoverSlices_Args args{};
+  args.struct_size = PJRT_Megascale_DiscoverSlices_Args_STRUCT_SIZE;
+  args.client_context = megascale_client_ctx->get();
+  args.multi_slice_config = nullptr;
+
+  RETURN_STATUS_IF_PJRT_ERROR(extension->discover_slices(&args), c_api);
+
+  if (args.multi_slice_config == nullptr) {
+    return absl::InternalError(
+        "discover_slices returned null multi_slice_config.");
+  }
+  return tsl::MakeRef<pjrt::PjRtCApiMultiSliceConfig>(
+      args.multi_slice_config, c_api, multi_slice_extension);
+}
+
+absl::StatusOr<xla::MultiSliceConfigRef> DiscoverSlicesFromClient(
+    xla::PjRtClient* client) {
+  ABSL_ASSIGN_OR_RETURN(std::shared_ptr<CApiPjRtClientContext> client_ctx,
+                        MegaScaleClientContextFromClient(client));
+  return DiscoverSlices(client_ctx);
+}
+
+absl::StatusOr<int64_t> GetIncarnationId(
+    const pjrt::PjRtCApiMultiSliceConfig& config) {
+  ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
+  ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
+                        GetMegascaleExtension(c_api));
+  if (extension->base.struct_size <
+          PJRT_STRUCT_SIZE(PJRT_Megascale_Extension,
+                           multi_slice_config_get_incarnation_id) ||
+      extension->multi_slice_config_get_incarnation_id == nullptr) {
+    return absl::UnimplementedError(
+        "PJRT Megascale extension does not implement "
+        "multi_slice_config_get_incarnation_id.");
+  }
+  PJRT_Megascale_MultiSliceConfig_GetIncarnationId_Args args{};
+  args.struct_size =
+      PJRT_Megascale_MultiSliceConfig_GetIncarnationId_Args_STRUCT_SIZE;
+  args.config = config.get();
+  RETURN_STATUS_IF_PJRT_ERROR(
+      extension->multi_slice_config_get_incarnation_id(&args), c_api);
+  return args.incarnation_id;
+}
+
+absl::StatusOr<int64_t> GetIncarnationId(const xla::MultiSliceConfig& config) {
+  const auto* capi_config =
+      dynamic_cast<const pjrt::PjRtCApiMultiSliceConfig*>(&config);
+  if (capi_config != nullptr) {
+    return GetIncarnationId(*capi_config);
+  }
+  return absl::InvalidArgumentError(
+      "MultiSliceConfig is not a PjRtCApiMultiSliceConfig.");
+}
+
+absl::StatusOr<int32_t> GetLocalHostId(
+    const pjrt::PjRtCApiMultiSliceConfig& config) {
+  ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
+  ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
+                        GetMegascaleExtension(c_api));
+  if (extension->base.struct_size <
+          PJRT_STRUCT_SIZE(PJRT_Megascale_Extension,
+                           multi_slice_config_get_local_host_id) ||
+      extension->multi_slice_config_get_local_host_id == nullptr) {
+    return absl::UnimplementedError(
+        "PJRT Megascale extension does not implement "
+        "multi_slice_config_get_local_host_id.");
+  }
+  PJRT_Megascale_MultiSliceConfig_GetLocalHostId_Args args{};
+  args.struct_size =
+      PJRT_Megascale_MultiSliceConfig_GetLocalHostId_Args_STRUCT_SIZE;
+  args.config = config.get();
+  RETURN_STATUS_IF_PJRT_ERROR(
+      extension->multi_slice_config_get_local_host_id(&args), c_api);
+  return args.host_id;
+}
+
+absl::StatusOr<int32_t> GetLocalHostId(const xla::MultiSliceConfig& config) {
+  const auto* capi_config =
+      dynamic_cast<const pjrt::PjRtCApiMultiSliceConfig*>(&config);
+  if (capi_config != nullptr) {
+    return GetLocalHostId(*capi_config);
+  }
+  return absl::InvalidArgumentError(
+      "MultiSliceConfig is not a PjRtCApiMultiSliceConfig.");
+}
+
+absl::StatusOr<int32_t> GetNumHosts(
+    const pjrt::PjRtCApiMultiSliceConfig& config) {
+  ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
+  ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
+                        GetMegascaleExtension(c_api));
+  if (extension->base.struct_size <
+          PJRT_STRUCT_SIZE(PJRT_Megascale_Extension,
+                           multi_slice_config_get_num_hosts) ||
+      extension->multi_slice_config_get_num_hosts == nullptr) {
+    return absl::UnimplementedError(
+        "PJRT Megascale extension does not implement "
+        "multi_slice_config_get_num_hosts.");
+  }
+  PJRT_Megascale_MultiSliceConfig_GetNumHosts_Args args{};
+  args.struct_size =
+      PJRT_Megascale_MultiSliceConfig_GetNumHosts_Args_STRUCT_SIZE;
+  args.config = config.get();
+  RETURN_STATUS_IF_PJRT_ERROR(
+      extension->multi_slice_config_get_num_hosts(&args), c_api);
+  return args.num_hosts;
+}
+
+absl::StatusOr<int32_t> GetNumHosts(const xla::MultiSliceConfig& config) {
+  const auto* capi_config =
+      dynamic_cast<const pjrt::PjRtCApiMultiSliceConfig*>(&config);
+  if (capi_config != nullptr) {
+    return GetNumHosts(*capi_config);
+  }
+  return absl::InvalidArgumentError(
+      "MultiSliceConfig is not a PjRtCApiMultiSliceConfig.");
+}
+
+absl::Status GlobalBarrier(const pjrt::PjRtCApiMultiSliceConfig& config,
+                           absl::string_view barrier_id,
+                           absl::Duration timeout) {
+  ABSL_ASSIGN_OR_RETURN(const PJRT_Api* c_api, pjrt::PjrtApi(kTpuPjrtName));
+  ABSL_ASSIGN_OR_RETURN(PJRT_Megascale_Extension * extension,
+                        GetMegascaleExtension(c_api));
+  if (extension->base.struct_size <
+          PJRT_STRUCT_SIZE(PJRT_Megascale_Extension, global_barrier) ||
+      extension->global_barrier == nullptr) {
+    return absl::UnimplementedError(
+        "PJRT Megascale extension does not implement global_barrier.");
+  }
+  PJRT_Megascale_GlobalBarrier_Args args{};
+  args.struct_size = PJRT_Megascale_GlobalBarrier_Args_STRUCT_SIZE;
+  args.config = config.get();
+  args.barrier_id = barrier_id.data();
+  args.barrier_id_size = barrier_id.size();
+  args.timeout_in_ms = absl::ToInt64Milliseconds(timeout);
+  RETURN_STATUS_IF_PJRT_ERROR(extension->global_barrier(&args), c_api);
+  return absl::OkStatus();
+}
+
+absl::Status GlobalBarrier(const xla::MultiSliceConfig& config,
+                           absl::string_view barrier_id,
+                           absl::Duration timeout) {
+  const auto* capi_config =
+      dynamic_cast<const pjrt::PjRtCApiMultiSliceConfig*>(&config);
+  if (capi_config != nullptr) {
+    return GlobalBarrier(*capi_config, barrier_id, timeout);
+  }
+  return absl::InvalidArgumentError(
+      "MultiSliceConfig is not a PjRtCApiMultiSliceConfig.");
 }
 
 }  // namespace c_api_client

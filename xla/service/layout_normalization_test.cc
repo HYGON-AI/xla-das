@@ -15,11 +15,12 @@ limitations under the License.
 
 #include "xla/service/layout_normalization.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <functional>
 #include <optional>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -1099,6 +1100,108 @@ ENTRY main {
 // CHECK: %[[P1:.*]] = f32[1,1,1,32]{0,1,2,3} parameter(1)
 // CHECK: %[[OP1:.*]] = f32[32,1,1,1]{3,2,1,0} bitcast(%[[P1]])
 // CHECK: %[[CONV:.*]] = f32[2,3,3,32]{3,2,1,0} convolution(%[[P0:.*]], {{.*}}), window={size=1x1}, dim_labels=b01f_oi10->b01f
+)");
+}
+
+TEST_F(LayoutNormalizationTest, NoBitcastsInMainThreadAsyncComputation) {
+  const char* hlo = R"(
+HloModule module
+
+async_comp {
+  p = f32[5,4]{0,1} parameter(0)
+  ROOT abs = f32[5,4]{0,1} abs(p)
+}
+
+ENTRY main {
+  p0 = f32[5,4]{0,1} parameter(0)
+  start = ((f32[5,4]{0,1}), f32[5,4]{0,1}, s32[]) async-start(p0), calls=async_comp
+  done = f32[5,4]{0,1} async-done(start)
+  ROOT neg = f32[5,4]{0,1} negate(done)
+}
+)";
+  // abs-{start,done} is syntactic sugar for async_comp, printed only while it
+  // is still a single instruction (i.e. no bitcasts were inserted).
+  CheckLayoutNormalization(hlo, R"(
+// CHECK: abs-start(
+// CHECK: abs-done(
+// CHECK: f32[4,5]{1,0} negate(
+)");
+}
+
+TEST_F(LayoutNormalizationTest, NonMainThreadAsyncComputationIsNormalized) {
+  const char* hlo = R"(
+HloModule module
+
+async_comp {
+  p = f32[5,4]{0,1} parameter(0)
+  ROOT abs = f32[5,4]{0,1} abs(p)
+}, execution_thread="parallel"
+
+ENTRY main {
+  p0 = f32[5,4]{0,1} parameter(0)
+  start = ((f32[5,4]{0,1}), f32[5,4]{0,1}, s32[]) async-start(p0), calls=async_comp, async_execution_thread="parallel"
+  ROOT done = f32[5,4]{0,1} async-done(start)
+}
+)";
+  CheckLayoutNormalization(hlo, R"(
+// CHECK: async_comp
+// CHECK: %[[P:.*]] = f32[5,4]{0,1} parameter(0)
+// CHECK: %[[B:.*]] = f32[4,5]{1,0} bitcast(%[[P]])
+// CHECK: %[[ABS:.*]] = f32[4,5]{1,0} abs(%[[B]])
+// CHECK: ROOT {{.*}} = f32[5,4]{0,1} bitcast(%[[ABS]])
+)");
+}
+
+TEST_F(LayoutNormalizationTest, CollectivesGroupAsyncComputationIsNormalized) {
+  const char* hlo = R"(
+HloModule module
+
+async_comp {
+  p = f32[5,4]{0,1} parameter(0)
+  abs = f32[5,4]{0,1} abs(p)
+  ROOT neg = f32[5,4]{0,1} negate(abs)
+}
+
+ENTRY main {
+  p0 = f32[5,4]{0,1} parameter(0)
+  start = ((f32[5,4]{0,1}), f32[5,4]{0,1}, s32[]) async-start(p0), calls=async_comp, frontend_attributes={_collectives_group=""}
+  ROOT done = f32[5,4]{0,1} async-done(start)
+}
+)";
+  CheckLayoutNormalization(hlo, R"(
+// CHECK: async_comp
+// CHECK: %[[P:.*]] = f32[5,4]{0,1} parameter(0)
+// CHECK: %[[B:.*]] = f32[4,5]{1,0} bitcast(%[[P]])
+// CHECK: %[[ABS:.*]] = f32[4,5]{1,0} abs(%[[B]])
+// CHECK: %[[NEG:.*]] = f32[4,5]{1,0} negate(%[[ABS]])
+// CHECK: ROOT {{.*}} = f32[5,4]{0,1} bitcast(%[[NEG]])
+)");
+}
+
+TEST_F(LayoutNormalizationTest, NoBitcastsInMainThreadAsyncBarrierComputation) {
+  const char* hlo = R"(
+HloModule module
+
+barrier_comp {
+  p = (f32[5,4]{0,1}) parameter(0)
+  gte = f32[5,4]{0,1} get-tuple-element(p), index=0
+  ROOT t = (f32[5,4]{0,1}) tuple(gte)
+}
+
+ENTRY main {
+  p0 = f32[5,4]{0,1} parameter(0)
+  t = (f32[5,4]{0,1}) tuple(p0)
+  start = (((f32[5,4]{0,1})), (f32[5,4]{0,1}), s32[]) async-start(t), calls=barrier_comp
+  ROOT done = (f32[5,4]{0,1}) async-done(start)
+}
+)";
+  CheckLayoutNormalization(hlo, R"(
+// CHECK: barrier_comp
+// CHECK-NEXT: parameter(0)
+// CHECK-NEXT: get-tuple-element(
+// CHECK-NEXT: ROOT {{.*}} tuple(
+// CHECK: ENTRY
+// CHECK: f32[4,5]{1,0} bitcast(
 )");
 }
 

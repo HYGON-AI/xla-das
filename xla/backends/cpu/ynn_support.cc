@@ -17,9 +17,10 @@ limitations under the License.
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <tuple>
+#include <vector>
 
-#include "ynnpack/include/ynnpack.h"
 #include "absl/algorithm/container.h"
 #include "absl/base/no_destructor.h"
 #include "absl/container/flat_hash_map.h"
@@ -42,6 +43,7 @@ limitations under the License.
 #include "xla/util.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
+#include "ynnpack/include/ynnpack.h"
 
 namespace xla::cpu {
 
@@ -130,7 +132,16 @@ bool IsLayoutSupportedByYnn(const Shape& shape) {
     // TODO(b/460602165): We should eliminate this limitation.
     return false;
   }
-  return !shape.has_layout() || LayoutUtil::HasDescendingLayout(shape.layout());
+  if (!shape.has_layout()) {
+    return true;
+  }
+  std::vector<int64_t> minor_to_major;
+  for (int64_t dim : shape.layout().minor_to_major()) {
+    if (shape.dimensions(dim) != 1) {
+      minor_to_major.push_back(dim);
+    }
+  }
+  return absl::c_is_sorted(minor_to_major, std::greater<int64_t>());
 }
 
 namespace {
@@ -163,6 +174,28 @@ bool IsBitcastOpSupportedByYnn(const HloInstruction* hlo) {
   }
 
   return hlo->shape().element_type() == input->shape().element_type();
+}
+
+bool IsCopyOpSupportedByYnn(const HloInstruction* hlo) {
+  CHECK_EQ(hlo->opcode(), HloOpcode::kCopy);
+  if (!CheckOperandCount(hlo, 1)) {
+    return false;
+  }
+  if (!YnnType(hlo->shape().element_type()).ok()) {
+    return false;
+  }
+  const HloInstruction* input = hlo->operand(0);
+  if (hlo->shape().element_type() != input->shape().element_type()) {
+    return false;
+  }
+  if (hlo->shape().dimensions() != input->shape().dimensions()) {
+    return false;
+  }
+  if (!IsLayoutSupportedByYnn(hlo->shape()) ||
+      !IsLayoutSupportedByYnn(input->shape())) {
+    return false;
+  }
+  return true;
 }
 
 bool IsReshapeOpSupportedByYnn(const HloInstruction* hlo) {
@@ -403,17 +436,20 @@ absl::StatusOr<bool> IsDotSupportedByYnn(const HloInstruction* hlo) {
   }
 
   // Check shapes.
-  ABSL_ASSIGN_OR_RETURN(DotShape dot_shape, GetDotShape(dot_dimensions, lhs_shape,
-                                                   rhs_shape, out_shape));
+  ABSL_ASSIGN_OR_RETURN(
+      DotShape dot_shape,
+      GetDotShape(dot_dimensions, lhs_shape, rhs_shape, out_shape));
 
   ABSL_ASSIGN_OR_RETURN(DotCanonicalDims dot_canonical_dims,
-                   GetDotCanonicalDims(dot_dimensions, dot_shape));
+                        GetDotCanonicalDims(dot_dimensions, dot_shape));
 
-  if (dot_canonical_dims.m == 1 || dot_canonical_dims.n == 1) {
-    // TODO(b/430079105): YNNPACK does not handle vectors in dots. We could
-    // insert dummy extent 1 dimensions to handle this case. We don't expect to
-    // see this because XLA handles these with its own codegen, but if dots get
-    // pulled into fusions, we need to reject them (b/469236467).
+  if (dot_canonical_dims.n == 1 ||
+      dot_shape.lhs_matmul_shape.dimensions().size() != 2 ||
+      dot_shape.rhs_matmul_shape.dimensions().size() != 2) {
+    // TODO(b/430079105): YNNPACK does not handle vectors on the RHS in dots.
+    // We don't expect to see n == 1 because XLA handles these with its own
+    // codegen, but if dots get pulled into fusions, we need to reject them
+    // (b/469236467).
     return false;
   }
 
@@ -425,10 +461,8 @@ absl::StatusOr<bool> IsDotSupportedByYnn(const HloInstruction* hlo) {
   }
 
   // YNNPACK supports transposing the inputs efficiently if possible (they will
-  // fuse with dot packing), but we don't currently support generating the
-  // necessary transposes.
-  if (!dot_canonical_dims.lhs_canonical ||
-      dot_canonical_dims.lhs_column_major ||
+  // fuse with dot packing), including a non-canonical LHS.
+  if (dot_canonical_dims.lhs_column_major ||
       dot_canonical_dims.rhs_column_major) {
     return false;
   }
@@ -468,15 +502,17 @@ bool IsReduceLikeOpSupportedByYnn(const HloInstruction* hlo) {
     const Window& window = reduce_window->window();
     int new_axis_count = 0;
     for (const WindowDimension& dim : window.dimensions()) {
+      // Base dilation changes the output even when the window size and stride
+      // are 1, and DefineReduceWindowOp does not implement it.
+      if (dim.base_dilation() != 1) {
+        return false;
+      }
       if (dim.size() > 1 || dim.stride() > 1) {
         // TODO(ashaposhnikov): consider relaxing the constraints below.
         if (dim.size() > 1 && dim.stride() != dim.size()) {
           // When a reduce-window has a stride greater than 1 on a dimension
           // with size 1, it effectively skips input elements, resulting in a
           // smaller output dimension.
-          return false;
-        }
-        if (dim.base_dilation() != 1) {
           return false;
         }
         if (dim.window_dilation() != 1) {
@@ -512,6 +548,12 @@ bool IsReduceLikeOpSupportedByYnn(const HloInstruction* hlo) {
 
   const HloComputation* to_apply = hlo->to_apply();
   CHECK_NE(to_apply, nullptr);
+  // DefineReduceOp and DefineReduceWindowOp in ynn_emitter.cc only map the
+  // reducer root, so the reducer must be exactly the two parameters and the
+  // root (no side effects).
+  if (to_apply->instruction_count() != 3) {
+    return false;
+  }
   if (Match(to_apply->root_instruction(),
             match::AnyOf<HloInstruction>(match::Add())
                 .WithBinaryOperandsAnyOrder(match::Parameter(0),

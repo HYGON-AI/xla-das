@@ -41,6 +41,9 @@ limitations under the License.
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "google/protobuf/message.h"
+#include "tsl/platform/fingerprint.h"
+#include "tsl/platform/path.h"
+#include "tsl/platform/tstring.h"
 #include "xla/executable_run_options.h"
 #include "xla/future.h"
 #include "xla/hlo/builder/xla_computation.h"
@@ -69,9 +72,6 @@ limitations under the License.
 #include "xla/tsl/platform/file_system.h"
 #include "xla/tsl/platform/threadpool.h"
 #include "xla/util.h"
-#include "tsl/platform/fingerprint.h"
-#include "tsl/platform/path.h"
-#include "tsl/platform/tstring.h"
 
 namespace xla {
 
@@ -164,6 +164,9 @@ ExecuteOptions UpdateOrCreateDefaultExecuteOptions(
     out_options.hlo_output_callbacks =
         replicated_execute_options.hlo_output_callbacks;
   }
+
+  // Always enable strict shape checking.
+  out_options.strict_shape_checking = true;
   return out_options;
 }
 
@@ -211,13 +214,13 @@ absl::StatusOr<PjRtMemorySpace* absl_nonnull> GetMemorySpaceFromLayout(
   PjRtMemorySpace* memory_space = nullptr;
   if (layout.memory_space() == Layout::kHostMemorySpace) {
     ABSL_ASSIGN_OR_RETURN(memory_space, device->memory_space_by_kind(
-                                       PinnedHostMemorySpace::kKind));
+                                            PinnedHostMemorySpace::kKind));
   } else {
     ABSL_ASSIGN_OR_RETURN(memory_space, device->default_memory_space());
   }
   TF_RET_CHECK(memory_space != nullptr)
       << "Memory space " << layout.memory_space()
-      << " does not exist on device " << device->id();
+      << " does not exist on device " << device->global_device_id();
   return memory_space;
 }
 
@@ -245,8 +248,9 @@ class HloRunnerExecutable : public OpaqueExecutable {
   absl::StatusOr<PjRtLoadedExecutable* absl_nonnull> GetOrLoadExecutable(
       PjRtClient* const absl_nonnull client) {
     if (loaded_executable_ == nullptr) {
-      ABSL_ASSIGN_OR_RETURN(loaded_executable_,
-                       client->Load(std::move(executable_), LoadOptions()));
+      ABSL_ASSIGN_OR_RETURN(
+          loaded_executable_,
+          client->Load(std::move(executable_), LoadOptions()));
     }
     return loaded_executable_.get();
   }
@@ -277,13 +281,13 @@ class HloRunnerExecutable : public OpaqueExecutable {
 absl::StatusOr<DeviceAssignment> GetBestDeviceAssignment(
     HloRunnerExecutable* const executable, PjRtClient& client) {
   ABSL_ASSIGN_OR_RETURN(CompileOptions compile_options,
-                   executable->executable()->GetCompileOptions());
+                        executable->executable()->GetCompileOptions());
   if (compile_options.executable_build_options.has_device_assignment()) {
     return compile_options.executable_build_options.device_assignment();
   }
 
   ABSL_ASSIGN_OR_RETURN(std::vector<std::shared_ptr<HloModule>> hlo_modules,
-                   executable->executable()->GetHloModules());
+                        executable->executable()->GetHloModules());
   TF_RET_CHECK(hlo_modules.size() == 1);
   return GetStaticDeviceAssignmentOrComputeDefault(*hlo_modules.front(),
                                                    client);
@@ -361,9 +365,10 @@ absl::StatusOr<CompileOptions> HloRunner::GenerateDefaultCompileOptions(
   }
   compile_options.argument_layouts = parameter_shapes;
 
-  ABSL_ASSIGN_OR_RETURN(bool flatten,
-                   MustFlattenInputTuple(
-                       module->entry_computation_layout().parameter_layouts()));
+  ABSL_ASSIGN_OR_RETURN(
+      bool flatten,
+      MustFlattenInputTuple(
+          module->entry_computation_layout().parameter_layouts()));
   compile_options.parameter_is_tupled_arguments = flatten;
 
   compile_options.executable_build_options.set_result_layout(
@@ -387,17 +392,6 @@ HloRunner::TransferLiteralsToDefaultDevice(
   return TransferLiteralsToDevice(layouts, literals, device);
 }
 
-absl::StatusOr<std::vector<std::unique_ptr<PjRtBuffer>>>
-HloRunner::TransferLiteralsToDefaultDevice(
-    absl::Span<const Literal* const> literals) {
-  std::vector<ShapeLayout> layouts;
-  layouts.reserve(literals.size());
-  for (const Literal* literal : literals) {
-    layouts.push_back(ShapeLayout(literal->shape()));
-  }
-  return TransferLiteralsToDefaultDevice(layouts, literals);
-}
-
 absl::StatusOr<Literal> HloRunner::TransferLiteralsFromDevice(
     absl::Span<const std::unique_ptr<PjRtBuffer>> output_buffers,
     const bool untuple_result) {
@@ -411,7 +405,8 @@ absl::StatusOr<Literal> HloRunner::TransferLiteralsFromDevice(
   for (const std::unique_ptr<PjRtBuffer>& leaf_buffer : output_buffers) {
     const Shape& leaf_shape = leaf_buffer->on_device_shape();
     if (leaf_shape.IsArray()) {
-      ABSL_ASSIGN_OR_RETURN(Literal leaf, TransferLiteralFromDevice(*leaf_buffer));
+      ABSL_ASSIGN_OR_RETURN(Literal leaf,
+                            TransferLiteralFromDevice(*leaf_buffer));
       result_leaves.push_back(std::move(leaf));
     } else {
       // Untupled non-array buffers are not supported by
@@ -431,7 +426,7 @@ absl::StatusOr<Literal> HloRunner::Execute(
     std::unique_ptr<HloModule> module,
     absl::Span<const Literal* const> arguments, bool run_hlo_passes) {
   ABSL_ASSIGN_OR_RETURN(const std::unique_ptr<OpaqueExecutable> executable,
-                   CreateExecutable(std::move(module), run_hlo_passes));
+                        CreateExecutable(std::move(module), run_hlo_passes));
   return HloRunnerInterface::ExecuteWithExecutable(executable.get(), arguments);
 }
 
@@ -441,19 +436,18 @@ HloRunner::ExecuteWithDeviceBuffers(
     const std::vector<std::unique_ptr<PjRtBuffer>>& arguments,
     const ExecuteOptions* execute_options) {
   ABSL_ASSIGN_OR_RETURN(HloRunnerExecutable* const wrapped_executable,
-                   HloRunnerExecutable::TryUnwrap(*this, executable));
+                        HloRunnerExecutable::TryUnwrap(*this, executable));
 
   HloRunnerInterface::ReplicatedExecuteOptions replicated_execute_options;
-  ExecuteOptions new_execute_options = UpdateOrCreateDefaultExecuteOptions(
-      replicated_execute_options, execute_options != nullptr
-                                      ? std::make_optional(*execute_options)
-                                      : std::nullopt);
-  if (execute_options == nullptr) {
-    new_execute_options.strict_shape_checking = true;
-  }
+  const ExecuteOptions new_execute_options =
+      UpdateOrCreateDefaultExecuteOptions(
+          replicated_execute_options, execute_options != nullptr
+                                          ? std::make_optional(*execute_options)
+                                          : std::nullopt);
 
-  ABSL_ASSIGN_OR_RETURN(PjRtLoadedExecutable * pjrt_executable,
-                   wrapped_executable->GetOrLoadExecutable(pjrt_client_.get()));
+  ABSL_ASSIGN_OR_RETURN(
+      PjRtLoadedExecutable * pjrt_executable,
+      wrapped_executable->GetOrLoadExecutable(pjrt_client_.get()));
   std::vector<PjRtBuffer*> argument_ptrs = BufferVecToPointerVec(arguments);
   std::optional<Future<>> returned_future = {};
   ABSL_ASSIGN_OR_RETURN(
@@ -472,10 +466,10 @@ HloRunner::ExecuteWithExecutable(OpaqueExecutable* executable,
                                  absl::Span<const Literal* const> arguments,
                                  int64_t num_repeats) {
   ABSL_ASSIGN_OR_RETURN(HloRunnerExecutable* const wrapped_executable,
-                   HloRunnerExecutable::TryUnwrap(*this, executable));
+                        HloRunnerExecutable::TryUnwrap(*this, executable));
 
   ABSL_ASSIGN_OR_RETURN(std::vector<std::shared_ptr<HloModule>> hlo_modules,
-                   wrapped_executable->executable()->GetHloModules());
+                        wrapped_executable->executable()->GetHloModules());
   TF_RET_CHECK(hlo_modules.size() == 1);
   const HloModule& module = *hlo_modules.front();
 
@@ -486,7 +480,6 @@ HloRunner::ExecuteWithExecutable(OpaqueExecutable* executable,
   HloRunnerInterface::ReplicatedExecuteOptions replicated_execute_options;
   ExecuteOptions execute_options =
       UpdateOrCreateDefaultExecuteOptions(replicated_execute_options);
-  execute_options.strict_shape_checking = true;
 
   std::vector<absl::StatusOr<Literal>> results;
   results.reserve(num_repeats);
@@ -506,8 +499,9 @@ HloRunner::ExecuteWithExecutable(OpaqueExecutable* executable,
 
 absl::StatusOr<std::unique_ptr<OpaqueExecutable>> HloRunner::CreateExecutable(
     std::unique_ptr<HloModule> module, bool run_hlo_passes) {
-  ABSL_ASSIGN_OR_RETURN(CompileOptions compile_options,
-                   GenerateDefaultCompileOptions(module.get(), run_hlo_passes));
+  ABSL_ASSIGN_OR_RETURN(
+      CompileOptions compile_options,
+      GenerateDefaultCompileOptions(module.get(), run_hlo_passes));
   XlaComputation computation(module->ToProto());
 
   // Attempt to compile without loading. If that fails, fall back to compile +
@@ -549,9 +543,10 @@ HloRunner::DeserializeExecutable(const absl::string_view serialized) const {
 
   // Fall back to deserialize + load if DeserializeExecutable() was not
   // implemented. This is similar to how we handle CreateExecutable above.
-  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<PjRtLoadedExecutable> pjrt_loaded_executable,
-                   pjrt_client_->LoadSerializedExecutable(
-                       serialized, /*options=*/std::nullopt, LoadOptions()));
+  ABSL_ASSIGN_OR_RETURN(
+      std::unique_ptr<PjRtLoadedExecutable> pjrt_loaded_executable,
+      pjrt_client_->LoadSerializedExecutable(
+          serialized, /*options=*/std::nullopt, LoadOptions()));
   return std::make_unique<HloRunnerExecutable>(
       this, std::move(pjrt_loaded_executable));
 }
@@ -567,8 +562,9 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicated(
     std::unique_ptr<HloModule> module,
     const HloRunnerInterface::ReplicatedExecuteOptions& options,
     DeviceAssignment* device_assignment) {
-  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<OpaqueExecutable> executable,
-                   CreateExecutable(std::move(module), options.run_hlo_passes));
+  ABSL_ASSIGN_OR_RETURN(
+      std::unique_ptr<OpaqueExecutable> executable,
+      CreateExecutable(std::move(module), options.run_hlo_passes));
   return ExecuteReplicatedWithExecutable(executable.get(), options,
                                          device_assignment);
 }
@@ -636,12 +632,16 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicated(
           tsl::thread::ThreadPool pool(tsl::Env::Default(), "replicas",
                                        options.num_devices);
           for (int64_t i = 0; i < options.num_devices; ++i) {
+            if (!id_to_device_ptr[i]->IsAddressable()) {
+              per_replica_results[i].emplace();
+              continue;
+            }
             for (const PjRtBuffer* const buffer : argument_buffer_slices[i]) {
               TF_RET_CHECK(buffer != nullptr);
             }
             ABSL_ASSIGN_OR_RETURN(HloRunnerExecutable* const executable,
-                             HloRunnerExecutable::TryUnwrap(
-                                 *this, executable_provider_arg(i)));
+                                  HloRunnerExecutable::TryUnwrap(
+                                      *this, executable_provider_arg(i)));
             ABSL_ASSIGN_OR_RETURN(
                 PjRtLoadedExecutable * pjrt_executable,
                 executable->GetOrLoadExecutable(pjrt_client_.get()));
@@ -703,20 +703,25 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicatedImpl(
   TF_RET_CHECK(device_assignment != nullptr);
 
   std::vector<PjRtDevice*> id_to_device_ptr(options.num_devices, nullptr);
-  std::vector<std::vector<std::unique_ptr<PjRtBuffer>>> argument_buffer_slices;
-  argument_buffer_slices.reserve(options.num_devices);
+  std::vector<std::vector<std::unique_ptr<PjRtBuffer>>> argument_buffer_slices(
+      options.num_devices);
   std::vector<bool> is_tuple_result(options.num_devices, false);
+  bool has_addressable_device = false;
   for (int64_t i = 0; i < options.num_devices; ++i) {
     // Amortize device lookup.
     ABSL_ASSIGN_OR_RETURN(PjRtDevice* const device_ptr,
-                     pjrt_client_->LookupDevice(
-                         DeviceIdForInvocation(*device_assignment, i)));
+                          pjrt_client_->LookupDevice(
+                              DeviceIdForInvocation(*device_assignment, i)));
     id_to_device_ptr[i] = device_ptr;
+    if (!device_ptr->IsAddressable()) {
+      continue;
+    }
+    has_addressable_device = true;
 
     // Get the entry layout.
     OpaqueExecutable* const wrapped_executable = executable_provider(i);
     ABSL_ASSIGN_OR_RETURN(const HloModule* const module,
-                     HloModuleFromWrapped(wrapped_executable));
+                          HloModuleFromWrapped(wrapped_executable));
     const ComputationLayout& ecl = module->entry_computation_layout();
     is_tuple_result[i] = ecl.result_shape().IsTuple();
 
@@ -728,10 +733,14 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicatedImpl(
       replica_argument_ptrs.push_back(argument_provider(i, arg_index));
     }
     ABSL_ASSIGN_OR_RETURN(
-        std::vector<std::unique_ptr<PjRtBuffer>> replica_buffers,
+        argument_buffer_slices[i],
         TransferLiteralsToDevice(ecl.parameter_layouts(), replica_argument_ptrs,
                                  device_ptr));
-    argument_buffer_slices.push_back(std::move(replica_buffers));
+  }
+  if (!has_addressable_device) {
+    LOG(WARNING) << "None of the " << options.num_devices
+                 << " replicas in the device assignment are addressable by "
+                    "this process; returning placeholder results.";
   }
 
   // Handle infeed and outfeed.
@@ -749,6 +758,9 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicatedImpl(
   }
   if (has_infeed) {
     for (int64_t i = 0; i < options.num_devices; ++i) {
+      if (!id_to_device_ptr[i]->IsAddressable()) {
+        continue;
+      }
       pool->Schedule(
           [device = id_to_device_ptr[i],
            &infeed_literal = *ABSL_DIE_IF_NULL(options.infeed_values[i]),
@@ -773,6 +785,9 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicatedImpl(
       options.outfeed_values->resize(options.num_devices);
     }
     for (int64_t i = 0; i < options.num_devices; ++i) {
+      if (!id_to_device_ptr[i]->IsAddressable()) {
+        continue;
+      }
       pool->Schedule([i, device = id_to_device_ptr[i],
                       outfeed_values = options.outfeed_values,
                       outfeed_shape = options.outfeed_shape,
@@ -808,14 +823,14 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicatedImpl(
                        execute_options));
   VLOG(1) << "Replicated execution terminated";
 
-  // Get the result from execution.
-  std::vector<Literal> result_literals;
-  result_literals.reserve(options.num_devices);
+  // Get the result from execution for locally addressable devices.
+  std::vector<Literal> result_literals(options.num_devices);
   for (int64_t i = 0; i < options.num_devices; ++i) {
-    ABSL_ASSIGN_OR_RETURN(
-        Literal literal,
-        TransferLiteralsFromDevice(result_buffers[i], is_tuple_result[i]));
-    result_literals.push_back(std::move(literal));
+    if (id_to_device_ptr[i]->IsAddressable()) {
+      ABSL_ASSIGN_OR_RETURN(
+          result_literals[i],
+          TransferLiteralsFromDevice(result_buffers[i], is_tuple_result[i]));
+    }
   }
 
   // Join infeed and outfeed threads, if they exist. The thread pool's threads
@@ -832,7 +847,7 @@ HloRunner::TransferLiteralsToDevice(absl::Span<const ShapeLayout> layouts,
                                     PjRtDevice* absl_nonnull device) {
   ABSL_ASSIGN_OR_RETURN(bool flatten, MustFlattenInputTuple(layouts));
   ABSL_ASSIGN_OR_RETURN(std::vector<Layout> parameter_layouts,
-                   FlattenedParameterLayouts(layouts));
+                        FlattenedParameterLayouts(layouts));
 
   absl::Span<const Literal* const> input_literals = literals;
   std::optional<std::vector<Literal>> flattened;
@@ -858,7 +873,7 @@ HloRunner::TransferLiteralsToDevice(absl::Span<const ShapeLayout> layouts,
     TF_RET_CHECK(literal != nullptr);
     const Layout& on_device_layout = parameter_layouts[i];
     ABSL_ASSIGN_OR_RETURN(PjRtMemorySpace* absl_nonnull memory_space,
-                     GetMemorySpaceFromLayout(device, on_device_layout));
+                          GetMemorySpaceFromLayout(device, on_device_layout));
     ABSL_ASSIGN_OR_RETURN(
         std::unique_ptr<PjRtBuffer> buffer,
         TransferLiteralToDevice(*literal, memory_space, on_device_layout));
@@ -904,7 +919,7 @@ absl::StatusOr<Literal> HloRunner::TransferLiteralFromDevice(
     return LiteralUtil::MakeTuple({});
   }
   ABSL_ASSIGN_OR_RETURN(std::shared_ptr<Literal> literal,
-                   buffer.ToLiteral().Await());
+                        buffer.ToLiteral().Await());
   return std::move(*literal);
 }
 
@@ -928,10 +943,12 @@ bool HloRunner::HasProperty(const HloRunnerPropertyTag::Type tag) const {
 
 absl::StatusOr<const HloModule* absl_nonnull> HloRunner::HloModuleFromWrapped(
     const OpaqueExecutable* wrapped) const {
-  ABSL_ASSIGN_OR_RETURN(const HloRunnerExecutable* const hlo_runner_pjrt_executable,
-                   HloRunnerExecutable::TryUnwrap(*this, wrapped));
-  ABSL_ASSIGN_OR_RETURN(std::vector<std::shared_ptr<HloModule>> modules,
-                   hlo_runner_pjrt_executable->executable()->GetHloModules());
+  ABSL_ASSIGN_OR_RETURN(
+      const HloRunnerExecutable* const hlo_runner_pjrt_executable,
+      HloRunnerExecutable::TryUnwrap(*this, wrapped));
+  ABSL_ASSIGN_OR_RETURN(
+      std::vector<std::shared_ptr<HloModule>> modules,
+      hlo_runner_pjrt_executable->executable()->GetHloModules());
   if (!modules.empty()) {
     return modules.front().get();
   }
@@ -1037,7 +1054,7 @@ CompilePhaseHloRunner::CreateExecutable(std::unique_ptr<HloModule> module,
       HloRunnerExecutable::TryUnwrap(*this, wrapped_executable.get()));
 
   ABSL_ASSIGN_OR_RETURN(const std::string serialized_executable,
-                   executable->executable()->SerializeExecutable());
+                        executable->executable()->SerializeExecutable());
   ABSL_RETURN_IF_ERROR(WriteCompressedExecutable(path, serialized_executable));
   return wrapped_executable;
 }

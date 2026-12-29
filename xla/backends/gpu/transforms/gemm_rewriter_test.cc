@@ -19,6 +19,9 @@ limitations under the License.
 
 #include "xla/backends/gpu/transforms/gemm_rewriter.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -27,8 +30,6 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_replace.h"
@@ -48,7 +49,6 @@ limitations under the License.
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
-#include "xla/tsl/platform/statusor.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
@@ -104,18 +104,19 @@ ENTRY test {
 
   MatchOptimizedHlo(hlo_text,
                     R"(
-CHECK-DAG: %[[LHS_BITCAST:[a-zA-Z0-9_.-]+]] = f32[6,16,10240]{{.*}} {{bitcast}}
-CHECK-DAG: %[[RHS_BITCAST:[a-zA-Z0-9_.-]+]] = f32[6,10240,128]{{.*}} {{bitcast}}
-CHECK: = (f32[6,16,128]{2,1,0}, s8[{{[0-9]+}}]{0}) custom-call(%[[LHS_BITCAST]], %[[RHS_BITCAST]]), custom_call_target="__cublas{{.*}}matmul"
-CHECK: ROOT {{.*}} = f32[2,3,16,128]{3,2,1,0} {{bitcast}}
+CHECK-NOT: bitcast
+CHECK-DAG: %[[LHS:[a-zA-Z0-9_.-]+]] = f32[2,3,16,10240]{3,2,1,0} parameter(0)
+CHECK-DAG: %[[RHS:[a-zA-Z0-9_.-]+]] = f32[2,3,10240,128]{3,2,1,0} parameter(1)
+CHECK: %[[GEMM:[a-zA-Z0-9_.-]+]] = (f32[2,3,16,128]{3,2,1,0}, s8[{{[0-9]+}}]{0}) custom-call(%[[LHS]], %[[RHS]]), custom_call_target="__cublas{{.*}}matmul"
+CHECK: ROOT {{.*}} = f32[2,3,16,128]{3,2,1,0} get-tuple-element(%[[GEMM]]), index=0
 )");
 }
 
 TEST_F(GemmRewriteTest, CheckCustomCallHipblasLtBF16) {
   if (!IsRocm()) {
-    GTEST_SKIP() << "Test is ROCm-specific: verifies that MI200 falls back to "
-                    "legacy cuBLAS for BF16->F32 GEMMs (hipblasLt limitation), "
-                    "while other ROCm architectures use hipblasLt";
+    GTEST_SKIP() << "Test is ROCm-specific: verifies that BF16->F32 GEMMs use "
+                    "hipblasLt, with the operands converted to F32 on MI200 "
+                    "before ROCm 10.0 (hipblasLt limitation)";
   }
   DebugOptions debug_options = GetDebugOptionsForTest();
   HloModuleConfig config;
@@ -129,13 +130,15 @@ ENTRY e {
     lhs_contracting_dims={1}, rhs_contracting_dims={0}
 })";
 
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized_module,
-                          GetOptimizedModule(kHloText, config));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized_module,
+                       GetOptimizedModule(kHloText, config));
   absl::StatusOr<bool> filecheck_result;
-  if (IsRocm() && Capability().rocm_compute_capability()->gfx9_mi200()) {
+  // ROCm 10.0 ships HIP 7.15.
+  if (Capability().rocm_compute_capability()->gfx9_mi200() &&
+      GetToolkitVersion() < stream_executor::SemanticVersion{7, 15, 0}) {
     filecheck_result = RunFileCheck(optimized_module->ToString(), R"(
-    ; CHECK-NOT: convert
-    ; CHECK: __cublas$gemm
+    ; CHECK: convert
+    ; CHECK: __cublas$lt$matmul
     )");
   } else {
     filecheck_result = RunFileCheck(optimized_module->ToString(), R"(
@@ -143,8 +146,93 @@ ENTRY e {
     ; CHECK: __cublas$lt$matmul
     )");
   }
-  TF_ASSERT_OK(filecheck_result.status());
+  ASSERT_OK(filecheck_result.status());
   EXPECT_TRUE(filecheck_result.value());
+}
+
+// hipBLASLt may lack MI200 (gfx90a) kernels for BF16 x BF16 -> F32 and
+// F16 x F16 -> F32 before ROCm 10 (HIP 7.15), so the operands are converted to
+// F32 there. The parameter is the operand type, which replaces TYPE.
+class HalfToF32GemmRewriteTest
+    : public GemmRewriteTest,
+      public ::testing::WithParamInterface<absl::string_view> {
+ protected:
+  std::string WithOperandType(absl::string_view text) const {
+    return absl::StrReplaceAll(text, {{"TYPE", GetParam()}});
+  }
+};
+
+constexpr absl::string_view kHalfToF32DotHlo = R"(
+HloModule m
+
+ENTRY main {
+  p0 = TYPE[1024,1024] parameter(0)
+  p1 = TYPE[1024,1024] parameter(1)
+  ROOT dot = f32[1024,1024] dot(p0, p1),
+      lhs_contracting_dims={1}, rhs_contracting_dims={0}
+})";
+
+TEST_P(HalfToF32GemmRewriteTest, UsesHipblasLtOnMi200FromRocm10) {
+  RunAndFilecheckHloRewrite(
+      WithOperandType(kHalfToF32DotHlo),
+      GemmRewriter(
+          se::GpuComputeCapability{se::RocmComputeCapability{"gfx90a"}},
+          /*toolkit_version=*/stream_executor::SemanticVersion{7, 15, 0},
+          GemmRewriterOptions{GemmRewriterOptions::DType::kNonFp8Only}),
+      WithOperandType(R"(
+    // CHECK-DAG: %[[P0:.*]] = TYPE[1024,1024]{1,0} parameter(0)
+    // CHECK-DAG: %[[P1:.*]] = TYPE[1024,1024]{1,0} parameter(1)
+    // CHECK-NOT: convert
+    // CHECK: custom-call(%[[P0]], %[[P1]]), custom_call_target="__cublas$lt$matmul"
+)"));
+}
+
+TEST_P(HalfToF32GemmRewriteTest, ConvertsOperandsOnMi200BeforeRocm10) {
+  RunAndFilecheckHloRewrite(
+      WithOperandType(kHalfToF32DotHlo),
+      GemmRewriter(
+          se::GpuComputeCapability{se::RocmComputeCapability{"gfx90a"}},
+          /*toolkit_version=*/stream_executor::SemanticVersion{7, 14, 0},
+          GemmRewriterOptions{GemmRewriterOptions::DType::kNonFp8Only}),
+      WithOperandType(R"(
+    // CHECK-DAG: %[[P0:.*]] = TYPE[1024,1024]{1,0} parameter(0)
+    // CHECK-DAG: %[[P1:.*]] = TYPE[1024,1024]{1,0} parameter(1)
+    // CHECK-DAG: %[[LHS:.*]] = f32[1024,1024]{1,0} convert(%[[P0]])
+    // CHECK-DAG: %[[RHS:.*]] = f32[1024,1024]{1,0} convert(%[[P1]])
+    // CHECK: custom-call(%[[LHS]], %[[RHS]]), custom_call_target="__cublas$lt$matmul"
+)"));
+}
+
+INSTANTIATE_TEST_SUITE_P(HalfOperandTypes, HalfToF32GemmRewriteTest,
+                         ::testing::Values("bf16", "f16"));
+
+// The operands of a dot with ALG_DOT_BF16_BF16_F32 are rounded to BF16 first,
+// so the same applies to it.
+TEST_F(GemmRewriteTest, BF16AlgorithmConvertsOperandsOnMi200BeforeRocm10) {
+  RunAndFilecheckHloRewrite(
+      R"(
+HloModule m
+
+ENTRY main {
+  p0 = f32[1024,1024] parameter(0)
+  p1 = f32[1024,1024] parameter(1)
+  ROOT dot = f32[1024,1024] dot(p0, p1),
+      lhs_contracting_dims={1}, rhs_contracting_dims={0},
+      algorithm=dot_bf16_bf16_f32
+})",
+      GemmRewriter(
+          se::GpuComputeCapability{se::RocmComputeCapability{"gfx90a"}},
+          /*toolkit_version=*/stream_executor::SemanticVersion{7, 14, 0},
+          GemmRewriterOptions{GemmRewriterOptions::DType::kNonFp8Only}),
+      R"(
+    // CHECK-DAG: %[[P0:.*]] = f32[1024,1024]{1,0} parameter(0)
+    // CHECK-DAG: %[[P1:.*]] = f32[1024,1024]{1,0} parameter(1)
+    // CHECK-DAG: %[[P0_BF16:.*]] = bf16[1024,1024]{1,0} convert(%[[P0]])
+    // CHECK-DAG: %[[P1_BF16:.*]] = bf16[1024,1024]{1,0} convert(%[[P1]])
+    // CHECK-DAG: %[[LHS:.*]] = f32[1024,1024]{1,0} convert(%[[P0_BF16]])
+    // CHECK-DAG: %[[RHS:.*]] = f32[1024,1024]{1,0} convert(%[[P1_BF16]])
+    // CHECK: custom-call(%[[LHS]], %[[RHS]]), custom_call_target="__cublas$lt$matmul"
+)");
 }
 
 TEST_F(GemmRewriteTest, TestBatchedAutotuning) {
@@ -197,8 +285,8 @@ ENTRY AddDotsFunc {
     return config;
   };
 
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized_module,
-                          GetOptimizedModule(hlo_text, get_config()));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized_module,
+                       GetOptimizedModule(hlo_text, get_config()));
 
   absl::StatusOr<bool> filecheck_result =
       RunFileCheck(optimized_module->ToString(),
@@ -207,8 +295,8 @@ ENTRY AddDotsFunc {
     )");
   ASSERT_OK(filecheck_result.status());
   EXPECT_TRUE(filecheck_result.value());
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                          ParseAndReturnVerifiedModule(hlo_text, get_config()));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_text, get_config()));
   EXPECT_TRUE(RunAndCompare(std::move(module), ErrorSpec{1e-3, 1e-3}));
 }
 
@@ -1738,13 +1826,86 @@ ENTRY test {
       )");
 }
 
+TEST_F(CublasLtGemmRewriteTest, ApproxGeluActivationWrongConstantBF16) {
+  if (IsCuda() &&
+      !HasCudaComputeCapability(se::CudaComputeCapability::Ampere())) {
+    GTEST_SKIP() << "Padding of GEMM bf16 operands only implemented on "
+                    "architectures with bf16 Tensor Cores.";
+  }
+  const char* hlo_text = R"(
+HloModule test
+
+ENTRY test {
+  x = bf16[2,3] parameter(0)
+  y = bf16[3,4] parameter(1)
+  dot = bf16[2,4] dot(x, y), lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  mul.0 = bf16[2,4] multiply(dot, dot)
+  mul.1 = bf16[2,4] multiply(dot, mul.0)
+  const.0 = bf16[] constant(0.05)
+  bcast.0 = bf16[2,4] broadcast(const.0), dimensions={}
+  mul.2 = bf16[2,4] multiply(mul.1, bcast.0)
+  add.0 = bf16[2,4] add(dot, mul.2)
+  const.1 = bf16[] constant(0.797884583)
+  bcast.1 = bf16[2,4] broadcast(const.1), dimensions={}
+  mul.3 = bf16[2,4] multiply(add.0, bcast.1)
+  tanh = bf16[2,4] tanh(mul.3)
+  const.2 = bf16[] constant(1)
+  bcast.2 = bf16[2,4] broadcast(const.2), dimensions={}
+  add.2 = bf16[2,4] add(tanh, bcast.2)
+  const.3 = bf16[] constant(0.5)
+  bcast.3 = bf16[2,4] broadcast(const.3), dimensions={}
+  mul.4 = bf16[2,4] multiply(add.2, bcast.3)
+  ROOT out = bf16[2,4] multiply(dot, mul.4)
+}
+
+)";
+
+  MatchOptimizedHlo(hlo_text,
+                    R"(
+
+; CHECK-NOT: GELU
+      )");
+}
+
+TEST_F(CublasLtGemmRewriteTest, ApproxGeluActivationWrongConstantF16) {
+  const char* hlo_text = R"(
+HloModule test
+
+ENTRY test {
+  x = f16[2,3] parameter(0)
+  y = f16[3,4] parameter(1)
+  dot = f16[2,4] dot(x, y), lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  mul.0 = f16[2,4] multiply(dot, dot)
+  mul.1 = f16[2,4] multiply(dot, mul.0)
+  const.0 = f16[] constant(0.05)
+  bcast.0 = f16[2,4] broadcast(const.0), dimensions={}
+  mul.2 = f16[2,4] multiply(mul.1, bcast.0)
+  add.0 = f16[2,4] add(dot, mul.2)
+  const.1 = f16[] constant(0.797884583)
+  bcast.1 = f16[2,4] broadcast(const.1), dimensions={}
+  mul.3 = f16[2,4] multiply(add.0, bcast.1)
+  tanh = f16[2,4] tanh(mul.3)
+  const.2 = f16[] constant(1)
+  bcast.2 = f16[2,4] broadcast(const.2), dimensions={}
+  add.2 = f16[2,4] add(tanh, bcast.2)
+  const.3 = f16[] constant(0.5)
+  bcast.3 = f16[2,4] broadcast(const.3), dimensions={}
+  mul.4 = f16[2,4] multiply(add.2, bcast.3)
+  ROOT out = f16[2,4] multiply(dot, mul.4)
+}
+
+)";
+
+  MatchOptimizedHlo(hlo_text,
+                    R"(
+
+; CHECK-NOT: GELU
+      )");
+}
+
 TEST_F(CublasLtGemmRewriteTest, MatrixBiasSwishActivation) {
-  auto runtime_version = GetToolkitVersion();
-  bool rocm_gelu_available =
-      IsRocm() &&
-      (runtime_version >= stream_executor::SemanticVersion(7, 0, 0));
-  if (!rocm_gelu_available) {
-    GTEST_SKIP() << "TODO: Unsupported blas-lt epilogue on ROCM";
+  if (!IsRocm()) {
+    GTEST_SKIP() << "Swish/SILU epilogue fusion is ROCm-only";
   }
   const char* hlo_text = R"(
 HloModule test
@@ -1792,12 +1953,8 @@ ENTRY test {
 }
 
 TEST_F(CublasLtGemmRewriteTest, SwishActivationWithBitcastAndAuxiliaryOutput) {
-  auto runtime_version = GetToolkitVersion();
-  bool rocm_swish_available =
-      IsRocm() &&
-      (runtime_version >= stream_executor::SemanticVersion(7, 0, 0));
-  if (!rocm_swish_available) {
-    GTEST_SKIP() << "Swish/SILU activation fusion only available on ROCm 7.0+";
+  if (!IsRocm()) {
+    GTEST_SKIP() << "Swish/SILU epilogue fusion is ROCm-only";
   }
 
   const char* hlo_text = R"(
@@ -1826,17 +1983,17 @@ ENTRY test (x: bf16[49152,11008], y: bf16[11008,11008]) -> (bf16[12,4096,11008],
   HloModuleConfig config;
   DebugOptions debug_options = GetDebugOptionsForTest();
   config.set_debug_options(debug_options);
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                          ParseAndReturnVerifiedModule(hlo_text, config));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_text, config));
 
   GemmRewriterOptions options;
   GemmRewriter pass(Capability(), GetToolkitVersion(), options);
 
-  TF_ASSERT_OK_AND_ASSIGN(bool changed, RunHloPass(&pass, module.get()));
+  ASSERT_OK_AND_ASSIGN(bool changed, RunHloPass(&pass, module.get()));
   EXPECT_TRUE(changed);
 
-  TF_ASSERT_OK_AND_ASSIGN(bool filecheck_result,
-                          RunFileCheck(module->ToString(), R"(
+  ASSERT_OK_AND_ASSIGN(bool filecheck_result,
+                       RunFileCheck(module->ToString(), R"(
 ; CHECK:           [[GEMM_TUPLE:%[^ ]+]] = {{.*}} custom-call
 ; CHECK:           custom_call_target="__cublas$lt$matmul",
 ; CHECK-DAG:         "epilogue":"DEFAULT"
@@ -1845,13 +2002,6 @@ ENTRY test (x: bf16[49152,11008], y: bf16[11008,11008]) -> (bf16[12,4096,11008],
 }
 
 TEST_F(CublasLtGemmRewriteTest, VectorBiasThenApproxGeluActivation) {
-  auto runtime_version = GetToolkitVersion();
-  bool rocm_gelu_available =
-      IsRocm() &&
-      (runtime_version >= stream_executor::SemanticVersion(6, 0, 0));
-  if (IsRocm() && !rocm_gelu_available) {
-    GTEST_SKIP() << "TODO: Unsupported blas-lt epilogue on ROCM";
-  }
   const char* hlo_text = R"(
 HloModule test
 
@@ -1913,7 +2063,8 @@ ENTRY test {
 
 TEST_F(CublasLtGemmRewriteTest, ApproxGeluActivationWithAux) {
   if (IsRocm()) {
-    GTEST_SKIP() << "TODO: Unsupported blas-lt epilogue on ROCM";
+    GTEST_SKIP() << "GemmRewriter does not fuse GELU_AUX on ROCm, see "
+                    "ApproxGeluActivationWithAuxNotFusedOnRocm.";
   }
   if (IsSycl()) {
     GTEST_SKIP() << "TODO: BIAS_GELU_AUX epilogue not yet supported on SYCL";
@@ -1977,7 +2128,12 @@ ENTRY test {
 TEST_F(CublasLtGemmRewriteTest,
        ApproxGeluActivationWithAuxAndBitcastAndExtraBitcastUser) {
   if (IsRocm()) {
-    GTEST_SKIP() << "TODO: Unsupported blas-lt epilogue on ROCM";
+    GTEST_SKIP() << "GemmRewriter does not fuse GELU_AUX on ROCm, see "
+                    "ApproxGeluActivationWithAuxNotFusedOnRocm.";
+  }
+  if (IsSycl()) {
+    GTEST_SKIP()
+        << "TODO: Unsupported blas-lt epilogue not yet supported on SYCL";
   }
   const char* hlo_text = R"(
 HloModule test
@@ -2045,7 +2201,12 @@ ENTRY test {
 TEST_F(CublasLtGemmRewriteTest,
        ApproxGeluActivationWithAuxAndBitcastAndExtraDotUser) {
   if (IsRocm()) {
-    GTEST_SKIP() << "TODO: Unsupported blas-lt epilogue on ROCM";
+    GTEST_SKIP() << "GemmRewriter does not fuse GELU_AUX on ROCm, see "
+                    "ApproxGeluActivationWithAuxNotFusedOnRocm.";
+  }
+  if (IsSycl()) {
+    GTEST_SKIP()
+        << "TODO: Unsupported blas-lt epilogue not yet supported on SYCL";
   }
   const char* hlo_text = R"(
 HloModule test
@@ -2109,9 +2270,59 @@ ENTRY test {
       )");
 }
 
+TEST_F(CublasLtGemmRewriteTest, ApproxGeluActivationWithAuxBF16) {
+  if (IsRocm()) {
+    GTEST_SKIP() << "GemmRewriter does not fuse GELU_AUX on ROCm, see "
+                    "ApproxGeluActivationWithAuxNotFusedOnRocm.";
+  }
+  if (IsSycl()) {
+    GTEST_SKIP() << "TODO: BIAS_GELU_AUX epilogue not yet supported on SYCL";
+  }
+  const char* hlo_text = R"(
+HloModule test
+
+ENTRY test {
+  x = bf16[16,32] parameter(0)
+  y = bf16[32,64] parameter(1)
+  dot = bf16[16,64] dot(x, y), lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  mul.0 = bf16[16,64] multiply(dot, dot)
+  mul.1 = bf16[16,64] multiply(dot, mul.0)
+  const.0 = bf16[] constant(0.044715)
+  bcast.0 = bf16[16,64] broadcast(const.0), dimensions={}
+  mul.2 = bf16[16,64] multiply(mul.1, bcast.0)
+  add.0 = bf16[16,64] add(dot, mul.2)
+  const.1 = bf16[] constant(0.797884583)
+  bcast.1 = bf16[16,64] broadcast(const.1), dimensions={}
+  mul.3 = bf16[16,64] multiply(add.0, bcast.1)
+  tanh = bf16[16,64] tanh(mul.3)
+  const.2 = bf16[] constant(1)
+  bcast.2 = bf16[16,64] broadcast(const.2), dimensions={}
+  add.2 = bf16[16,64] add(tanh, bcast.2)
+  const.3 = bf16[] constant(0.5)
+  bcast.3 = bf16[16,64] broadcast(const.3), dimensions={}
+  mul.4 = bf16[16,64] multiply(add.2, bcast.3)
+  mul.5 = bf16[16,64] multiply(dot, mul.4)
+  ROOT out = (bf16[16,64], bf16[16,64]) tuple(mul.5, dot)
+}
+
+)";
+
+  // Run end to end so that the bf16 GELU_AUX matmul (output and aux output) is
+  // actually executed and compared against the reference. The tolerance is
+  // loose enough for bf16 rounding differences between the fused epilogue
+  // (computed in f32) and the reference (rounded after every op).
+  EXPECT_TRUE(RunAndCompare(hlo_text, ErrorSpec{2e-2, 2e-2}));
+  MatchOptimizedHlo(hlo_text,
+                    R"(
+; CHECK:         custom_call_target="__cublas$lt$matmul"
+; CHECK:         "epilogue":"GELU_AUX"
+      )");
+}
+
 TEST_F(CublasLtGemmRewriteTest, VectorBiasThenApproxGeluActivationWithAux) {
   if (IsRocm()) {
-    GTEST_SKIP() << "TODO: Unsupported blas-lt epilogue on ROCM";
+    GTEST_SKIP() << "GemmRewriter does not fuse GELU_AUX on ROCm, see "
+                    "ApproxGeluActivationWithAuxNotFusedOnRocm.";
   }
   if (IsSycl()) {
     GTEST_SKIP() << "TODO: BIAS_GELU_AUX epilogue not yet supported on SYCL";
@@ -2173,6 +2384,51 @@ ENTRY test {
 ; CHECK-DAG:         }
 ; CHECK-DAG:         "epilogue":"BIAS_GELU_AUX"
 ; CHECK:           }
+      )");
+}
+
+TEST_F(CublasLtGemmRewriteTest, ApproxGeluActivationWithAuxNotFusedOnRocm) {
+  if (!IsRocm()) {
+    GTEST_SKIP() << "Only ROCm skips the GELU_AUX epilogue.";
+  }
+  const char* hlo_text = R"(
+HloModule test
+
+ENTRY test {
+  x = f32[2,3] parameter(0)
+  y = f32[3,4] parameter(1)
+  dot = f32[2,4] dot(x, y), lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  mul.0 = f32[2,4] multiply(dot, dot)
+  mul.1 = f32[2,4] multiply(dot, mul.0)
+  const.0 = f32[] constant(0.044715)
+  bcast.0 = f32[2,4] broadcast(const.0), dimensions={}
+  mul.2 = f32[2,4] multiply(mul.1, bcast.0)
+  add.0 = f32[2,4] add(dot, mul.2)
+  const.1 = f32[] constant(0.797884583)
+  bcast.1 = f32[2,4] broadcast(const.1), dimensions={}
+  mul.3 = f32[2,4] multiply(add.0, bcast.1)
+  tanh = f32[2,4] tanh(mul.3)
+  const.2 = f32[] constant(1)
+  bcast.2 = f32[2,4] broadcast(const.2), dimensions={}
+  add.2 = f32[2,4] add(tanh, bcast.2)
+  const.3 = f32[] constant(0.5)
+  bcast.3 = f32[2,4] broadcast(const.3), dimensions={}
+  mul.4 = f32[2,4] multiply(add.2, bcast.3)
+  mul.5 = f32[2,4] multiply(dot, mul.4)
+  ROOT out = (f32[2,4], f32[2,4]) tuple(mul.5, dot)
+}
+
+)";
+
+  GemmRewriterOptions options;
+  GemmRewriter pass(Capability(), GetToolkitVersion(), options);
+  RunAndFilecheckHloRewrite(hlo_text, std::move(pass),
+                            R"(
+; CHECK-NOT:         GELU_AUX
+; CHECK:           custom_call_target="__cublas$lt$matmul",
+; CHECK-DAG:         "epilogue":"DEFAULT"
+; CHECK-NOT:         GELU
+; CHECK:           tanh
       )");
 }
 
@@ -2254,11 +2510,11 @@ ENTRY test {
 
 )";
 
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                          ParseAndReturnVerifiedModule(hlo_text));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_text));
   GemmRewriterOptions options;
   GemmRewriter pass(Capability(), GetToolkitVersion(), options);
-  TF_ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
+  ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
   EXPECT_TRUE(changed);
 
   EXPECT_THAT(
@@ -2410,7 +2666,7 @@ ENTRY AddDotsFunc {
 ; CHECK-LABEL: ENTRY %{{.*}} ({{.*}}: f32[3,4,2], {{.*}}: f32[3,4,5]) -> f32[2,5] {
 ; CHECK-DAG:     [[P0:%[^ ]+]] = f32[3,4,2]{2,1,0} parameter(0)
 ; CHECK-DAG:     [[P1:%[^ ]+]] = f32[3,4,5]{2,1,0} parameter(1)
-; CHECK-DAG:     [[BITCAST0:%[^ ]+]] = f32[2,12]{0,1} bitcast([[P0]])
+; CHECK-DAG:     [[BITCAST0:%[^ ]+]] = f32[12,2]{1,0} bitcast([[P0]])
 ; CHECK-DAG:     [[BITCAST1:%[^ ]+]] = f32[12,5]{1,0} bitcast([[P1]])
 ; CHECK:         [[GEMM:%[^ ]+]] = {{.*}} custom-call([[BITCAST0]], [[BITCAST1]]),
 ; CHECK:           custom_call_target="__cublas$lt$matmul",
@@ -2419,7 +2675,7 @@ ENTRY AddDotsFunc {
 ; CHECK-DAG:         "alpha_imag":0
 ; CHECK-DAG:         "beta":0
 ; CHECK-DAG:         "dot_dimension_numbers":{
-; CHECK-DAG:           "lhs_contracting_dimensions":["1"]
+; CHECK-DAG:           "lhs_contracting_dimensions":["0"]
 ; CHECK-DAG:           "rhs_contracting_dimensions":["0"]
 ; CHECK-DAG:           "lhs_batch_dimensions":[]
 ; CHECK-DAG:           "rhs_batch_dimensions":[]
@@ -2639,34 +2895,29 @@ ENTRY AddDotsFunc {
 
 )";
 
-  // Batch sizes larger than 2^16-1 are not supported by cublasLt. Ensure that
-  // the custom_call_target is __cublas$gemm.
   EXPECT_TRUE(RunAndCompare(hlo_text, ErrorSpec{1e-3, 1e-3}));
   MatchOptimizedHlo(hlo_text,
                     R"(
 ; CHECK-LABEL: ENTRY %{{.*}} ({{.*}}: f32[20000,4,3,2], {{.*}}: f32[20000,4,3,4]) -> f32[20000,4,2,4] {
 ; CHECK-DAG:     [[P0:%[^ ]+]] = f32[20000,4,3,2]{3,2,1,0} parameter(0)
-; CHECK-DAG:     [[BC0:%[^ ]+]] = f32[80000,3,2]{2,1,0} bitcast([[P0]])
 ; CHECK-DAG:     [[P1:%[^ ]+]] = f32[20000,4,3,4]{3,2,1,0} parameter(1)
-; CHECK-DAG:     [[BC1:%[^ ]+]] = f32[80000,3,4]{2,1,0} bitcast([[P1]])
-; CHECK:         [[GEMM:%[^ ]+]] = (f32[80000,2,4]{2,1,0}, s8[{{[0-9]+}}]{0}) custom-call([[BC0]], [[BC1]]),
+; CHECK:         [[GEMM:%[^ ]+]] = (f32[20000,4,2,4]{3,2,1,0}, s8[{{[0-9]+}}]{0}) custom-call([[P0]], [[P1]]),
 ; CHECK:           custom_call_target="__cublas$lt$matmul",
 ; CHECK:           backend_config={
 ; CHECK-DAG:         "alpha_real":1
 ; CHECK-DAG:         "alpha_imag":0
 ; CHECK-DAG:         "beta":0
 ; CHECK-DAG:         "dot_dimension_numbers":{
-; CHECK-DAG:           "lhs_contracting_dimensions":["1"]
-; CHECK-DAG:           "rhs_contracting_dimensions":["1"]
-; CHECK-DAG:           "lhs_batch_dimensions":["0"]
-; CHECK-DAG:           "rhs_batch_dimensions":["0"]
+; CHECK-DAG:           "lhs_contracting_dimensions":["2"]
+; CHECK-DAG:           "rhs_contracting_dimensions":["2"]
+; CHECK-DAG:           "lhs_batch_dimensions":["0","1"]
+; CHECK-DAG:           "rhs_batch_dimensions":["0","1"]
 ; CHECK-DAG:         }
 ; CHECK-DAG:         "precision_config":{
 ; CHECK-DAG:           "operand_precision":["DEFAULT","DEFAULT"]
 ; CHECK-DAG:         }
 ; CHECK:           }
-; CHECK:   [[OUT:%[^ ]+]] = f32[80000,2,4]{2,1,0} get-tuple-element([[GEMM]]), index=0
-; CHECK:   ROOT {{[^ ]+}} = f32[20000,4,2,4]{3,2,1,0} bitcast([[OUT]])
+; CHECK:   ROOT {{[^ ]+}} = f32[20000,4,2,4]{3,2,1,0} get-tuple-element([[GEMM]]), index=0
 )");
 }
 
@@ -2833,10 +3084,6 @@ ENTRY AddDotsFunc {
 TEST_F(ParameterizedGemmRewriteTest, F64C64_CublasLtSupportTest) {
   if (IsRocm()) {
     GTEST_SKIP() << " hipblaslt doesn't support c64 c128 types";
-  }
-  // TODO(intel-tf): Remove this check once SYCL supports c64/c128.
-  if (IsSycl()) {
-    GTEST_SKIP() << "c64/c128 not supported on SYCL.";
   }
   // This test should fail if gemm rewriter does not correctly rewrite
   // F64/C64 dots to cublas-lt or legacy cublas calls
@@ -3050,9 +3297,8 @@ ENTRY main {
 }
 
 TEST_F(ParameterizedGemmRewriteTest, ComplexAlphaSimpleRewrite) {
-  if ((IsSycl() || IsRocm()) &&
-      GetDebugOptionsForTest().xla_gpu_enable_cublaslt()) {
-    GTEST_SKIP() << "TODO: Unsupported C64 gpublas-lt datatype on ROCM/SYCL.";
+  if (IsRocm() && GetDebugOptionsForTest().xla_gpu_enable_cublaslt()) {
+    GTEST_SKIP() << "TODO: Unsupported C64 gpublas-lt datatype on ROCM.";
   }
   const char* hlo_text = R"(
 HloModule ComplexAlphaSimpleRewrite
@@ -3475,19 +3721,6 @@ TEST_F(ParameterizedGemmRewriteTest, GemmTypeCombinationCheck) {
     type_combinations.push_back({"c128", "c128", true});
   }
 
-  // TODO(intel-tf): Remove this check once SYCL supports f64, c64, c128 data
-  // types. SYCL does not support f64, c64, c128 data types in oneDNN matmul
-  if (IsSycl()) {
-    type_combinations.erase(
-        std::remove_if(type_combinations.begin(), type_combinations.end(),
-                       [](const auto& combo) {
-                         auto [input_type, output_type, should_rewrite] = combo;
-                         return input_type == "f64" || input_type == "c64" ||
-                                input_type == "c128";
-                       }),
-        type_combinations.end());
-  }
-
   for (const auto& type_combination : type_combinations) {
     absl::flat_hash_map<absl::string_view, absl::string_view> replacements;
     replacements["<<ABType>>"] = std::get<0>(type_combination);
@@ -3525,11 +3758,11 @@ ENTRY main {
 }
 )";
 
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                          ParseAndReturnVerifiedModule(hlo_text));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_text));
   GemmRewriterOptions options;
   GemmRewriter pass(Capability(), GetToolkitVersion(), options);
-  TF_ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
+  ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
   EXPECT_TRUE(changed);
 
   // input fp16 and output fp32 combination is supported by legacy cublas and
@@ -3554,11 +3787,11 @@ ENTRY main {
 }
 )";
 
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                          ParseAndReturnVerifiedModule(hlo_text));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_text));
   GemmRewriterOptions options;
   GemmRewriter pass(Capability(), GetToolkitVersion(), options);
-  TF_ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
+  ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
   EXPECT_TRUE(changed);
 
   // u8 is not supported by legacy cublas and cublasLt, expect
@@ -3585,11 +3818,11 @@ ENTRY main {
 }
 )";
 
-  TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                          ParseAndReturnVerifiedModule(hlo_text));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_text));
   GemmRewriterOptions options;
   GemmRewriter pass(Capability(), GetToolkitVersion(), options);
-  TF_ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
+  ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
   EXPECT_TRUE(changed);
 
   // input fp16 and output fp32 combination is supported by legacy cublas and
@@ -3766,6 +3999,117 @@ ENTRY main {
                        /*allow_mixed_precision=*/false);
   auto verify_status = verifier.Run(module.get());
   EXPECT_TRUE(verify_status.ok());
+}
+
+class NormalizeBatchDimensionsTest : public GemmRewriteTest {
+ protected:
+  void RunAndCheck(absl::string_view hlo, absl::string_view pattern) {
+    RunAndFilecheckHloRewrite(
+        hlo,
+        GemmRewriter(se::CudaComputeCapability::Hopper(),
+                     stream_executor::SemanticVersion{12, 4, 0}),
+        pattern);
+  }
+};
+
+TEST_F(NormalizeBatchDimensionsTest, KeepsCublasCompatibleLayouts) {
+  // The batch dimensions are physically sequential in both operands and in the
+  // output, so cuBLAS handles the dot as is and alpha folds into the GEMM.
+  RunAndCheck(R"(
+HloModule module
+
+ENTRY main {
+  p0 = f32[512,64,4,64]{1,3,2,0} parameter(0)
+  p1 = f32[512,42,4,64]{3,1,2,0} parameter(1)
+  dot = f32[512,4,64,42]{2,3,1,0} dot(p0, p1),
+      lhs_batch_dims={0,2}, lhs_contracting_dims={1},
+      rhs_batch_dims={0,2}, rhs_contracting_dims={3}
+  alpha = f32[] constant(0.25)
+  alpha_bcast = f32[512,4,64,42]{2,3,1,0} broadcast(alpha), dimensions={}
+  ROOT mul = f32[512,4,64,42]{2,3,1,0} multiply(dot, alpha_bcast)
+}
+)",
+              R"(
+; CHECK-NOT: bitcast
+; CHECK: %[[GEMM:.*]] = (f32[512,4,64,42]{2,3,1,0}, s8[{{[0-9]+}}]{0}) custom-call(%p0, %p1),
+; CHECK-SAME: custom_call_target="__cublas$lt$matmul"
+; CHECK-SAME: "alpha_real":0.25
+; CHECK-SAME: "lhs_batch_dimensions":["0","2"]
+; CHECK: ROOT {{.*}} = f32[512,4,64,42]{2,3,1,0} get-tuple-element(%[[GEMM]]), index=0
+)");
+}
+
+TEST_F(NormalizeBatchDimensionsTest, PassesManyBatchDimensionsToCublas) {
+  RunAndCheck(R"(
+HloModule module
+
+ENTRY main {
+  p0 = f32[2,3,2,2,3,16,32] parameter(0)
+  p1 = f32[2,3,2,2,3,32,8] parameter(1)
+  ROOT dot = f32[2,3,2,2,3,16,8] dot(p0, p1),
+      lhs_batch_dims={0,1,2,3,4}, lhs_contracting_dims={6},
+      rhs_batch_dims={0,1,2,3,4}, rhs_contracting_dims={5}
+}
+)",
+              R"(
+; CHECK-NOT: bitcast
+; CHECK: custom-call(%p0, %p1)
+; CHECK-SAME: "lhs_batch_dimensions":["0","1","2","3","4"]
+; CHECK-NOT: bitcast
+)");
+}
+
+TEST_F(NormalizeBatchDimensionsTest, TransposesPhysicallyNonAdjacentBatchDims) {
+  // The batch dimensions are logically adjacent, but dimension 1 is physically
+  // more major than dimension 0, so merging them needs a transpose.
+  RunAndCheck(R"(
+HloModule module
+
+ENTRY main {
+  p0 = f32[4,8,64,32]{2,3,0,1} parameter(0)
+  p1 = f32[4,8,32,16]{3,2,1,0} parameter(1)
+  ROOT dot = f32[4,8,64,16]{3,2,1,0} dot(p0, p1),
+      lhs_batch_dims={0,1}, lhs_contracting_dims={3},
+      rhs_batch_dims={0,1}, rhs_contracting_dims={2}
+}
+)",
+              R"(
+; CHECK-NOT: reshape
+; CHECK-DAG: %[[TRANSPOSE:.*]] = f32[4,8,64,32]{3,2,1,0} transpose(%p0), dimensions={0,1,2,3}
+; CHECK-DAG: %[[LHS:.*]] = f32[32,64,32]{2,1,0} bitcast(%[[TRANSPOSE]])
+; CHECK-DAG: %[[RHS:.*]] = f32[32,32,16]{2,1,0} bitcast(%p1)
+; CHECK: %[[GEMM:.*]] = (f32[32,64,16]{2,1,0}, s8[{{[0-9]+}}]{0}) custom-call(%[[LHS]], %[[RHS]])
+; CHECK: %[[GTE:.*]] = f32[32,64,16]{2,1,0} get-tuple-element(%[[GEMM]]), index=0
+; CHECK: ROOT {{.*}} = f32[4,8,64,16]{3,2,1,0} bitcast(%[[GTE]])
+)");
+}
+
+TEST_F(NormalizeBatchDimensionsTest, MergesInterleavedBatchDimensions) {
+  // The lhs batch dimensions are interleaved with the non-contracting one, so
+  // they are moved to the front and merged.
+  RunAndCheck(R"(
+HloModule module
+
+ENTRY main {
+  p0 = f32[2,16,3,4,32] parameter(0)
+  p1 = f32[2,3,4,32,8] parameter(1)
+  ROOT dot = f32[2,3,4,16,8] dot(p0, p1),
+      lhs_batch_dims={0,2,3}, lhs_contracting_dims={4},
+      rhs_batch_dims={0,1,2}, rhs_contracting_dims={3}
+}
+)",
+              R"(
+; CHECK-NOT: reshape
+; CHECK-DAG: %[[TRANSPOSE:.*]] = f32[2,3,4,16,32]{4,3,2,1,0} transpose(%p0), dimensions={0,2,3,1,4}
+; CHECK-DAG: %[[LHS:.*]] = f32[24,16,32]{2,1,0} bitcast(%[[TRANSPOSE]])
+; CHECK-DAG: %[[RHS:.*]] = f32[24,32,8]{2,1,0} bitcast(%p1)
+; CHECK: %[[GEMM:.*]] = (f32[24,16,8]{2,1,0}, s8[{{[0-9]+}}]{0}) custom-call(%[[LHS]], %[[RHS]])
+; CHECK-SAME: "lhs_contracting_dimensions":["2"]
+; CHECK-SAME: "rhs_contracting_dimensions":["1"]
+; CHECK-SAME: "lhs_batch_dimensions":["0"]
+; CHECK: %[[GTE:.*]] = f32[24,16,8]{2,1,0} get-tuple-element(%[[GEMM]]), index=0
+; CHECK: ROOT {{.*}} = f32[2,3,4,16,8]{4,3,2,1,0} bitcast(%[[GTE]])
+)");
 }
 
 }  // namespace

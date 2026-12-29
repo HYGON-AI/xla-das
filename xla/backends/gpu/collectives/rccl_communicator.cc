@@ -1,7 +1,4 @@
 /* Copyright 2024 The OpenXLA Authors.
-   Copyright (c) 2026 Hygon Information Technology Co., Ltd.
-   SPDX-License-Identifier: Apache-2.0
-   Modified by Hygon Information Technology Co., Ltd., 2026.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -109,7 +106,7 @@ absl::StatusOr<std::unique_ptr<RcclCommunicator>> RcclCommunicator::Create(
   // single threaded executor.
   auto executor = std::make_unique<SingleThreadedExecutor>(env);
   ABSL_ASSIGN_OR_RETURN(ncclComm_t comm,
-                   MakeFutureOn<ncclComm_t>(*executor, f).Await());
+                        MakeFutureOn<ncclComm_t>(*executor, f).Await());
   return absl::WrapUnique(
       new RcclCommunicator(comm, std::move(executor), std::move(cancel)));
 }
@@ -211,7 +208,7 @@ Future<> RcclCommunicator::AllReduce(se::DeviceAddressBase send_buffer,
   return Execute([send_buffer, recv_buffer, dtype, count, reduction_kind,
                   &executor, this]() -> absl::Status {
     return LaunchAllReduce(send_buffer, recv_buffer, dtype, count,
-                           reduction_kind, executor);
+                           reduction_kind, executor, /*is_rma=*/false);
   });
 }
 
@@ -222,7 +219,7 @@ Future<> RcclCommunicator::Broadcast(se::DeviceAddressBase send_buffer,
   return Execute(
       [send_buffer, recv_buffer, dtype, count, root, &executor, this]() {
         return LaunchBroadcast(send_buffer, recv_buffer, dtype, count, root,
-                               executor);
+                               executor, /*is_rma=*/false);
       });
 }
 
@@ -234,7 +231,7 @@ Future<> RcclCommunicator::ReduceScatter(se::DeviceAddressBase send_buffer,
   return Execute([send_buffer, recv_buffer, dtype, count, reduction_kind,
                   &executor, this]() {
     return LaunchReduceScatter(send_buffer, recv_buffer, dtype, count,
-                               reduction_kind, executor);
+                               reduction_kind, executor, /*is_rma=*/false);
   });
 }
 
@@ -243,7 +240,8 @@ Future<> RcclCommunicator::AllGather(se::DeviceAddressBase send_buffer,
                                      PrimitiveType dtype, size_t count,
                                      const Executor& executor) {
   return Execute([send_buffer, recv_buffer, dtype, count, &executor, this]() {
-    return LaunchAllGather(send_buffer, recv_buffer, dtype, count, executor);
+    return LaunchAllGather(send_buffer, recv_buffer, dtype, count, executor,
+                           /*is_rma=*/false);
   });
 }
 
@@ -252,7 +250,8 @@ Future<> RcclCommunicator::AllToAll(
     absl::InlinedVector<se::DeviceAddressBase, 4> recv_buffers,
     PrimitiveType dtype, size_t count, const Executor& executor) {
   return Execute([send_buffers, recv_buffers, dtype, count, &executor, this]() {
-    return LaunchAllToAll(send_buffers, recv_buffers, dtype, count, executor);
+    return LaunchAllToAll(send_buffers, recv_buffers, dtype, count, executor,
+                          /*is_rma=*/false);
   });
 }
 
@@ -289,7 +288,7 @@ Future<> RcclCommunicator::Recv(se::DeviceAddressBase recv_buffer,
 absl::Status RcclCommunicator::LaunchAllReduce(
     se::DeviceAddressBase send_buffer, se::DeviceAddressBase recv_buffer,
     PrimitiveType dtype, size_t count, ReductionKind reduction_kind,
-    const Communicator::Executor& executor) {
+    const Communicator::Executor& executor, bool is_rma) {
   if (cancel_->IsCancelled()) {
     return FailedPrecondition("RcclCommunicator aborted");
   }
@@ -321,7 +320,8 @@ absl::Status RcclCommunicator::LaunchAllReduce(
 
 absl::Status RcclCommunicator::LaunchBroadcast(
     se::DeviceAddressBase send_buffer, se::DeviceAddressBase recv_buffer,
-    PrimitiveType dtype, size_t count, RankId root, const Executor& executor) {
+    PrimitiveType dtype, size_t count, RankId root, const Executor& executor,
+    bool is_rma) {
   if (cancel_->IsCancelled()) {
     return absl::FailedPreconditionError("RcclCommunicator aborted");
   }
@@ -350,10 +350,43 @@ absl::Status RcclCommunicator::LaunchBroadcast(
   return absl::OkStatus();
 }
 
+absl::Status RcclCommunicator::LaunchReduce(
+    se::DeviceAddressBase send_buffer, se::DeviceAddressBase recv_buffer,
+    PrimitiveType dtype, size_t count, ReductionKind reduction_kind,
+    RankId root, const Executor& executor, bool is_rma) {
+  if (cancel_->IsCancelled()) {
+    return absl::FailedPreconditionError("RcclCommunicator aborted");
+  }
+  se::Stream* stream = ToStream(executor);
+
+  VLOG(3) << absl::StreamFormat(
+      "[%d] Launch RCCL Reduce operation; send_buffer=%p; "
+      "recv_buffer=%p; dtype=%s; count=%d; reduction_kind=%v; root=%d; "
+      "comm=%p; stream=%p",
+      stream->parent()->device_ordinal(), send_buffer.opaque(),
+      recv_buffer.opaque(), primitive_util::LowercasePrimitiveTypeName(dtype),
+      count, reduction_kind, root.value(), comm_, stream);
+
+  ABSL_ASSIGN_OR_RETURN(
+      ncclDataType_t nccl_dtype,
+      ToNcclDataType(
+          dtype, /*is_reduction_op=*/true,
+          stream->parent()->GetDeviceDescription().rocm_compute_capability()));
+
+  ABSL_RETURN_IF_ERROR(XLA_RCCL_STATUS(ncclReduce(
+      send_buffer.opaque(), recv_buffer.opaque(), ToNcclCount(dtype, count),
+      nccl_dtype, ToNcclReduction(reduction_kind), root.value(), comm_,
+      AsHipStream(stream))));
+  if (!IsInsideRcclGroupLaunch()) {
+    ABSL_RETURN_IF_ERROR(PollUntilDone());
+  }
+  return absl::OkStatus();
+}
+
 absl::Status RcclCommunicator::LaunchReduceScatter(
     se::DeviceAddressBase send_buffer, se::DeviceAddressBase recv_buffer,
     PrimitiveType dtype, size_t count, ReductionKind reduction_kind,
-    const Executor& executor) {
+    const Executor& executor, bool is_rma) {
   if (cancel_->IsCancelled()) {
     return absl::FailedPreconditionError("RcclCommunicator aborted");
   }
@@ -385,7 +418,7 @@ absl::Status RcclCommunicator::LaunchReduceScatter(
 
 absl::Status RcclCommunicator::LaunchAllGather(
     se::DeviceAddressBase send_buffer, se::DeviceAddressBase recv_buffer,
-    PrimitiveType dtype, size_t count, const Executor& executor) {
+    PrimitiveType dtype, size_t count, const Executor& executor, bool is_rma) {
   if (cancel_->IsCancelled()) {
     return absl::FailedPreconditionError("RcclCommunicator aborted");
   }
@@ -416,7 +449,7 @@ absl::Status RcclCommunicator::LaunchAllGather(
 absl::Status RcclCommunicator::LaunchAllToAll(
     absl::InlinedVector<se::DeviceAddressBase, 4> send_buffers,
     absl::InlinedVector<se::DeviceAddressBase, 4> recv_buffers,
-    PrimitiveType dtype, size_t count, const Executor& executor) {
+    PrimitiveType dtype, size_t count, const Executor& executor, bool is_rma) {
   if (cancel_->IsCancelled()) {
     return absl::FailedPreconditionError("RcclCommunicator aborted");
   }
@@ -587,7 +620,8 @@ absl::Status RcclCommunicator::LaunchRecv(se::DeviceAddressBase recv_buffer,
 }
 
 absl::StatusOr<std::unique_ptr<SymmetricMemory>>
-RcclCommunicator::CreateSymmetricMemory(se::DeviceAddressBase addr) {
+RcclCommunicator::CreateSymmetricMemory(se::DeviceAddressBase addr,
+                                        bool symmetric_window) {
   return RcclSymmetricMemory::Create(comm_, addr);
 }
 

@@ -73,7 +73,7 @@ namespace triton_fusion {
 /*static*/ absl::StatusOr<FusionContext> FusionContext::FromDotOperand(
     const HloInstruction& dot, const int operand_number) {
   ABSL_ASSIGN_OR_RETURN(int non_contracting_dimension_index,
-                   NonContractingDimensionIndex(dot, operand_number));
+                        NonContractingDimensionIndex(dot, operand_number));
   int splittable_dimension_index = kNoDimensionIndex;
   // LHS non-contracting dimension can be split if batch is absent.
   if (operand_number == 0 &&
@@ -201,7 +201,7 @@ absl::StatusOr<std::optional<int64_t>> GetBlockSize(
 
   if (!ShapeUtil::IsScalar(scale)) {
     ABSL_ASSIGN_OR_RETURN(int dim_idx,
-                     ContractingDimensionIndex(dot, operand_number));
+                          ContractingDimensionIndex(dot, operand_number));
     return input.dimensions(dim_idx) / scale.dimensions(dim_idx);
   }
   return std::nullopt;
@@ -250,39 +250,14 @@ absl::StatusOr<TritonFusionAnalysis> TritonFusionAnalysis::Execute(
   return analysis;
 }
 
-bool TritonFusionAnalysis::IsBatchDimMinorForInt4Parameter(
-    const HloInstruction& dot, Scope scope) const {
-  CHECK(scope == Scope::LHS || scope == Scope::RHS);
-  const auto& dims = dot.dot_dimension_numbers();
-  const auto& batch_dims = (scope == Scope::LHS) ? dims.lhs_batch_dimensions()
-                                                 : dims.rhs_batch_dimensions();
-
-  if (batch_dims.empty()) return true;
-
-  int32_t batch_dim = batch_dims.Get(0);
-  CHECK_EQ(batch_dims.size(), 1);
-  const auto& params = parameters_.at(scope);
-  for (const auto& param : params) {
-    if (param->shape().element_type() != S4) continue;
-
-    const auto* strides = IterSpec(scope, param, batch_dim);
-    if (strides == nullptr) continue;
-    // The hacky way to check if the batch dimension is minor.
-    // It also covers the case when the batch dimension is second to last but
-    // the minor dimension is equal to 1.
-    if (strides->front().stride == 1) return false;
-  }
-  return true;
-}
-
 absl::Status TritonFusionAnalysis::ExecuteForDotFusion(
     const HloInstruction& dot) {
   is_scaled_dot_ = dot.opcode() == HloOpcode::kScaledDot;
   if (is_scaled_dot_) {
     ABSL_ASSIGN_OR_RETURN(lhs_scale_block_size_,
-                     triton_fusion::GetBlockSize(dot, Scope::LHS));
+                          triton_fusion::GetBlockSize(dot, Scope::LHS));
     ABSL_ASSIGN_OR_RETURN(rhs_scale_block_size_,
-                     triton_fusion::GetBlockSize(dot, Scope::RHS));
+                          triton_fusion::GetBlockSize(dot, Scope::RHS));
   }
 
   DotRequirements lhs_requirements(kNoSplitRequirement);
@@ -302,7 +277,7 @@ absl::Status TritonFusionAnalysis::ExecuteForDotFusion(
       }
     }
     ABSL_ASSIGN_OR_RETURN(auto context,
-                     FusionContext::FromDotOperand(dot, operand_number));
+                          FusionContext::FromDotOperand(dot, operand_number));
     ABSL_RETURN_IF_ERROR(context.PropagateDimensionOrdersToParameters(
         *dot.operand(operand_number), parameters_[scope], iter_specs_[scope]));
     if (scope == Scope::LHS) {

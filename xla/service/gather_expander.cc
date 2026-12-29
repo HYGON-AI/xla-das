@@ -17,15 +17,23 @@ limitations under the License.
 
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <utility>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/no_destructor.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/hlo/pass/hlo_pass_context.h"
+#include "xla/hlo/pass/hlo_pass_interface.h"
+#include "xla/hlo/pass/hlo_pass_options.h"
+#include "xla/hlo/pass/hlo_pass_registry.h"
 #include "xla/literal_util.h"
 #include "xla/service/gather_scatter_utils.h"
 #include "xla/service/hlo_creation_utils.h"
@@ -183,7 +191,8 @@ absl::StatusOr<std::vector<HloInstruction*>> GatherLoopBody(
         MakeDynamicSliceHlo(start_indices, index_into_start_indices,
                             {1, index_vector_size}));
 
-    ABSL_ASSIGN_OR_RETURN(index_vector, ElideDegenerateDims(index_vector_2d, {0}));
+    ABSL_ASSIGN_OR_RETURN(index_vector,
+                          ElideDegenerateDims(index_vector_2d, {0}));
   }
 
   ABSL_ASSIGN_OR_RETURN(
@@ -195,12 +204,13 @@ absl::StatusOr<std::vector<HloInstruction*>> GatherLoopBody(
           dim_numbers.operand_batching_dims(), index_vector, induction_var));
 
   ABSL_ASSIGN_OR_RETURN(HloInstruction * gathered_slice,
-                   MakeDynamicSliceHlo(operand, gathered_slice_start,
-                                       gather.gather_slice_sizes()));
+                        MakeDynamicSliceHlo(operand, gathered_slice_start,
+                                            gather.gather_slice_sizes()));
 
-  ABSL_ASSIGN_OR_RETURN(HloInstruction* const gathered_slice_with_dims_collapsed,
-                   ElideDegenerateDims(gathered_slice,
-                                       GetDegeneratedSliceDims(dim_numbers)));
+  ABSL_ASSIGN_OR_RETURN(
+      HloInstruction* const gathered_slice_with_dims_collapsed,
+      ElideDegenerateDims(gathered_slice,
+                          GetDegeneratedSliceDims(dim_numbers)));
 
   ABSL_ASSIGN_OR_RETURN(
       HloInstruction* const gathered_slice_for_update,
@@ -335,8 +345,8 @@ absl::StatusOr<HloInstruction*> GatherExpander::ExpandInstruction(
         GetDegeneratedSliceDims(gather_instr->gather_dimension_numbers()),
         gather_instr->operand(0)->shape());
     ABSL_ASSIGN_OR_RETURN(HloInstruction * broadcast_operand,
-                     MakeReshapeHlo(broadcast_operand_shape,
-                                    gather_instr->mutable_operand(0)));
+                          MakeReshapeHlo(broadcast_operand_shape,
+                                         gather_instr->mutable_operand(0)));
     gather_instr->SetupDerivedInstruction(broadcast_operand);
     HloInstruction* broadcast =
         MakeBroadcastHlo(broadcast_operand,
@@ -386,7 +396,7 @@ absl::StatusOr<HloInstruction*> GatherExpander::ExpandInstruction(
           gather_instr->metadata());
 
   ABSL_ASSIGN_OR_RETURN(std::vector<HloInstruction*> gather_loop_result,
-                   gather_loop_result_or_error);
+                        gather_loop_result_or_error);
 
   HloInstruction* accumulator_result = gather_loop_result.back();
 
@@ -410,5 +420,31 @@ bool GatherExpander::InstructionMatchesPattern(HloInstruction* inst) {
          (mode_ == kEliminateAllGathers || GatherLoopTripCount(inst) == 1 ||
           GatherIsBroadcast(inst));
 }
+
+namespace {
+
+class GatherExpanderFactory : public HloPassFactory {
+ public:
+  absl::string_view name() const override { return "gather_expander"; }
+
+  absl::StatusOr<std::unique_ptr<HloPassInterface>> Create(
+      const HloPassContext&, const HloPassOptions& options) const override {
+    static const absl::NoDestructor<
+        absl::flat_hash_map<absl::string_view, GatherExpander::Mode>>
+        kModes({
+            {"eliminate_all_gathers", GatherExpander::kEliminateAllGathers},
+            {"eliminate_simple_gathers",
+             GatherExpander::kEliminateSimpleGathers},
+        });
+    ABSL_ASSIGN_OR_RETURN(GatherExpander::Mode mode,
+                          options.GetEnum("mode", *kModes));
+    return std::make_unique<GatherExpander>(mode);
+  }
+};
+
+const HloPassFactory* const kGatherExpanderRegistration =
+    RegisterHloPassFactory<GatherExpanderFactory>();
+
+}  // namespace
 
 }  // namespace xla

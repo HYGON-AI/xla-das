@@ -13,14 +13,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
@@ -68,7 +69,6 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::StatusIs;
-using ::testing::AnyOf;
 using ::testing::HasSubstr;
 using ::testing::Not;
 using ::xla::ifrt::test_util::AssertPerShardData;
@@ -81,7 +81,7 @@ class IfrtIrLoadedExecutableTest
   absl::StatusOr<bool> IsUsingTpuV4() {
     ABSL_ASSIGN_OR_RETURN(DeviceListRef devices, PickDevices(1));
     ABSL_ASSIGN_OR_RETURN(std::shared_ptr<Topology> topology,
-                     client_->GetTopologyForDevices(devices));
+                          client_->GetTopologyForDevices(devices));
     return topology->DeviceDescriptions().front()->device_kind() == "TPU v4";
   }
 
@@ -484,7 +484,7 @@ module {
   func.func @main(%arg0: !array {ifrt.donated}) -> !array
       attributes {ifrt.function} {
     %0, %ctrl_0 = ifrt.Call @add_one(%arg0) on devices [0,1]
-        {io_aliases=[array<i32: 0, 0>]} : (!array) -> !array
+        <io_aliases=[array<i32: 0, 0>]> : (!array) -> !array
     return %0 : !array
   }
 
@@ -531,7 +531,7 @@ module {
   func.func @main(%arg0: !array {ifrt.donated}) -> !array
       attributes {ifrt.function} {
     %0, %ctrl_0 = ifrt.Call @add_one(%arg0) on devices [0,1]
-        {io_aliases=[array<i32: 0, 0>]} : (!array) -> !array
+        <io_aliases=[array<i32: 0, 0>]> : (!array) -> !array
     return %0 : !array
   }
 
@@ -576,7 +576,7 @@ TEST_F(IfrtIrLoadedExecutableTest, AliasingCopyArrays) {
 module {
   func.func @main(%arg0: !array0) -> !array0
       attributes {ifrt.function} {
-    %0, %ctrl_0 = ifrt.CopyArrays(%arg0) {reuse=true} : (!array0) -> !array0
+    %0, %ctrl_0 = ifrt.CopyArrays(%arg0) <reuse=true> : (!array0) -> !array0
     return %0 : !array0
   }
 }
@@ -607,7 +607,7 @@ TEST_F(IfrtIrLoadedExecutableTest, CrashOnProgramExecWithDonatedAliasedInput) {
 module {
   func.func @main(%arg0: !array {ifrt.donated}, %arg1: !array)
       -> (!array, !array) attributes {ifrt.function} {
-    %0, %ctrl_0 = ifrt.CopyArrays(%arg0) {donated=true} : (!array) -> !array
+    %0, %ctrl_0 = ifrt.CopyArrays(%arg0) <donated=true> : (!array) -> !array
     %1, %ctrl_1 = ifrt.CopyArrays(%arg1) : (!array) -> !array
     return %0, %1 : !array, !array
   }
@@ -639,7 +639,7 @@ TEST_F(IfrtIrLoadedExecutableTest, CopyArraysOpDonationOverride) {
 module {
   func.func @main(%arg0: !array {ifrt.donated}) -> !array
       attributes {ifrt.function} {
-    %0, %ctrl_0 = ifrt.CopyArrays(%arg0) {donated=true} : (!array) -> !array
+    %0, %ctrl_0 = ifrt.CopyArrays(%arg0) <donated=true> : (!array) -> !array
     return %0 : !array
   }
 }
@@ -686,7 +686,7 @@ module {
     %0, %1, %ctrl_0 = ifrt.RemapArrays(%arg0)
       mappings=[#ifrt.array_mapping<0, 0, [#ifrt.mapping<[0:1:1] to [0:1:1]>]>,
                 #ifrt.array_mapping<0, 1, [#ifrt.mapping<[1:2:1] to [0:1:1]>]>]
-      {donated=true}
+      <donated=true>
       : (!array) -> (!array0, !array1)
     return %0, %1 : !array0, !array1
   }
@@ -746,7 +746,7 @@ module {
     %0, %ctrl_0 = ifrt.RemapArrays(%arg0, %arg1)
       mappings=[#ifrt.array_mapping<0, 0, [#ifrt.mapping<[0:1:1] to [0:1:1]>]>,
                 #ifrt.array_mapping<1, 0, [#ifrt.mapping<[0:1:1] to [1:2:1]>]>]
-      {donated=true}
+      <donated=true>
       : (!array0, !array1) -> (!array)
     return %0 : !array
   }
@@ -800,7 +800,7 @@ module {
     %0, %ctrl_0 = ifrt.Call @add_one(%arg0) on devices [0,1]
         : (!array) -> !array
     %1, %ctrl_1 = ifrt.Call @add_one(%0) on devices [0,1]
-        {io_aliases=[array<i32: 0, 0>]} : (!array) -> !array
+        <io_aliases=[array<i32: 0, 0>]> : (!array) -> !array
     return %1 : !array
   }
 
@@ -1012,14 +1012,14 @@ module {
   func.func @main(%arg0: !input) -> (!array0) attributes {ifrt.function} {
     %out, %ctrl = ifrt.Call @generate_data(%arg0) on devices [0]
       : (!input) -> !array0
-    %out_0, %ctrl_1 = ifrt.CopyArrays(%out) {donated=true}
+    %out_0, %ctrl_1 = ifrt.CopyArrays(%out) <donated=true>
       : (!array0) -> !array1
     %out_2, %ctrl_3 = ifrt.Call @identity(%out_0) on devices [1]
-      {io_aliases = [array<i32: 0, 0>]} : (!array1) -> !array1
-    %out_4, %ctrl_5 = ifrt.CopyArrays(%out_2) {donated=true}
+      <io_aliases = [array<i32: 0, 0>]> : (!array1) -> !array1
+    %out_4, %ctrl_5 = ifrt.CopyArrays(%out_2) <donated=true>
       : (!array1) -> !array0
     %out_6, %ctrl_7 = ifrt.Call @identity(%out_4) on devices [0]
-      {io_aliases = [array<i32: 0, 0>]} : (!array0) -> !array0
+      <io_aliases = [array<i32: 0, 0>]> : (!array0) -> !array0
     return %out_6 : !array0
   }
 
@@ -1501,11 +1501,8 @@ module {
 }
 
 TEST_F(IfrtIrLoadedExecutableTest, UsingPartiallyDonatedArgThrowsError) {
-  if (client_->platform_id() != xla::TpuId()) {
-    GTEST_SKIP() << "Test CHECK fails in pjrt_stream_executor_client.h.";
-  }
-  // Verifies that an error is thrown if a shard of an array is first aliased
-  // and then donated, followed by usage of the initial array is used.
+  // Verifies that compilation fails if a shard of an array is first aliased
+  // and then donated, followed by usage of the initial array.
   std::string source = R"mlir(
 !array = !ifrt.array<tensor<2x2xi32>,
                       #ifrt.sharding_param<2x1 to [0] on 2>, [0,1]>
@@ -1518,7 +1515,7 @@ module {
       mappings=[#ifrt.array_mapping<0, 0, [#ifrt.mapping<[0:1:1] to [0:1:1]>]>]
       : (!array) -> !array0
     %2, %ctrl_2 = ifrt.Call @add_two(%0) on devices [0]
-      {io_aliases = [array<i32: 0, 0>]} : (!array0) -> !array0
+      <io_aliases = [array<i32: 0, 0>]> : (!array0) -> !array0
     %3, %ctrl_3 = ifrt.Call @add_one(%arg0) on devices [0,1]
         : (!array) -> !array
     return %3 : !array
@@ -1539,36 +1536,9 @@ module {
   )mlir";
 
   ASSERT_OK_AND_ASSIGN(DeviceListRef devices, PickDevices(2));
-  ASSERT_OK_AND_ASSIGN(auto ifrt_ir_executable,
-                       CompileProgram(source, devices));
-
-  std::vector<int> data_shard0 = {0, 1};
-  std::vector<int> data_shard1 = {2, 3};
-  Shape shard_shape({1, 2});
-  ASSERT_OK_AND_ASSIGN(
-      ArrayRef input,
-      CreateArray({data_shard0.data(), data_shard1.data()}, Shape({2, 2}),
-                  shard_shape, DType(DType::kS32), devices));
-
-  ASSERT_OK_AND_ASSIGN(
-      LoadedExecutable::ExecuteResult result,
-      ifrt_ir_executable->Execute(absl::MakeSpan(&input, 1),
-                                  ExecuteOptionsWithFillStatus(), devices));
-  EXPECT_THAT(
-      result.status.Await(),
-      AnyOf(StatusIs(
-                absl::StatusCode::kInvalidArgument,
-                HasSubstr("Invalid buffer passed to Execute() as argument 0")),
-            StatusIs(absl::StatusCode::kInvalidArgument,
-                     HasSubstr("donates or deletes twice an array"))));
-  ASSERT_EQ(result.outputs.size(), 1);
-  EXPECT_THAT(
-      result.outputs[0]->GetReadyFuture().Await(),
-      AnyOf(StatusIs(
-                absl::StatusCode::kInvalidArgument,
-                HasSubstr("Invalid buffer passed to Execute() as argument 0")),
-            StatusIs(absl::StatusCode::kInvalidArgument,
-                     HasSubstr("donates or deletes twice an array"))));
+  EXPECT_THAT(CompileProgram(source, devices),
+              StatusIs(absl::StatusCode::kUnknown,
+                       HasSubstr("input #0 of @add_one was already donated")));
 }
 
 TEST_F(IfrtIrLoadedExecutableTest, DonatingTwiceAliasedBufferThrowsError) {
@@ -1587,7 +1557,7 @@ module {
       mappings=[#ifrt.array_mapping<0, 0, [#ifrt.mapping<[0:1:1] to [0:1:1]>]>]
       : (!array) -> !array0
     %2, %3, %ctrl_2 = ifrt.Call @callee(%0, %1) on devices [0]
-      {io_aliases = [array<i32: 0, 0>, array<i32: 1, 1>]}
+      <io_aliases = [array<i32: 0, 0>, array<i32: 1, 1>]>
       : (!array0, !array0) -> (!array0, !array0)
     return %2, %3 : !array0, !array0
   }
@@ -1602,46 +1572,11 @@ module {
   )mlir";
 
   ASSERT_OK_AND_ASSIGN(DeviceListRef devices, PickDevices(2));
-  ASSERT_OK_AND_ASSIGN(auto ifrt_ir_executable,
-                       CompileProgram(source, devices));
-
-  std::vector<int> data_shard0 = {0, 1};
-  std::vector<int> data_shard1 = {2, 3};
-  Shape shard_shape({1, 2});
-  ASSERT_OK_AND_ASSIGN(
-      ArrayRef input,
-      CreateArray({data_shard0.data(), data_shard1.data()}, Shape({2, 2}),
-                  shard_shape, DType(DType::kS32), devices));
-
-  ASSERT_OK_AND_ASSIGN(
-      LoadedExecutable::ExecuteResult result,
-      ifrt_ir_executable->Execute(absl::MakeSpan(&input, 1),
-                                  ExecuteOptionsWithFillStatus(), devices));
   EXPECT_THAT(
-      result.status.Await(),
-      AnyOf(
-          StatusIs(absl::StatusCode::kInvalidArgument,
-                   HasSubstr(
-                       "Attempt to donate the same buffer twice in Execute()")),
-          StatusIs(absl::StatusCode::kInvalidArgument,
-                   HasSubstr("donates or deletes twice an array")),
-          StatusIs(
-              absl::StatusCode::kNotFound,
-              HasSubstr(
-                  "The buffer was likely previously donated or deleted"))));
-  ASSERT_EQ(result.outputs.size(), 2);
-  EXPECT_THAT(
-      result.outputs[0]->GetReadyFuture().Await(),
-      AnyOf(
-          StatusIs(absl::StatusCode::kInvalidArgument,
-                   HasSubstr(
-                       "Attempt to donate the same buffer twice in Execute()")),
-          StatusIs(absl::StatusCode::kInvalidArgument,
-                   HasSubstr("donates or deletes twice an array")),
-          StatusIs(
-              absl::StatusCode::kNotFound,
-              HasSubstr(
-                  "The buffer was likely previously donated or deleted"))));
+      CompileProgram(source, devices),
+      StatusIs(
+          absl::StatusCode::kUnknown,
+          HasSubstr("input #1 of @callee was already donated or aliased")));
 }
 
 TEST_F(IfrtIrLoadedExecutableTest, RemapFromTwoToOneArray) {
@@ -1658,7 +1593,7 @@ module {
     %0, %ctrl_0 = ifrt.RemapArrays(%arg0, %arg1)
       mappings=[#ifrt.array_mapping<0, 0, [#ifrt.mapping<[0:1:1] to [0:1:1]>]>,
                 #ifrt.array_mapping<1, 0, [#ifrt.mapping<[0:1:1] to [1:2:1]>]>]
-      {donated=true} : (!array0, !array1) -> (!array2)
+      <donated=true> : (!array0, !array1) -> (!array2)
     return %0 : !array2
   }
 }
@@ -1709,7 +1644,7 @@ module {
   func.func @main(%arg0: !array0 {ifrt.donated}) -> !array1
       attributes {ifrt.function} {
     %0, %ctrl_0 = ifrt.BitcastArrays(%arg0)
-      {donated=true} : (!array0) -> !array1
+      <donated=true> : (!array0) -> !array1
     return %0 : !array1
   }
 }
@@ -1745,7 +1680,7 @@ module {
   func.func @main(%arg0: !array0 {ifrt.donated}) -> !array1
       attributes {ifrt.function} {
     %0, %ctrl_0 = ifrt.BitcastArrays(%arg0)
-      {donated=true} : (!array0) -> !array1
+      <donated=true> : (!array0) -> !array1
     return %0 : !array1
   }
 }
@@ -1788,7 +1723,7 @@ module {
   func.func @main(%arg0: !array0 {ifrt.donated}, %arg1: !array1 {ifrt.donated})
       -> (!array2, !array3) attributes {ifrt.function} {
     %0, %1, %ctrl_0 = ifrt.BitcastArrays(%arg0, %arg1)
-      {donated=true} : (!array0, !array1) -> (!array2, !array3)
+      <donated=true> : (!array0, !array1) -> (!array2, !array3)
     return %0, %1 : !array2, !array3
   }
 }
@@ -1849,9 +1784,9 @@ module {
   func.func @main(%arg0: !array0 {ifrt.donated}) -> !array0
       attributes {ifrt.function} {
     %0, %ctrl_0 = ifrt.BitcastArrays(%arg0)
-      {donated=true} : (!array0) -> !array1
+      <donated=true> : (!array0) -> !array1
     %1, %ctrl_1 = ifrt.Call @add_one(%0) on devices [0,1] : (!array1) -> !array1
-    %2, %ctrl_2 = ifrt.BitcastArrays(%1) {donated=true} : (!array1) -> !array0
+    %2, %ctrl_2 = ifrt.BitcastArrays(%1) <donated=true> : (!array1) -> !array0
     return %2 : !array0
   }
 
@@ -1909,7 +1844,7 @@ module @auto_layout {
       on devices [0, 1, 2, 3] : (!array) -> !array
     return %out_0, %out_0, %out_1, %arg1 : !array, !array, !array, !array
   }
-  module @transpose attributes {sym_visibility = "private"} {
+  module @transpose <sym_visibility = "private"> {
     func.func @main(%arg0: tensor<2x2xi32> {mhlo.layout_mode = "auto"})
         -> (tensor<2x2xi32> {mhlo.layout_mode = "auto"}) {
       %0 = stablehlo.transpose %arg0, dims = [1, 0]
@@ -1917,7 +1852,7 @@ module @auto_layout {
       return %0 : tensor<2x2xi32>
     }
   }
-  module @transpose_w_custom_layout attributes {sym_visibility = "private"} {
+  module @transpose_w_custom_layout <sym_visibility = "private"> {
     func.func public @main(%arg0: tensor<2x2xi32>
         {mhlo.sharding = "{devices=[2,1,2]<=[4] last_tile_dim_replicate}"})
         -> (tensor<2x2xi32> {mhlo.layout_mode = "auto"}) {
@@ -1980,7 +1915,7 @@ module @custom_layout_copy_arrays {
     %out_1, %ctrl_1 = ifrt.CopyArrays(%arg0) : (!array) -> !array
     return %out_0, %out_1 : !array, !array
   }
-  module @transpose_w_custom_layout attributes {sym_visibility = "private"} {
+  module @transpose_w_custom_layout <sym_visibility = "private"> {
     func.func public @main(%arg0: tensor<2x2xi32>
         {mhlo.sharding = "{devices=[2,1,2]<=[4] last_tile_dim_replicate}"})
         -> (tensor<2x2xi32> {mhlo.layout_mode = "auto"}) {
@@ -2057,7 +1992,7 @@ module @custom_output_layout_copy_arrays {
     %out_1, %ctrl_1 = ifrt.CopyArrays(%out_0) : (!array) -> !array
     return %out_0, %out_1 : !array, !array
   }
-  module @transpose_w_custom_layout attributes {sym_visibility = "private"} {
+  module @transpose_w_custom_layout <sym_visibility = "private"> {
     func.func public @main(%arg0: tensor<2x2xi32>
         {mhlo.sharding = "{devices=[2,1,2]<=[4] last_tile_dim_replicate}"})
         -> (tensor<2x2xi32> {mhlo.layout_mode = "auto"}) {
@@ -2120,7 +2055,7 @@ module {
   func.func @main(%arg0: !array {ifrt.donated}) -> !array
       attributes {ifrt.function} {
     %0, %ctrl_0 = ifrt.Call @add_one(%arg0) on devices [0,1]
-        {io_aliases=[array<i32: 0, 0>]} : (!array) -> !array
+        <io_aliases=[array<i32: 0, 0>]> : (!array) -> !array
     return %0 : !array
   }
 
@@ -2183,14 +2118,14 @@ module {
   func.func @main(%arg0: !input) -> (!array0) attributes {ifrt.function} {
     %out, %ctrl = ifrt.Call @generate_data(%arg0) on devices [0]
       : (!input) -> !array0
-    %out_0, %ctrl_1 = ifrt.CopyArrays(%out) {donated=true}
+    %out_0, %ctrl_1 = ifrt.CopyArrays(%out) <donated=true>
       : (!array0) -> !array1
     %out_2, %ctrl_3 = ifrt.Call @identity(%out_0) on devices [1]
-      {io_aliases = [array<i32: 0, 0>]} : (!array1) -> !array1
-    %out_4, %ctrl_5 = ifrt.CopyArrays(%out_2) {donated=true}
+      <io_aliases = [array<i32: 0, 0>]> : (!array1) -> !array1
+    %out_4, %ctrl_5 = ifrt.CopyArrays(%out_2) <donated=true>
       : (!array1) -> !array0
     %out_6, %ctrl_7 = ifrt.Call @identity(%out_4) on devices [0]
-      {io_aliases = [array<i32: 0, 0>]} : (!array0) -> !array0
+      <io_aliases = [array<i32: 0, 0>]> : (!array0) -> !array0
     return %out_6 : !array0
   }
 
@@ -2335,13 +2270,13 @@ module {
     %0, %ctrl_0 = ifrt.Call @generate(%arg0) on devices [0]
         : (!array0) -> (!array1)
     %2, %3, %ctrl_1 = ifrt.Call @wait_4sec_and_add(%arg0, %0) on devices [0]
-        {io_aliases = [array<i32: 1, 1>]}
+        <io_aliases = [array<i32: 1, 1>]>
         : (!array0, !array1) -> (!array0, !array1)
     %4, %5, %ctrl_2 = ifrt.Call @wait_4sec_and_add(%2, %3) on devices [0]
-        {io_aliases = [array<i32: 1, 1>]}
+        <io_aliases = [array<i32: 1, 1>]>
         : (!array0, !array1) -> (!array0, !array1)
     %6, %7, %ctrl_3 = ifrt.Call @wait_4sec_and_add(%4, %5) on devices [0]
-        {io_aliases = [array<i32: 1, 1>]}
+        <io_aliases = [array<i32: 1, 1>]>
         : (!array0, !array1) -> (!array0, !array1)
     return %6, %7 : !array0, !array1
   }

@@ -15,16 +15,20 @@ limitations under the License.
 
 #include "xla/client/executable_build_options.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "google/protobuf/message_lite.h"
+#include "tsl/platform/protobuf.h"
 #include "xla/pjrt/proto/compile_options.pb.h"
 #include "xla/service/compilation_environments.h"
 #include "xla/service/device_assignment.h"
@@ -38,11 +42,11 @@ limitations under the License.
 #include "xla/tsl/util/proto/proto_matchers.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/protobuf.h"
 
 namespace xla {
 namespace {
 
+using ::testing::HasSubstr;
 using ::tsl::proto_testing::EqualsProto;
 
 // In order to use TestCompilationEnvironment* with CompilationEnvironments, we
@@ -146,6 +150,18 @@ TEST(ExecutableBuildOptionsTest, GpuTopologyOption) {
                        ExecutableBuildOptionsFromProto(proto));
   ASSERT_TRUE(options_from_proto.gpu_topology().has_value());
   EXPECT_EQ(*options_from_proto.gpu_topology(), topology);
+}
+
+TEST(ExecutableBuildOptionsTest, InvalidDeviceOrdinal) {
+  for (int64_t bad_ordinal :
+       {int64_t{-2},
+        static_cast<int64_t>(std::numeric_limits<int>::max()) + 1}) {
+    ExecutableBuildOptionsProto p;
+    p.set_device_ordinal(bad_ordinal);
+    EXPECT_THAT(ExecutableBuildOptionsFromProto(p),
+                ::absl_testing::StatusIs(absl::StatusCode::kInvalidArgument,
+                                         HasSubstr("device_ordinal")));
+  }
 }
 
 }  // namespace

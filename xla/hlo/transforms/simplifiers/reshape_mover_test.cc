@@ -15,17 +15,20 @@ limitations under the License.
 
 #include "xla/hlo/transforms/simplifiers/reshape_mover.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <memory>
 #include <string>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/status_matchers.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/pass/hlo_pass_fix.h"
+#include "xla/hlo/testlib/filecheck.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/hlo/testlib/pattern_matcher_gmock.h"
 #include "xla/hlo/transforms/simplifiers/algebraic_simplifier.h"
@@ -39,13 +42,22 @@ namespace {
 
 namespace m = xla::match;
 
+using ::absl_testing::IsOkAndHolds;
+
 class ReshapeMoverTest : public HloHardwareIndependentTestBase {
  protected:
+  static ReshapeMoverOptions KeepRearrangeBeforeWideningConvertOptions() {
+    ReshapeMoverOptions options;
+    options.keep_rearrange_before_widening_convert = true;
+    return options;
+  }
+
   // ReshapeMover relies on algsimp for cleanup.
   absl::Status RunPass(HloModule* module, bool change_expected,
                        ReshapeMoverOptions options = ReshapeMoverOptions{},
                        bool run_algsimp = false) {
-    ABSL_ASSIGN_OR_RETURN(bool changed, RunHloPass(ReshapeMover(options), module));
+    ABSL_ASSIGN_OR_RETURN(bool changed,
+                          RunHloPass(ReshapeMover(options), module));
     SCOPED_TRACE(module->ToString());
     EXPECT_EQ(changed, change_expected);
     TF_EXPECT_OK(RunHloPass(HloVerifier(HloVerifierOpts()), module).status());
@@ -435,6 +447,475 @@ TEST_F(ReshapeMoverTest, ShardingConsistencyPreservation) {
   TF_ASSERT_OK(RunPass(m.get(), /*change_expected=*/true));
   auto elementwise_op = FindInstruction(m.get(), HloOpcode::kMultiply);
   EXPECT_FALSE(elementwise_op->has_sharding());
+}
+
+TEST_F(ReshapeMoverTest, InspectionDoesNotCrossCallBoundaries) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    callee {
+      p = f32[1,8,1,7] parameter(0)
+      ROOT r = f32[8,7] reshape(p)
+    }
+
+    ENTRY test {
+      p0 = f32[1,8,1,7] parameter(0)
+      p1 = f32[1,8,1,7] parameter(1)
+      r0 = f32[8,7] reshape(p0)
+      call0 = f32[8,7] call(p1), to_apply=callee
+      ROOT add = f32[8,7] add(r0, call0)
+    }
+  )";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover().Run(module.get()), IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest, SinkingDoesNotCrossCallBoundaries) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %callee (
+    // CHECK-DAG: %[[p0:.+]] = f32[1,8,1,7]{{.*}} parameter(0)
+    // CHECK-DAG: %[[p1:.+]] = f32[1,8,1,7]{{.*}} parameter(1)
+    // CHECK: %[[add:.+]] = f32[1,8,1,7]{{.*}} add(%[[p0]], %[[p1]])
+    // CHECK: ROOT %[[r:.+]] = f32[8,7]{{.*}} reshape(%[[add]])
+    callee {
+      p0 = f32[1,8,1,7] parameter(0)
+      p1 = f32[1,8,1,7] parameter(1)
+      r0 = f32[8,7] reshape(p0)
+      r1 = f32[8,7] reshape(p1)
+      ROOT add = f32[8,7] add(r0, r1)
+    }
+
+    // CHECK-LABEL: ENTRY %test (
+    // CHECK-DAG: %[[p0:.+]] = f32[1,8,1,7]{{.*}} parameter(0)
+    // CHECK-DAG: %[[p1:.+]] = f32[1,8,1,7]{{.*}} parameter(1)
+    // CHECK: ROOT %[[call:.+]] = f32[8,7]{{.*}} call(%[[p0]], %[[p1]]), to_apply=%callee
+    ENTRY test {
+      p0 = f32[1,8,1,7] parameter(0)
+      p1 = f32[1,8,1,7] parameter(1)
+      ROOT call = f32[8,7] call(p0, p1), to_apply=callee
+    }
+  )";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover().Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(ReshapeMoverTest, SinkingDoesNotCrossCallBoundariesFromCaller) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    callee {
+      p0 = f32[8,7] parameter(0)
+      ROOT negate = f32[8,7] negate(p0)
+    }
+
+    ENTRY test {
+      p0 = f32[1,8,1,7] parameter(0)
+      r0 = f32[8,7] reshape(p0)
+      ROOT call = f32[8,7] call(r0), to_apply=callee
+    }
+  )";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover().Run(module.get()), IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest, DoesNotTargetCallOps) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    callee {
+      p0 = f32[8,7] parameter(0)
+      p1 = f32[8,7] parameter(1)
+      ROOT add = f32[8,7] add(p0, p1)
+    }
+
+    ENTRY test {
+      p0 = f32[1,8,1,7] parameter(0)
+      p1 = f32[1,8,1,7] parameter(1)
+      r0 = f32[8,7] reshape(p0)
+      r1 = f32[8,7] reshape(p1)
+      ROOT call = f32[8,7] call(r0, r1), to_apply=callee
+    }
+  )";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover().Run(module.get()), IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest,
+       SinkNonTrivialReshapeAndTransposeAcrossWideningConvertByDefault) {
+  const std::string reshape_hlo = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024,6144] parameter(0)
+      r0 = bf16[1,1024,4,6144] reshape(p0)
+      ROOT c0 = f32[1,1024,4,6144] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto reshape_module,
+                       ParseAndReturnVerifiedModule(reshape_hlo));
+  EXPECT_THAT(ReshapeMover().Run(reshape_module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(reshape_module->entry_computation()->root_instruction(),
+              GmockMatch(m::Reshape(m::Convert(m::Parameter(0)))));
+
+  const std::string transpose_hlo = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024] parameter(0)
+      t0 = bf16[1024,4] transpose(p0), dimensions={1,0}
+      ROOT c0 = f32[1024,4] convert(t0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto transpose_module,
+                       ParseAndReturnVerifiedModule(transpose_hlo));
+  ASSERT_OK(RunPass(transpose_module.get(), /*change_expected=*/true,
+                    ReshapeMoverOptions{}, /*run_algsimp=*/true));
+  EXPECT_THAT(transpose_module->entry_computation()->root_instruction(),
+              GmockMatch(m::Transpose(m::Convert(m::Parameter(0)))));
+}
+
+TEST_F(ReshapeMoverTest, DoNotSinkNonTrivialReshapeAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024,6144] parameter(0)
+      r0 = bf16[1,1024,4,6144] reshape(p0)
+      ROOT c0 = f32[1,1024,4,6144] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest, DoNotSinkTransposeAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024] parameter(0)
+      t0 = bf16[1024,4] transpose(p0), dimensions={1,0}
+      ROOT c0 = f32[1024,4] convert(t0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest, SinkSizeOneDimReshapeAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[1,1024,1,6144] parameter(0)
+      r0 = bf16[1024,6144] reshape(p0)
+      ROOT c0 = f32[1024,6144] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Reshape(m::Convert(m::Parameter(0)))));
+}
+
+TEST_F(ReshapeMoverTest, SinkSizeOneDimTransposeAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[1,1024,6144] parameter(0)
+      t0 = bf16[1024,1,6144] transpose(p0), dimensions={1,0,2}
+      ROOT c0 = f32[1024,1,6144] convert(t0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Transpose(
+                  m::Convert(m::Transpose(m::Transpose(m::Parameter(0)))))));
+}
+
+TEST_F(ReshapeMoverTest, SinkReshapeAcrossNarrowingConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = f32[4,1024] parameter(0)
+      r0 = f32[1024,4] reshape(p0)
+      ROOT c0 = bf16[1024,4] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Reshape(m::Convert(m::Parameter(0)))));
+}
+
+TEST_F(ReshapeMoverTest, SinkReshapeAcrossSameWidthConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = s32[4,1024] parameter(0)
+      r0 = s32[1024,4] reshape(p0)
+      ROOT c0 = f32[1024,4] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Reshape(m::Convert(m::Parameter(0)))));
+}
+
+TEST_F(ReshapeMoverTest, SinkReshapeUpToWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024] parameter(0)
+      r0 = bf16[1024,4] reshape(p0)
+      n0 = bf16[1024,4] negate(r0)
+      ROOT c0 = f32[1024,4] convert(n0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  ReshapeMover pass(KeepRearrangeBeforeWideningConvertOptions());
+  EXPECT_THAT(pass.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(pass.Run(module.get()), IsOkAndHolds(false));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Convert(m::Reshape(m::Negate(m::Parameter(0))))));
+}
+
+TEST_F(ReshapeMoverTest, SinkReshapeOfConvolutionAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      lhs = bf16[1024,256,1,1] parameter(0)
+      rhs = bf16[2,8,256,256] parameter(1)
+      conv = bf16[1024,2,8,256] convolution(lhs, rhs),
+          window={size=2x8 pad=1_1x7_7 rhs_reversal=1x1},
+          dim_labels=bf01_01io->b01f
+      r0 = bf16[2,1,1024,8,256] reshape(conv)
+      ROOT c0 = f32[2,1,1024,8,256] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Reshape(m::Convert(
+                  m::Convolution(m::Parameter(0), m::Parameter(1))))));
+}
+
+TEST_F(ReshapeMoverTest, SinkTransposeOfDotAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      lhs = bf16[4,128] parameter(0)
+      rhs = bf16[128,1024] parameter(1)
+      dot = bf16[4,1024] dot(lhs, rhs),
+          lhs_contracting_dims={1}, rhs_contracting_dims={0}
+      t0 = bf16[1024,4] transpose(dot), dimensions={1,0}
+      ROOT c0 = f32[1024,4] convert(t0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK(RunPass(module.get(), /*change_expected=*/true,
+                    KeepRearrangeBeforeWideningConvertOptions(),
+                    /*run_algsimp=*/true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Transpose(
+                  m::Convert(m::Dot(m::Parameter(0), m::Parameter(1))))));
+}
+
+TEST_F(ReshapeMoverTest,
+       SinkReshapeOfConvertedConvolutionAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      lhs = bf16[1024,256,1,1] parameter(0)
+      rhs = bf16[2,8,256,256] parameter(1)
+      conv = f32[1024,2,8,256] convolution(lhs, rhs),
+          window={size=2x8 pad=1_1x7_7 rhs_reversal=1x1},
+          dim_labels=bf01_01io->b01f
+      c_narrow = bf16[1024,2,8,256] convert(conv)
+      r0 = bf16[2,1,1024,8,256] reshape(c_narrow)
+      ROOT c_wide = f32[2,1,1024,8,256] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Reshape(m::Convert(m::Convert(
+                  m::Convolution(m::Parameter(0), m::Parameter(1)))))));
+}
+
+TEST_F(ReshapeMoverTest, DoNotSinkReshapeOfConvertedAddAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = f32[4,1024] parameter(0)
+      p1 = f32[4,1024] parameter(1)
+      a0 = f32[4,1024] add(p0, p1)
+      c_narrow = bf16[4,1024] convert(a0)
+      r0 = bf16[1024,4] reshape(c_narrow)
+      ROOT c_wide = f32[1024,4] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest, SinkReshapeAcrossWideningConvertIntoRearrangeUser) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024] parameter(0)
+      r0 = bf16[1024,4] reshape(p0)
+      c0 = f32[1024,4] convert(r0)
+      ROOT r1 = f32[4,1024] reshape(c0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK(RunPass(module.get(), /*change_expected=*/true,
+                    KeepRearrangeBeforeWideningConvertOptions(),
+                    /*run_algsimp=*/true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Convert(m::Parameter(0))));
+}
+
+TEST_F(ReshapeMoverTest,
+       SinkReshapeOfReducedPrecisionRaggedDotAcrossWideningConvert) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      lhs = bf16[2,4,128] parameter(0)
+      rhs = bf16[2,128,1024] parameter(1)
+      group_sizes = s32[2] parameter(2)
+      rdot = f32[2,4,1024] ragged-dot(lhs, rhs, group_sizes),
+          lhs_contracting_dims={2}, rhs_contracting_dims={1},
+          lhs_ragged_dims={1}, rhs_group_dims={0}
+      c_narrow = bf16[2,4,1024] convert(rdot)
+      rp = bf16[2,4,1024] reduce-precision(c_narrow),
+          exponent_bits=8, mantissa_bits=7
+      r0 = bf16[8,1024] reshape(rp)
+      ROOT c_wide = f32[8,1024] convert(r0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Reshape(m::Convert(m::ReducePrecision(
+                  m::Convert(m::Op().WithOpcode(HloOpcode::kRaggedDot)))))));
+}
+
+TEST_F(ReshapeMoverTest, DoNotSinkReshapeAcrossWideningConvertWithMixedUsers) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024] parameter(0)
+      p1 = f32[1024,4] parameter(1)
+      r0 = bf16[1024,4] reshape(p0)
+      c0 = f32[1024,4] convert(r0)
+      r1 = f32[4,1024] reshape(c0)
+      a0 = f32[1024,4] add(c0, p1)
+      ROOT out = (f32[4,1024], f32[1024,4]) tuple(r1, a0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest,
+       DoNotSinkReshapeAcrossRootWideningConvertWithRearrangeUser) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[4,1024] parameter(0)
+      r0 = bf16[1024,4] reshape(p0)
+      ROOT c0 = f32[1024,4] convert(r0)
+      r1 = f32[4,1024] reshape(c0)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest, DoNotSinkReshapeAcrossPredAndComplexWideningConverts) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = pred[4,1024] parameter(0)
+      r0 = pred[1024,4] reshape(p0)
+      c0 = f32[1024,4] convert(r0)
+      r1 = f32[4,1024] reshape(c0)
+      c1 = c64[4,1024] convert(r1)
+      ROOT out = (f32[1024,4], c64[4,1024]) tuple(c0, c1)
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(false));
+}
+
+TEST_F(ReshapeMoverTest, SinkReshapeAcrossWideningConvertIntoCustomCallUser) {
+  const std::string hlo_string = R"hlo(
+    HloModule test
+    ENTRY test {
+      p0 = bf16[512,2,8,256] parameter(0)
+      r0 = bf16[512,2,16,128] reshape(p0)
+      c0 = f32[512,2,16,128] convert(r0)
+      ROOT cc = f32[512,2,16,128] custom-call(c0), custom_call_target="foo"
+    }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  EXPECT_THAT(ReshapeMover(KeepRearrangeBeforeWideningConvertOptions())
+                  .Run(module.get()),
+              IsOkAndHolds(true));
+  EXPECT_THAT(
+      module->entry_computation()->root_instruction(),
+      GmockMatch(m::CustomCall(m::Reshape(m::Convert(m::Parameter(0))))));
 }
 
 }  // namespace

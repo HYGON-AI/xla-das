@@ -30,7 +30,9 @@ limitations under the License.
 #include <variant>
 #include <vector>
 
+#include "Eigen/Core"
 #include "absl/algorithm/container.h"
+#include "absl/base/attributes.h"
 #include "absl/base/casts.h"
 #include "absl/base/optimization.h"
 #include "absl/base/thread_annotations.h"
@@ -46,25 +48,31 @@ limitations under the License.
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+#include "third_party/cudnn_frontend/include/cudnn_frontend/backend/device_properties.h"
 #include "third_party/cudnn_frontend/include/cudnn_frontend/graph_interface.h"
 #include "third_party/cudnn_frontend/include/cudnn_frontend/graph_properties.h"
-#include "Eigen/Core"
 #include "third_party/gpus/cuda/include/cuda.h"
 #include "third_party/gpus/cuda/include/cuda_runtime_api.h"
 #include "third_party/gpus/cuda/include/driver_types.h"
+#include "tsl/platform/tensor_float_32_utils.h"
 #include "xla/backends/gpu/target_config/cudnn_device_props.h"
+#include "xla/status_macros.h"
 #include "xla/stream_executor/activate_context.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
+#include "xla/stream_executor/cuda/cuda_device_allocator.h"
 #include "xla/stream_executor/cuda/cuda_diagnostics.h"
 #include "xla/stream_executor/cuda/cuda_platform_id.h"
+#include "xla/stream_executor/cuda/cuda_status.h"
 #include "xla/stream_executor/cuda/cudnn_api_wrappers.h"
 #include "xla/stream_executor/cuda/cudnn_frontend_helpers.h"
 #include "xla/stream_executor/cuda/cudnn_sdpa_score_mod.h"
 #include "xla/stream_executor/data_type.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/dnn.h"
 #include "xla/stream_executor/engine_options.h"
 #include "xla/stream_executor/event_based_timer.h"
+#include "xla/stream_executor/gpu/scoped_activate_context.h"
 #include "xla/stream_executor/platform/initialize.h"
 #include "xla/stream_executor/plugin_registry.h"
 #include "xla/stream_executor/scratch_allocator.h"
@@ -75,7 +83,6 @@ limitations under the License.
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/protobuf/dnn.pb.h"
 #include "xla/tsl/util/env_var.h"
-#include "tsl/platform/tensor_float_32_utils.h"
 
 // clang-format off
 #include "third_party/gpus/cuda/include/library_types.h"
@@ -202,21 +209,46 @@ std::string CudnnStatusToString(cudnnStatus_t status) {
 
 // RAII wrapper for all calls to cuDNN with a cuDNN handle argument.
 //
-// See CudnnAccess::GetHandle() for details.
+// See CudnnAccess::GetHandle() and CudnnAccess::GetCompilationHandle() for
+// details.
 class CudnnHandle {
  public:
   // Takes ownership of the lock to access cuDNN using handle.
   CudnnHandle(StreamExecutor* executor, std::unique_ptr<absl::MutexLock> lock,
               cudnnHandle_t handle)
-      : context_(executor->Activate()),
+      : executor_(executor),
+        context_(executor->Activate()),
         lock_(std::move(lock)),
-        handle_(handle) {}
+        handle_(handle) {
+    // cuDNN v9 internally captures temporary CUDA graphs during heuristic
+    // queries and execution plan creation (e.g. via
+    // cudnnBackendGetMetadataFromGraph), which does not go through
+    // CudaStream::CaptureHandle. Defer VMM deallocations (which call
+    // cuCtxSynchronize()) while a cuDNN handle is active on this executor.
+    CudaDeviceAllocator::EnterStreamCapture(executor_);
+  }
+
+  CudnnHandle(CudnnHandle&& other) noexcept
+      : executor_(std::exchange(other.executor_, nullptr)),
+        context_(std::move(other.context_)),
+        lock_(std::move(other.lock_)),
+        handle_(other.handle_) {}
+
+  CudnnHandle& operator=(CudnnHandle&&) = delete;
+  CudnnHandle(const CudnnHandle&) = delete;
+  CudnnHandle& operator=(const CudnnHandle&) = delete;
+
+  ~CudnnHandle() {
+    lock_.reset();
+    CudaDeviceAllocator::ExitStreamCapture(executor_);
+  }
 
   // Returns cuDNN handle. To be passed directly to cuDNN APIs, don't keep
   // a copy.
   cudnnHandle_t handle() const { return handle_; }
 
  private:
+  StreamExecutor* executor_;
   std::unique_ptr<ActivateContext> context_;
   std::unique_ptr<absl::MutexLock> lock_;
   cudnnHandle_t handle_;  // Not owned.
@@ -249,6 +281,7 @@ class CudnnAccess {
   explicit CudnnAccess(cudnnHandle_t handle) : handle_(handle) {}
 
   absl::Status InitializeCompilationHandle() {
+    absl::MutexLock lock(compilation_mutex_);
     if (cudnnCreate(&compilation_handle_) != CUDNN_STATUS_SUCCESS) {
       return absl::InternalError(
           "Creation of compilation cudnn handle failed.");
@@ -257,11 +290,13 @@ class CudnnAccess {
   }
 
   ~CudnnAccess() {
-    absl::MutexLock lock(mutex_);
     cudnnDestroy(handle_);
 
     if (compilation_handle_) {
       cudnnDestroy(compilation_handle_);
+    }
+    if (private_stream_) {
+      cuStreamDestroy(private_stream_);
     }
   }
 
@@ -295,11 +330,30 @@ class CudnnAccess {
     return CudnnHandle(executor, std::move(lock), handle_);
   }
 
-  absl::StatusOr<cudnnHandle_t> GetCompilationHandle() {
+  // Creates a CudnnHandle instance for the compilation handle, which is used
+  // to build and deserialize cuDNN graphs and execution plans.
+  //
+  // TOOD(b/567795551): We currently use a private stream for all compilation
+  // related tasks to avoid race conditions. Explore if we can use the default
+  // stream instead.
+  absl::StatusOr<CudnnHandle> GetCompilationHandle(StreamExecutor* executor) {
+    auto lock = std::make_unique<absl::MutexLock>(compilation_mutex_);
+    compilation_mutex_.AssertHeld();
     if (!compilation_handle_) {
       return absl::InternalError("CudnnAccess not properly initialized.");
     }
-    return compilation_handle_;
+    CudnnHandle cudnn(executor, std::move(lock), compilation_handle_);
+    if (private_stream_ == nullptr) {
+      CUstream stream;
+      ABSL_RETURN_IF_ERROR(
+          cuda::ToStatus(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING)));
+      if (cudnnSetStream(compilation_handle_, stream) != CUDNN_STATUS_SUCCESS) {
+        cuStreamDestroy(stream);
+        return absl::InternalError("Failed to set cuDNN compilation stream.");
+      }
+      private_stream_ = stream;
+    }
+    return cudnn;
   }
 
   void NotifyStreamDestroyed(Stream* stream) {
@@ -323,8 +377,17 @@ class CudnnAccess {
   // cuDNN library handle.
   cudnnHandle_t handle_ ABSL_GUARDED_BY(mutex_);  // Owned.
 
-  // Shared compilation handle for all threads calling GetCompilationHandle()
-  cudnnHandle_t compilation_handle_ = nullptr;
+  // Guards the use of compilation_handle_ below. Separate from mutex_ so that
+  // compilation doesn't block execution.
+  absl::Mutex compilation_mutex_;
+
+  // Shared compilation handle for all threads calling GetCompilationHandle().
+  cudnnHandle_t compilation_handle_ ABSL_GUARDED_BY(compilation_mutex_) =
+      nullptr;  // Owned.
+
+  // Private stream bound to compilation_handle_, see GetCompilationHandle().
+  CUstream private_stream_ ABSL_GUARDED_BY(compilation_mutex_) =
+      nullptr;  // Owned.
 };
 
 namespace {
@@ -422,7 +485,7 @@ absl::Status CudnnSupport::Init() {
                                              CUDNN_PATCHLEVEL);
 
     ABSL_ASSIGN_OR_RETURN(SemanticVersion loaded_version,
-                     cuda::GetLoadedCudnnVersion());
+                          cuda::GetLoadedCudnnVersion());
     if (!IsSourceCompatibleWithCudnnLibrary(kSourceVersion, loaded_version)) {
       const std::string error = absl::StrCat(
           "Loaded runtime CuDNN library: ", loaded_version.ToString(),
@@ -474,7 +537,7 @@ void CudnnSupport::NotifyStreamDestroyed(Stream* stream) /* override */ {
 
 absl::StatusOr<stream_executor::dnn::VersionInfo> CudnnSupport::GetVersion() {
   ABSL_ASSIGN_OR_RETURN(SemanticVersion version,
-                   stream_executor::cuda::GetLoadedCudnnVersion());
+                        stream_executor::cuda::GetLoadedCudnnVersion());
   return stream_executor::dnn::VersionInfo(version.major_version(),
                                            version.minor_version(),
                                            version.patch_version());
@@ -1190,8 +1253,8 @@ class CudnnDropoutDescriptor {
       size_t state_sizes_in_bytes = 0;
       RETURN_IF_CUDNN_ERROR(
           cudnnDropoutGetStatesSize(cudnn.handle(), &state_sizes_in_bytes));
-      ABSL_ASSIGN_OR_RETURN(state_memory,
-                       state_allocator->AllocateBytes(state_sizes_in_bytes));
+      ABSL_ASSIGN_OR_RETURN(
+          state_memory, state_allocator->AllocateBytes(state_sizes_in_bytes));
     }
     RETURN_IF_CUDNN_ERROR(cudnnSetDropoutDescriptor(
         handle.get(), cudnn.handle(), dropout, state_memory.opaque(),
@@ -1345,9 +1408,9 @@ class CudnnRnnDescriptor : public dnn::RnnDescriptor {
     // cudnnRNNForward***Ex are removed from the codebase, since the new API
     // doesn't need param descriptors any more.
     ABSL_ASSIGN_OR_RETURN(auto params_desc,
-                     CudnnRnnParamsDescriptor::Create(
-                         cudnn, input_size, data_type, rnn_desc.get(), rnn_mode,
-                         direction_mode, num_layers));
+                          CudnnRnnParamsDescriptor::Create(
+                              cudnn, input_size, data_type, rnn_desc.get(),
+                              rnn_mode, direction_mode, num_layers));
 
     return CudnnRnnDescriptor(cudnn, std::move(rnn_desc), std::move(rnn_plan),
                               num_layers, hidden_size, input_size, cell_size,
@@ -1848,12 +1911,13 @@ absl::Status CreateRnnTempSpace(
 
   if (workspace_size_in_bytes > 0) {
     ABSL_ASSIGN_OR_RETURN(*workspace, workspace_allocator->AllocateBytes(
-                                     workspace_size_in_bytes));
+                                          workspace_size_in_bytes));
   }
   if (reserve_space_allocator != nullptr && is_fwd_training &&
       reserve_space_size_in_bytes > 0) {
-    ABSL_ASSIGN_OR_RETURN(*reserve_space, reserve_space_allocator->AllocateBytes(
-                                         reserve_space_size_in_bytes));
+    ABSL_ASSIGN_OR_RETURN(
+        *reserve_space,
+        reserve_space_allocator->AllocateBytes(reserve_space_size_in_bytes));
   }
   return absl::OkStatus();
 }
@@ -1965,8 +2029,9 @@ absl::Status CudnnSupport::DoRnnForwardImpl(
 
   std::unique_ptr<EventBasedTimer> timer;
   if (output_profile_result != nullptr) {
-    ABSL_ASSIGN_OR_RETURN(timer, stream->CreateEventBasedTimer(
-                                output_profile_result->warmup_run_executed()));
+    ABSL_ASSIGN_OR_RETURN(timer,
+                          stream->CreateEventBasedTimer(
+                              output_profile_result->warmup_run_executed()));
   }
 
   if (input_desc.is_var_seq_lengths()) {
@@ -2073,13 +2138,14 @@ absl::Status CudnnSupport::DoRnnBackwardImpl(
 
   DeviceAddress<uint8_t> workspace;
   ABSL_RETURN_IF_ERROR(CreateRnnTempSpace(stream, cudnn, rnn_desc, model_dims,
-                                     input_desc, workspace_allocator, nullptr,
-                                     true, &workspace, nullptr));
+                                          input_desc, workspace_allocator,
+                                          nullptr, true, &workspace, nullptr));
 
   std::unique_ptr<EventBasedTimer> timer;
   if (output_profile_result != nullptr) {
-    ABSL_ASSIGN_OR_RETURN(timer, stream->CreateEventBasedTimer(
-                                output_profile_result->warmup_run_executed()));
+    ABSL_ASSIGN_OR_RETURN(timer,
+                          stream->CreateEventBasedTimer(
+                              output_profile_result->warmup_run_executed()));
   }
 
   if (input_desc.is_var_seq_lengths()) {
@@ -2246,9 +2312,9 @@ CudnnSupport::CreateRnnSequenceTensorDescriptor(int max_seq_length,
                                                 int batch_size, int data_size,
                                                 dnn::DataType data_type) {
   ABSL_ASSIGN_OR_RETURN(CudnnRnnSequenceTensorDescriptor descriptor,
-                   CudnnRnnSequenceTensorDescriptor::Create(
-                       parent_, max_seq_length, batch_size, data_size,
-                       ToCudnnDataType(data_type)));
+                        CudnnRnnSequenceTensorDescriptor::Create(
+                            parent_, max_seq_length, batch_size, data_size,
+                            ToCudnnDataType(data_type)));
   return std::unique_ptr<dnn::RnnSequenceTensorDescriptor>(
       new CudnnRnnSequenceTensorDescriptor(std::move(descriptor)));
 }
@@ -2258,10 +2324,11 @@ CudnnSupport::CreateRnnSequenceTensorDescriptor(
     int max_seq_length, int batch_size, int data_size,
     const absl::Span<const int>& seq_lengths, bool time_major,
     dnn::DataType data_type) {
-  ABSL_ASSIGN_OR_RETURN(CudnnRnnSequenceTensorDescriptor descriptor,
-                   CudnnRnnSequenceTensorDescriptor::Create(
-                       parent_, max_seq_length, batch_size, data_size,
-                       seq_lengths, time_major, ToCudnnDataType(data_type)));
+  ABSL_ASSIGN_OR_RETURN(
+      CudnnRnnSequenceTensorDescriptor descriptor,
+      CudnnRnnSequenceTensorDescriptor::Create(
+          parent_, max_seq_length, batch_size, data_size, seq_lengths,
+          time_major, ToCudnnDataType(data_type)));
   return std::unique_ptr<dnn::RnnSequenceTensorDescriptor>(
       new CudnnRnnSequenceTensorDescriptor(std::move(descriptor)));
 }
@@ -2858,8 +2925,8 @@ GetCudnnOperationGraph(dnn::ConvolutionKind kind, dnn::DataType input_type,
       dnn::DataLayout::kBatchDepthYX, vector_size, vector_dim);
 
   ABSL_ASSIGN_OR_RETURN(auto tensor_x,
-                   CreateCudnnTensor(input_dims, input_strides, 'x', input_type,
-                                     vector_size, vector_dim));
+                        CreateCudnnTensor(input_dims, input_strides, 'x',
+                                          input_type, vector_size, vector_dim));
 
   // y tensor.
   std::tie(vector_size, vector_dim) =
@@ -2869,9 +2936,9 @@ GetCudnnOperationGraph(dnn::ConvolutionKind kind, dnn::DataType input_type,
   std::vector<int64_t> output_strides = output_descriptor.vectorized_strides(
       dnn::DataLayout::kBatchDepthYX, vector_size, vector_dim);
 
-  ABSL_ASSIGN_OR_RETURN(auto tensor_y,
-                   CreateCudnnTensor(output_dims, output_strides, 'y',
-                                     output_type, vector_size, vector_dim));
+  ABSL_ASSIGN_OR_RETURN(
+      auto tensor_y, CreateCudnnTensor(output_dims, output_strides, 'y',
+                                       output_type, vector_size, vector_dim));
 
   // w tensor.
   std::tie(vector_size, vector_dim) =
@@ -3122,7 +3189,7 @@ GetGenericCudnnOperationGraph(
       pos = l + 2;
 
       ABSL_ASSIGN_OR_RETURN(output_type,
-                       PrimitiveTypeStringToDnnType(data_type_string));
+                            PrimitiveTypeStringToDnnType(data_type_string));
       TensorKind binary_operand_kind, output_kind;
       if (op_string == "conv") {
         if (!op_graph.Empty()) {
@@ -3149,10 +3216,10 @@ GetGenericCudnnOperationGraph(
               "graph.");
         }
         ABSL_ASSIGN_OR_RETURN(std::tie(binary_operand_kind, output_kind, mode),
-                         OpNameStringToOperandKindAndMode(op_string));
+                              OpNameStringToOperandKindAndMode(op_string));
       }
-      ABSL_RETURN_IF_ERROR(op_graph.AddOp(uid, operands, mode, binary_operand_kind,
-                                     output_kind, output_type));
+      ABSL_RETURN_IF_ERROR(op_graph.AddOp(
+          uid, operands, mode, binary_operand_kind, output_kind, output_type));
     }
     return op_graph;
   };
@@ -3284,7 +3351,8 @@ GetGenericCudnnOperationGraph(
   // Add the convolution to the cuDNN graph.
   ops.push_back(std::move(op));
   result_tensors.push_back(std::move(tensor_y));
-  ABSL_RETURN_IF_ERROR(op_graph.SetSequenceIndex(op_descriptor.uid, ops.size() - 1));
+  ABSL_RETURN_IF_ERROR(
+      op_graph.SetSequenceIndex(op_descriptor.uid, ops.size() - 1));
 
   for (int op_index = 1; op_index < op_graph.Size(); ++op_index) {
     ABSL_ASSIGN_OR_RETURN(op_descriptor, op_graph.OpDescriptorAt(op_index));
@@ -3321,11 +3389,12 @@ GetGenericCudnnOperationGraph(
     // Create the result tensor of the op.
     if (op_descriptor.result_kind == TensorKind::kScalar) {
       std::vector<int64_t> scale_dim(4, 1);
-      ABSL_ASSIGN_OR_RETURN(cudnn_frontend::Tensor result,
-                       CreateCudnnTensor(scale_dim, scale_dim,
-                                         next_uid(/*is_operand=*/false,
-                                                  /*is_virtual=*/false),
-                                         op_descriptor.result_type, 1, -1));
+      ABSL_ASSIGN_OR_RETURN(
+          cudnn_frontend::Tensor result,
+          CreateCudnnTensor(scale_dim, scale_dim,
+                            next_uid(/*is_operand=*/false,
+                                     /*is_virtual=*/false),
+                            op_descriptor.result_type, 1, -1));
       VLOG(4) << "\nScalar result: " << result.describe();
       result_tensors.push_back(std::move(result));
     } else if (op_descriptor.result_kind == TensorKind::kTensor) {
@@ -3465,8 +3534,8 @@ GetCudnnFusedOperationGraph(
       dnn::DataLayout::kBatchDepthYX, vector_size, vector_dim);
 
   ABSL_ASSIGN_OR_RETURN(auto tensor_x,
-                   CreateCudnnTensor(input_dims, input_strides, 'x', input_type,
-                                     vector_size, vector_dim));
+                        CreateCudnnTensor(input_dims, input_strides, 'x',
+                                          input_type, vector_size, vector_dim));
 
   std::tie(vector_size, vector_dim) =
       GetTensorVectorSizeAndDim(output_descriptor, output_type);
@@ -3474,13 +3543,13 @@ GetCudnnFusedOperationGraph(
       dnn::DataLayout::kBatchDepthYX, vector_size, vector_dim);
   std::vector<int64_t> output_strides = output_descriptor.vectorized_strides(
       dnn::DataLayout::kBatchDepthYX, vector_size, vector_dim);
-  ABSL_ASSIGN_OR_RETURN(auto tensor_y,
-                   CreateCudnnTensor(output_dims, output_strides, 'y',
-                                     output_type, vector_size, vector_dim));
+  ABSL_ASSIGN_OR_RETURN(
+      auto tensor_y, CreateCudnnTensor(output_dims, output_strides, 'y',
+                                       output_type, vector_size, vector_dim));
 
-  ABSL_ASSIGN_OR_RETURN(auto tensor_z,
-                   CreateCudnnTensor(output_dims, output_strides, 'z',
-                                     output_type, vector_size, vector_dim));
+  ABSL_ASSIGN_OR_RETURN(
+      auto tensor_z, CreateCudnnTensor(output_dims, output_strides, 'z',
+                                       output_type, vector_size, vector_dim));
 
   std::tie(vector_size, vector_dim) =
       GetTensorVectorSizeAndDim(filter_descriptor, input_type);
@@ -3748,28 +3817,28 @@ GetCudnnFusedMatmulGraph(dnn::DataType input_type, dnn::DataType bias_type,
   int64_t stride2 = trans_a ? lda : 1;
   std::vector<int64_t> a_strides = {m * k, stride1, stride2};
   ABSL_ASSIGN_OR_RETURN(auto tensor_a,
-                   CreateCudnnTensor(a_dims, a_strides, 'a', input_type,
-                                     vector_size, vector_dim));
+                        CreateCudnnTensor(a_dims, a_strides, 'a', input_type,
+                                          vector_size, vector_dim));
 
   std::vector<int64_t> b_dims = {1, k, n};
   stride1 = trans_b ? 1 : ldb;
   stride2 = trans_b ? ldb : 1;
   std::vector<int64_t> b_strides = {k * n, stride1, stride2};
   ABSL_ASSIGN_OR_RETURN(auto tensor_b,
-                   CreateCudnnTensor(b_dims, b_strides, 'b', input_type,
-                                     vector_size, vector_dim));
+                        CreateCudnnTensor(b_dims, b_strides, 'b', input_type,
+                                          vector_size, vector_dim));
 
   std::vector<int64_t> c_dims = {1, m, n};
   std::vector<int64_t> c_strides = {m * n, ldc, 1};
   ABSL_ASSIGN_OR_RETURN(auto tensor_c,
-                   CreateCudnnTensor(c_dims, c_strides, 'c', output_type,
-                                     vector_size, vector_dim));
+                        CreateCudnnTensor(c_dims, c_strides, 'c', output_type,
+                                          vector_size, vector_dim));
 
   std::vector<int64_t> z_dims = {1, 1, n};
   std::vector<int64_t> z_strides = {n, n, 1};
   ABSL_ASSIGN_OR_RETURN(auto tensor_z,
-                   CreateCudnnTensor(z_dims, z_strides, 'z', bias_type,
-                                     vector_size, vector_dim));
+                        CreateCudnnTensor(z_dims, z_strides, 'z', bias_type,
+                                          vector_size, vector_dim));
 
   ABSL_ASSIGN_OR_RETURN(
       auto tensor_matmul,
@@ -3956,6 +4025,17 @@ static absl::StatusOr<cudnn_frontend::ExecutionPlan> RebuildExecutionPlan(
   return {std::move(plan)};
 }
 
+// Sets the SM version in the cuDNN graph. Without this, cuDNN will fallback to
+// querying the GPU, which doesn't work for deviceless compilation.
+absl::Status SetGraphSmVersion(cudnn_frontend::graph::Graph& graph,
+                               const DeviceDescription& gpu_device_info) {
+  const CudaComputeCapability* cc =
+      gpu_device_info.gpu_compute_capability().cuda_compute_capability();
+  TF_RET_CHECK(cc != nullptr);
+  graph.set_sm_version(cc->major * 10 + cc->minor);
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 void FixDimsForRaggedOffset(std::vector<int64_t>& dims, int max_reg_per_batch) {
@@ -4003,6 +4083,7 @@ absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionOperationGraph(
   graph.set_intermediate_data_type(cudnn_frontend::DataType_t::FLOAT)
       .set_io_data_type(ioDataType)
       .set_compute_data_type(cudnn_frontend::DataType_t::FLOAT);
+  ABSL_RETURN_IF_ERROR(SetGraphSmVersion(graph, gpu_device_info));
   int64_t uid = 0;
   auto next_uid = [&]() -> int64_t { return CuDnnTensorUID(uid++); };
 
@@ -4252,6 +4333,7 @@ absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionF8OperationGraph(
   graph.set_intermediate_data_type(cudnn_frontend::DataType_t::FLOAT)
       .set_io_data_type(ioDataType)
       .set_compute_data_type(cudnn_frontend::DataType_t::FLOAT);
+  ABSL_RETURN_IF_ERROR(SetGraphSmVersion(graph, gpu_device_info));
 
   auto next_uid = [uid = 0]() mutable -> int { return CuDnnTensorUID(uid++); };
 
@@ -4386,6 +4468,7 @@ absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionBackwardF8OperationGraph(
   graph.set_compute_data_type(cudnn_frontend::DataType_t::FLOAT)
       .set_intermediate_data_type(cudnn_frontend::DataType_t::FLOAT)
       .set_io_data_type(ioDataType);
+  ABSL_RETURN_IF_ERROR(SetGraphSmVersion(graph, gpu_device_info));
 
   auto next_uid = [uid = 0]() mutable -> int { return CuDnnTensorUID(uid++); };
 
@@ -4573,6 +4656,7 @@ absl::StatusOr<CudnnGraph> GetCudnnBlockScaledDotOperationGraph(
           << "\n global_scale: " << has_global_scale;
 
   cudnn_frontend::graph::Graph graph;
+  ABSL_RETURN_IF_ERROR(SetGraphSmVersion(graph, gpu_device_info));
   auto compute_type = cudnn_frontend::DataType_t::FLOAT;
   graph.set_compute_data_type(compute_type);
   graph.set_intermediate_data_type(compute_type);
@@ -4581,7 +4665,7 @@ absl::StatusOr<CudnnGraph> GetCudnnBlockScaledDotOperationGraph(
   auto get_tensor_attr = [&](const dnn::TensorDescriptor& desc,
                              bool is_rhs) -> absl::StatusOr<Tensor_attributes> {
     ABSL_ASSIGN_OR_RETURN(std::vector<int64_t> dimensions,
-                     desc.GetPhysicalDimensionsMajorToMinor());
+                          desc.GetPhysicalDimensionsMajorToMinor());
     std::vector<int64_t> strides = desc.GetPhysicalStridesMajorToMinor();
     if (dimensions.size() == 2) {
       dimensions.insert(dimensions.begin(), 1);  // Batch dimension is implicit.
@@ -4683,6 +4767,7 @@ absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionBackwardOperationGraph(
 
   using cudnn_frontend::graph::Tensor_attributes;
   cudnn_frontend::graph::Graph graph;
+  ABSL_RETURN_IF_ERROR(SetGraphSmVersion(graph, gpu_device_info));
   if (!(q_desc.type() == k_desc.type() && k_desc.type() == p_desc.type() &&
         p_desc.type() == v_desc.type() && v_desc.type() == do_desc.type() &&
         do_desc.type() == dq_desc.type() && dq_desc.type() == dk_desc.type() &&
@@ -4715,6 +4800,14 @@ absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionBackwardOperationGraph(
     stats_strides.push_back(stride / p_reduced_dim_len);
   }
   stats_strides[3] = 1;
+
+  // Each of the B physical rows holds at most S tokens, so the packed total
+  // token count is bounded by B * S. Declaring this to cuDNN avoids sizing the
+  // workspace buffers that scale with the total token count (dQ_accum, and the
+  // dK/dV full-head buffers for GQA/MQA) for the inflated B * max_seg_per_batch
+  // batch dimension. Must be computed before the dims are fixed up below.
+  const int64_t max_total_seq_len_q = q_dims[0] * q_dims[2];
+  const int64_t max_total_seq_len_kv = k_dims[0] * k_dims[2];
 
   if (max_seg_per_batch > 1) {
     FixDimsForRaggedOffset(q_dims, max_seg_per_batch);
@@ -4889,6 +4982,11 @@ absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionBackwardOperationGraph(
 
   if (sliding_window_length > 0) {
     sdpa_backward_options.set_sliding_window_length(sliding_window_length);
+  }
+
+  if (max_seg_per_batch > 1) {
+    sdpa_backward_options.set_max_total_seq_len_q(max_total_seq_len_q);
+    sdpa_backward_options.set_max_total_seq_len_kv(max_total_seq_len_kv);
   }
 
   if (score_mod) {
@@ -5104,8 +5202,8 @@ absl::StatusOr<dnn::AlgorithmDesc> ExecutionPlanToAlgorithmDesc(
   // were filled.
   std::vector<BackendDescriptor> knobs(CUDNN_KNOB_TYPE_COUNTS);
   for (int i = 0; i < knobs.size(); ++i) {
-    ABSL_ASSIGN_OR_RETURN(knobs[i],
-                     CreateBackendDesc(CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR));
+    ABSL_ASSIGN_OR_RETURN(
+        knobs[i], CreateBackendDesc(CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR));
   }
   std::vector<cudnnBackendDescriptor_t> raw_knob_ptrs;
   raw_knob_ptrs.reserve(knobs.size());
@@ -5237,7 +5335,7 @@ class CudnnExecutionPlanRunner<void(Args...)>
     std::unique_ptr<EventBasedTimer> timer;
     if (profile_result != nullptr) {
       ABSL_ASSIGN_OR_RETURN(timer, stream->CreateEventBasedTimer(
-                                  profile_result->warmup_run_executed()));
+                                       profile_result->warmup_run_executed()));
     }
 
     cudnnStatus_t status = cudnnBackendExecute(
@@ -5495,7 +5593,7 @@ CudnnSupport::ConvolveRunnerFromDesc(
                              convolution_descriptor, cudnn));
 
   ABSL_ASSIGN_OR_RETURN(auto execution_plan,
-                   RebuildExecutionPlan(cudnn, algorithm_desc, *op_graph));
+                        RebuildExecutionPlan(cudnn, algorithm_desc, *op_graph));
 
   ABSL_ASSIGN_OR_RETURN(
       auto runner,
@@ -5527,8 +5625,8 @@ CudnnSupport::GraphConvolveRunnerFromDesc(
       auto execution_plan,
       RebuildExecutionPlan(cudnn, algorithm_desc, *op_graph_and_uids.first));
 
-  ABSL_ASSIGN_OR_RETURN(auto runner,
-                   CudnnExecutionPlanRunner<dnn::GraphConvSignature>::Create(
+  ABSL_ASSIGN_OR_RETURN(
+      auto runner, CudnnExecutionPlanRunner<dnn::GraphConvSignature>::Create(
                        parent_, cudnn_.get(), std::move(execution_plan),
                        op_graph_and_uids.second,
                        /*need_side_input=*/false));
@@ -5550,20 +5648,20 @@ CudnnSupport::FusedConvolveRunnerFromDesc(
     dnn::ActivationMode activation_mode) {
   auto cudnn = cudnn_->GetHandle(parent_, stream);
 
-  ABSL_ASSIGN_OR_RETURN(auto op_graph,
-                   GetCudnnFusedOperationGraph(
-                       kind, input_type, bias_type, output_type, conv_scale,
-                       side_input_scale, leakyrelu_alpha, input_descriptor,
-                       filter_descriptor, bias_descriptor, output_descriptor,
-                       convolution_descriptor, activation_mode, cudnn));
+  ABSL_ASSIGN_OR_RETURN(
+      auto op_graph, GetCudnnFusedOperationGraph(
+                         kind, input_type, bias_type, output_type, conv_scale,
+                         side_input_scale, leakyrelu_alpha, input_descriptor,
+                         filter_descriptor, bias_descriptor, output_descriptor,
+                         convolution_descriptor, activation_mode, cudnn));
 
   ABSL_ASSIGN_OR_RETURN(auto execution_plan,
-                   RebuildExecutionPlan(cudnn, algorithm_desc, *op_graph));
+                        RebuildExecutionPlan(cudnn, algorithm_desc, *op_graph));
 
   bool need_side_input =
       SideInputNeeded(activation_mode, conv_scale, side_input_scale);
-  ABSL_ASSIGN_OR_RETURN(auto runner,
-                   CudnnExecutionPlanRunner<dnn::FusedConvSignature>::Create(
+  ABSL_ASSIGN_OR_RETURN(
+      auto runner, CudnnExecutionPlanRunner<dnn::FusedConvSignature>::Create(
                        parent_, cudnn_.get(), std::move(execution_plan),
                        {'x', 'w', 'z', 'b', 'y'}, need_side_input));
   return {std::make_unique<CudnnExecutionPlanRunner<dnn::FusedConvSignature>>(
@@ -5723,34 +5821,37 @@ CudnnSupport::NormRunnerFromDesc(
   };
 
   ABSL_ASSIGN_OR_RETURN(auto x_tensor, create_cudnn_tensor(x_descriptor));
-  ABSL_ASSIGN_OR_RETURN(auto scale_tensor, create_cudnn_tensor(scale_descriptor));
+  ABSL_ASSIGN_OR_RETURN(auto scale_tensor,
+                        create_cudnn_tensor(scale_descriptor));
   ABSL_ASSIGN_OR_RETURN(auto y_or_dx_tensor,
-                   create_cudnn_tensor(y_or_dx_descriptor));
+                        create_cudnn_tensor(y_or_dx_descriptor));
 
   std::optional<cudnn_frontend::Tensor> bias_tensor, expectation_tensor,
       norm_factor_tensor, dy_tensor, dscale_tensor, dbias_tensor;
   if (kind == dnn::NormKind::LAYER_FWD_INFER ||
       kind == dnn::NormKind::LAYER_FWD_TRAIN) {
-    ABSL_ASSIGN_OR_RETURN(bias_tensor, create_cudnn_tensor(bias_descriptor.value()));
+    ABSL_ASSIGN_OR_RETURN(bias_tensor,
+                          create_cudnn_tensor(bias_descriptor.value()));
   }
 
   if (kind == dnn::LAYER_FWD_TRAIN) {
     ABSL_ASSIGN_OR_RETURN(expectation_tensor,
-                     create_cudnn_tensor(expectation_descriptor.value()));
+                          create_cudnn_tensor(expectation_descriptor.value()));
     ABSL_ASSIGN_OR_RETURN(norm_factor_tensor,
-                     create_cudnn_tensor(norm_factor_descriptor.value()));
+                          create_cudnn_tensor(norm_factor_descriptor.value()));
   }
 
   if (kind == dnn::LAYER_BWD) {
-    ABSL_ASSIGN_OR_RETURN(dy_tensor, create_cudnn_tensor(dy_descriptor.value()));
+    ABSL_ASSIGN_OR_RETURN(dy_tensor,
+                          create_cudnn_tensor(dy_descriptor.value()));
     ABSL_ASSIGN_OR_RETURN(expectation_tensor,
-                     create_cudnn_tensor(expectation_descriptor.value()));
+                          create_cudnn_tensor(expectation_descriptor.value()));
     ABSL_ASSIGN_OR_RETURN(norm_factor_tensor,
-                     create_cudnn_tensor(norm_factor_descriptor.value()));
+                          create_cudnn_tensor(norm_factor_descriptor.value()));
     ABSL_ASSIGN_OR_RETURN(dscale_tensor,
-                     create_cudnn_tensor(dscale_descriptor.value()));
+                          create_cudnn_tensor(dscale_descriptor.value()));
     ABSL_ASSIGN_OR_RETURN(dbias_tensor,
-                     create_cudnn_tensor(dbias_descriptor.value()));
+                          create_cudnn_tensor(dbias_descriptor.value()));
   }
 
   std::vector<int64_t> scale_dim(4, 1), scalar_uids;
@@ -5871,7 +5972,7 @@ bool CudnnSupport::GetConvolveBackwardDataAlgorithms(
   if (CudnnEnvVar<WinogradNonfused>::IsEnabled()) {
     algo_types.push_back(CUDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED);
   }
-  if (engine_options.require_determinism) {
+  if (!engine_options.require_determinism) {
     algo_types.push_back(CUDNN_CONVOLUTION_BWD_DATA_ALGO_0);
   }
 
@@ -6057,8 +6158,9 @@ absl::Status CudnnSupport::DoBatchNormalizationForwardImpl(
               /*activationDesc=*/activation_desc.handle(),
               /*xDesc=*/x_descriptor.handle(),
               /*sizeInBytes=*/&reserve_space_size_in_bytes));
-      ABSL_ASSIGN_OR_RETURN(reserve_space, reserve_space_allocator->AllocateBytes(
-                                          reserve_space_size_in_bytes));
+      ABSL_ASSIGN_OR_RETURN(
+          reserve_space,
+          reserve_space_allocator->AllocateBytes(reserve_space_size_in_bytes));
     }
   }
 
@@ -6804,26 +6906,76 @@ bool CudnnSupport::DeriveOutputBatchDescriptor(
   return IsStatusOk(status, /*report_error=*/true);
 }
 
+namespace {
+
+// cuDNN graph deserialization fails if the runtime device has a different SM
+// count than the device the graph was compiled for. To run AOT binaries on a
+// device with more SMs than the compile target (e.g. compile for p199, run on
+// an A100), we pass cuDNN the compile-time device properties.
+bool ShouldUseTargetDeviceProperties(
+    const std::optional<dnn::DnnGraphTargetDevice>& target_device,
+    const DeviceDescription& runtime_desc) {
+  if (!target_device.has_value() ||
+      target_device->serialized_device_properties.empty()) {
+    return false;
+  }
+  // `cudnn_frontend::DeviceProperties` requires cuDNN >= 9.8.
+  if (cudnn_frontend::detail::get_backend_version() < 90800) {
+    return false;
+  }
+  // GpuExecutable already rejects a compute capability mismatch, so we only
+  // need to compare SM counts.
+  return target_device->core_count > 0 &&
+         target_device->core_count < runtime_desc.core_count();
+}
+
+}  // namespace
+
 absl::StatusOr<std::unique_ptr<dnn::DnnGraph>> CudnnSupport::DeserializeGraph(
-    Stream& stream, absl::string_view serialized_data) const {
-  auto cudnn = cudnn_->GetHandle(stream.parent(), &stream);
+    Stream& stream, absl::string_view serialized_data,
+    const std::optional<dnn::DnnGraphTargetDevice>& target_device) const {
+  // Deserializing a graph runs a warmup execution by default. Use a private
+  // stream for the warmup to avoid race conditions.
+  ABSL_ASSIGN_OR_RETURN(CudnnHandle cudnn,
+                        cudnn_->GetCompilationHandle(stream.parent()));
   cudnn_frontend::graph::Graph graph;
-  RETURN_IF_CUDNN_FRONTEND_ERROR(graph.deserialize(
-      cudnn.handle(),
-      std::vector<uint8_t>(serialized_data.data(),
-                           serialized_data.data() + serialized_data.size())));
+  std::vector<uint8_t> serialized_bytes(serialized_data.begin(),
+                                        serialized_data.end());
+
+  const DeviceDescription& runtime_desc =
+      stream.parent()->GetDeviceDescription();
+  if (ShouldUseTargetDeviceProperties(target_device, runtime_desc)) {
+    LOG(WARNING) << "Running cuDNN graph compiled for "
+                 << target_device->core_count << " SMs on a device with "
+                 << runtime_desc.core_count() << " SMs.";
+    auto device_props = std::make_shared<cudnn_frontend::DeviceProperties>();
+    std::vector<uint8_t> prop_bytes(
+        target_device->serialized_device_properties.begin(),
+        target_device->serialized_device_properties.end());
+    RETURN_IF_CUDNN_FRONTEND_ERROR(device_props->deserialize(prop_bytes));
+    graph.set_device_properties(device_props);
+    // Deserializing with device properties has known bugs (as of cuDNN 9.23,
+    // some properties aren't populated correctly), so this may still fail. We
+    // try anyway, since without the SM count override deserialization would
+    // always fail.
+    RETURN_IF_CUDNN_FRONTEND_ERROR(graph.deserialize(serialized_bytes));
+    // The graph.deserialize with a handle does a warmup, so we also should do
+    // one here.
+    RETURN_IF_CUDNN_FRONTEND_ERROR(graph.warmup(cudnn.handle()));
+    return std::make_unique<CudnnGraph>(std::move(graph));
+  }
+
+  RETURN_IF_CUDNN_FRONTEND_ERROR(
+      graph.deserialize(cudnn.handle(), serialized_bytes));
   return std::make_unique<CudnnGraph>(std::move(graph));
 }
 
-bool SupportsDevicelessDeviceProperties() {
-  return cudnn_frontend::detail::get_backend_version() >= 90800;
-}
-
-bool SupportsDevicelessConvGraphs(const DeviceDescription& gpu_device_info) {
-  const auto* cc =
-      gpu_device_info.gpu_compute_capability().cuda_compute_capability();
-  return cc == nullptr || cc->major < 10 ||
-         cudnn_frontend::detail::get_backend_version() >= 91900;
+bool SupportsDevicelessCudnnCompilation() {
+  const int min_backend_version =
+      kMinDevicelessCudnnVersion.major_version() * 10000 +
+      kMinDevicelessCudnnVersion.minor_version() * 100 +
+      kMinDevicelessCudnnVersion.patch_version();
+  return cudnn_frontend::detail::get_backend_version() >= min_backend_version;
 }
 
 namespace {
@@ -6859,6 +7011,8 @@ absl::Status PlanEnumerationStatus(bool deviceless,
                                           "): ", result.get_message()));
 }
 
+extern "C" ABSL_ATTRIBUTE_WEAK void EnsureCudaCompatLoaded();
+
 }  // namespace
 
 absl::Status CudnnGraph::Prepare(dnn::DnnSupport* dnn_support,
@@ -6882,23 +7036,69 @@ absl::Status CudnnGraph::Prepare(dnn::DnnSupport* dnn_support,
       graph_.select_behavior_notes(
           {cudnn_frontend::BehaviorNote_t::SUPPORTS_CUDA_GRAPH_NATIVE_API});
     }
+    if (engine_options.force_tensor_ir) {
+      // CUTLASS FALLBACK engines (eng0..eng2) report
+      // NUMERICAL_NOTE_TENSOR_CORE;
+      // CUDNN_GENERIC_MEMBOUND_FUSION_TENSOR_IR_ENGINE (eng3) does not.
+      graph_.deselect_numeric_notes(
+          {cudnn_frontend::NumericalNote_t::TENSOR_CORE});
+    }
     return absl::OkStatus();
   };
+
+  ABSL_RETURN_IF_ERROR(SetGraphSmVersion(graph_, gpu_device_info));
+  force_tensor_ir_ = engine_options.force_tensor_ir;
 
   if (dnn_support) {
     const CudnnSupport& cudnn_support =
         static_cast<CudnnSupport&>(*dnn_support);
-    ABSL_ASSIGN_OR_RETURN(auto cudnn_handle,
-                     cudnn_support.cudnn_->GetCompilationHandle());
+    // cuDNN's TensorIR engine eagerly loads CUDA modules during "compile"
+    // when some context is current; explicitly clearing any CUDA context
+    // left active by unrelated prior work on this thread makes it defer
+    // that work to execute time instead, where XLA's real Execute() path
+    // (via CudnnHandle's RAII) always activates the correct context on its
+    // own. See the deviceless branch below for a different, unrelated reason
+    // ScopedDeactivateContext is used there.
+    //
+    // The handle must be acquired first: CudnnHandle's constructor activates
+    // the executor's context, which would undo an earlier deactivation.
+    ABSL_ASSIGN_OR_RETURN(
+        auto cudnn,
+        cudnn_support.cudnn_->GetCompilationHandle(cudnn_support.parent_));
+    std::unique_ptr<ActivateContext> deactivate;
+    if (force_tensor_ir_) {
+      deactivate =
+          std::make_unique<stream_executor::gpu::ScopedDeactivateContext>();
+    }
     RETURN_IF_CUDNN_FRONTEND_ERROR(graph_.validate());
-    RETURN_IF_CUDNN_FRONTEND_ERROR(graph_.build_operation_graph(cudnn_handle));
+    RETURN_IF_CUDNN_FRONTEND_ERROR(
+        graph_.build_operation_graph(cudnn.handle()));
     ABSL_RETURN_IF_ERROR(create_and_filter_plans());
-    RETURN_CUDNN_FRONTEND_STATUS(graph_.check_support(cudnn_handle));
+    RETURN_CUDNN_FRONTEND_STATUS(graph_.check_support(cudnn.handle()));
   } else {
+    if (EnsureCudaCompatLoaded != nullptr) {
+      EnsureCudaCompatLoaded();
+    }
+    if (!SupportsDevicelessCudnnCompilation()) {
+      return absl::FailedPreconditionError(absl::StrCat(
+          "Deviceless cuDNN compilation requires cuDNN >= ",
+          kMinDevicelessCudnnVersion.ToString(), " (loaded ",
+          cudnn_frontend::detail::get_backend_version_string(), ")."));
+    }
     // Deviceless mode. No cuDNN version guard needed: DeviceProperties
     // deserialization inside BuildDeviceProperties rejects runtimes < 9.8.
+    // For the TensorIR path, explicitly clear any CUDA context left active by
+    // unrelated prior work on this thread, so cuDNN's internal "is a context
+    // current?" checks reliably see this compile as truly deviceless. Other
+    // paths must keep the ambient context or cuDNN's precompiled engines
+    // segfault.
+    std::unique_ptr<ActivateContext> deactivate;
+    if (force_tensor_ir_) {
+      deactivate =
+          std::make_unique<stream_executor::gpu::ScopedDeactivateContext>();
+    }
     ABSL_ASSIGN_OR_RETURN(auto device_props,
-                     xla::gpu::BuildDeviceProperties(gpu_device_info));
+                          xla::gpu::BuildDeviceProperties(gpu_device_info));
     graph_.set_device_properties(device_props);
     RETURN_IF_CUDNN_FRONTEND_ERROR(graph_.validate());
     RETURN_IF_CUDNN_FRONTEND_ERROR(graph_.build_operation_graph());
@@ -6914,15 +7114,31 @@ absl::Status CudnnGraph::Build(dnn::DnnSupport* dnn_support,
   if (dnn_support) {
     const CudnnSupport& cudnn_support =
         static_cast<CudnnSupport&>(*dnn_support);
-    ABSL_ASSIGN_OR_RETURN(auto cudnn_handle,
-                     cudnn_support.cudnn_->GetCompilationHandle());
+    // See the comment in Prepare()'s device branch: only the TensorIR path
+    // needs the context cleared, everything else needs it activated as
+    // usual or cuDNN's precompiled engines segfault.
+    ABSL_ASSIGN_OR_RETURN(
+        auto cudnn,
+        cudnn_support.cudnn_->GetCompilationHandle(cudnn_support.parent_));
+    std::unique_ptr<ActivateContext> deactivate;
+    if (force_tensor_ir_) {
+      deactivate =
+          std::make_unique<stream_executor::gpu::ScopedDeactivateContext>();
+    }
     if (plan_id.has_value()) {
       RETURN_CUDNN_FRONTEND_STATUS(
-          graph_.build_plan_at_index(cudnn_handle, *plan_id));
+          graph_.build_plan_at_index(cudnn.handle(), *plan_id));
     }
-    RETURN_CUDNN_FRONTEND_STATUS(graph_.build_plans(cudnn_handle));
+    RETURN_CUDNN_FRONTEND_STATUS(graph_.build_plans(cudnn.handle()));
   } else {
     // no need to set_device_properties, it is done in Prepare()
+    // See the comment in Prepare()'s deviceless branch for why this is
+    // cleared only for the TensorIR path.
+    std::unique_ptr<ActivateContext> deactivate;
+    if (force_tensor_ir_) {
+      deactivate =
+          std::make_unique<stream_executor::gpu::ScopedDeactivateContext>();
+    }
     if (plan_id.has_value()) {
       RETURN_CUDNN_FRONTEND_STATUS(graph_.build_plan_at_index(*plan_id));
     }

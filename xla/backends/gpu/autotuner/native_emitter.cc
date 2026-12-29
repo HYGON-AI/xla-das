@@ -15,8 +15,10 @@ limitations under the License.
 
 #include "xla/backends/gpu/autotuner/native_emitter.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -24,6 +26,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "llvm/ADT/SmallSet.h"
 #include "xla/autotuning.pb.h"
 #include "xla/backends/autotuner/codegen_backend.h"
@@ -48,11 +51,17 @@ llvm::SmallSet<int64_t, 4> ComputeUnrollFactors(
   llvm::SmallSet<int64_t, 4> unroll_factors;
   unroll_factors.insert(default_unroll_factor);
 
-  auto analysis = HloFusionAnalysis::Create(instr, device_description);
-  int64_t num_elements = ShapeUtil::ElementsIn(analysis.first_result_shape());
+  HloFusionAnalysis analysis =
+      HloFusionAnalysis::Create(instr, device_description);
+  // Explore unrolled candidates whenever either the output or a reduction input
+  // can saturate the GPU; `default_unroll_factor` remains in `unroll_factors`
+  // so hardware profiling can reject candidates that lose wave occupancy.
+  int64_t max_elements =
+      std::max(ShapeUtil::ElementsIn(analysis.first_result_shape()),
+               GetMaxReduceInputElements(analysis.fusion()).value_or(0));
   int64_t n_threads_max = analysis.device_info().threads_per_core_limit() *
                           analysis.device_info().core_count();
-  if (num_elements >= n_threads_max &&
+  if (max_elements >= n_threads_max &&
       !MayCausePerformanceDropIfUnrolled(analysis.fusion())) {
     int64_t max_unroll_factor = MaxUnrollFactor(&analysis);
     unroll_factors.insert(max_unroll_factor);
@@ -88,7 +97,7 @@ NativeEmitterBackend::GetSupportedConfigs(const HloInstruction& instr) {
   }
 
   ABSL_ASSIGN_OR_RETURN(std::unique_ptr<BackendConfig> default_config,
-                   GetDefaultConfig(instr));
+                        GetDefaultConfig(instr));
   if (!default_config->has_native_emitter()) {
     return absl::InternalError("Expected NativeEmitterBackendConfig.");
   }
@@ -114,6 +123,10 @@ NativeEmitterBackend::GetSupportedConfigs(const HloInstruction& instr) {
 
 absl::StatusOr<std::unique_ptr<BackendConfig>>
 NativeEmitterBackend::GetDefaultConfig(const HloInstruction& instr) {
+  if (IsGenericTritonFusion(instr)) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        "NativeEmitterBackend: unsupported instruction: ", instr.name()));
+  }
   auto config = std::make_unique<BackendConfig>();
   NativeEmitterBackendConfig* native_emitter_config =
       config->mutable_native_emitter();
@@ -139,6 +152,10 @@ absl::Status NativeEmitterBackend::ApplyConfig(HloInstruction& instr,
   if (!config.has_native_emitter()) {
     return absl::InvalidArgumentError("Expected NativeEmitterBackendConfig.");
   }
+  if (IsGenericTritonFusion(instr)) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        "NativeEmitterBackend: unsupported instruction: ", instr.name()));
+  }
   const NativeEmitterBackendConfig& native_emitter_fusion_config =
       config.native_emitter();
   auto fusion_instr = Cast<HloFusionInstruction>(&instr);
@@ -150,7 +167,7 @@ absl::Status NativeEmitterBackend::ApplyConfig(HloInstruction& instr,
     fusion_instr->set_fusion_kind(HloInstruction::FusionKind::kInput);
   }
   ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_backend_config,
-                   instr.backend_config<GpuBackendConfig>());
+                        instr.backend_config<GpuBackendConfig>());
   *gpu_backend_config.mutable_native_emitter_backend_config() =
       native_emitter_fusion_config;
   ABSL_RETURN_IF_ERROR(fusion_instr->set_backend_config(gpu_backend_config));

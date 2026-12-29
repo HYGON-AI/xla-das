@@ -15,12 +15,13 @@ limitations under the License.
 
 #include "xla/hlo/ir/replica_group.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <cstdint>
 #include <memory>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "xla/array.h"
 #include "xla/array2d.h"
 #include "xla/hlo/ir/hlo_print_options.h"
@@ -391,6 +392,11 @@ TEST(MeshAxesReplicaGroupListTest, ValidatesIncompatibleAxes) {
             mesh, /*axes=*/{AxisRef(1, {1, 2})});
       },
       "Axis index must be less than number of axes");
+  EXPECT_DEATH(
+      {
+        MeshAxesReplicaGroupList negative_index(mesh, /*axes=*/{AxisRef(-1)});
+      },
+      "Axis index must be non-negative");
   EXPECT_DEATH(
       {
         MeshAxesReplicaGroupList index_out_of_bounds(

@@ -51,6 +51,7 @@
 #include "xla/python/ifrt/array_spec.h"
 #include "xla/python/ifrt/attribute_map.h"
 #include "xla/python/ifrt/basic_device_list.h"
+#include "xla/python/ifrt/cleanup.h"
 #include "xla/python/ifrt/compiler.h"
 #include "xla/python/ifrt/device.h"
 #include "xla/python/ifrt/device_list.h"
@@ -105,7 +106,7 @@ absl::StatusOr<IfrtArrayRef> MakeStringArrayFromHostBuffer(
     Shape shape, std::optional<absl::Span<const int64_t>> byte_strides,
     ShardingRef sharding) {
   ABSL_ASSIGN_OR_RETURN(std::vector<absl::Cord> string_host_buffer,
-                   DeserializeStringHostBufferFromString(*host_buffer));
+                        DeserializeStringHostBufferFromString(*host_buffer));
   const int64_t num_elements = shape.num_elements();
   if (static_cast<size_t>(num_elements) != string_host_buffer.size()) {
     return absl::InvalidArgumentError(absl::StrCat(
@@ -118,9 +119,10 @@ absl::StatusOr<IfrtArrayRef> MakeStringArrayFromHostBuffer(
       data, dtype, std::move(shape), byte_strides, std::move(sharding),
       /*layout=*/nullptr,
       xla::ifrt::Client::HostBufferSemantics::kImmutableUntilTransferCompletes,
-      /*on_done_with_host_buffer=*/
-      [host_buffer = std::move(host_buffer),
-       string_host_buffer = std::move(string_host_buffer)]() {});
+      /*host_buffer_hold=*/
+      MakeSharedCleanup(
+          [host_buffer = std::move(host_buffer),
+           string_host_buffer = std::move(string_host_buffer)]() {}));
 }
 
 // Parses a `MakeArraysFromHostBufferShardsRequest::ShardIndices` proto to
@@ -148,8 +150,10 @@ ParseMakeArraysFromHostBufferShardsSpecHostBufferProto(
     HostBufferStore* host_buffer_store,
     const MakeArraysFromHostBufferShardsRequest::HostBuffer&
         host_buffer_proto) {
-  ABSL_ASSIGN_OR_RETURN(DType dtype, DType::FromProto(host_buffer_proto.dtype()));
-  ABSL_ASSIGN_OR_RETURN(Shape shape, Shape::FromProto(host_buffer_proto.shape()));
+  ABSL_ASSIGN_OR_RETURN(DType dtype,
+                        DType::FromProto(host_buffer_proto.dtype()));
+  ABSL_ASSIGN_OR_RETURN(Shape shape,
+                        Shape::FromProto(host_buffer_proto.shape()));
   std::optional<std::vector<int64_t>> byte_strides;
   if (host_buffer_proto.has_byte_strides()) {
     byte_strides = FromByteStridesProto(host_buffer_proto.byte_strides());
@@ -159,10 +163,10 @@ ParseMakeArraysFromHostBufferShardsSpecHostBufferProto(
       host_buffer_store->Lookup(host_buffer_proto.host_buffer_handle(),
                                 /*timeout=*/absl::InfiniteDuration()));
   const void* data;
-  std::function<void()> on_done_with_host_buffer;
+  std::shared_ptr<const void> host_buffer_hold;
   if (dtype.kind() == DType::kString) {
     ABSL_ASSIGN_OR_RETURN(std::vector<absl::Cord> string_host_buffer,
-                     DeserializeStringHostBufferFromString(*host_buffer));
+                          DeserializeStringHostBufferFromString(*host_buffer));
     const int64_t num_elements = shape.num_elements();
     if (static_cast<size_t>(num_elements) != string_host_buffer.size()) {
       return absl::InvalidArgumentError(absl::StrCat(
@@ -170,29 +174,23 @@ ParseMakeArraysFromHostBufferShardsSpecHostBufferProto(
           " elements but shape requires ", num_elements, " elements"));
     }
     data = string_host_buffer.data();
-    on_done_with_host_buffer = [host_buffer = std::move(host_buffer),
-                                string_host_buffer =
-                                    std::move(string_host_buffer)]() mutable {
-      string_host_buffer.clear();
-      host_buffer.reset();
-    };
+    host_buffer_hold = MakeSharedCleanup(
+        [host_buffer = std::move(host_buffer),
+         string_host_buffer = std::move(string_host_buffer)]() {});
   } else if (dtype.kind() == DType::kToken) {
     data = nullptr;
-    on_done_with_host_buffer = []() {};
+    host_buffer_hold = nullptr;
   } else {
     ABSL_ASSIGN_OR_RETURN(const auto mem_region,
-                     ArrayMemRegion::FromMinimalMemRegion(*host_buffer, dtype,
-                                                          shape, byte_strides));
+                          ArrayMemRegion::FromMinimalMemRegion(
+                              *host_buffer, dtype, shape, byte_strides));
     data = mem_region.zeroth_element();
-    on_done_with_host_buffer = [host_buffer =
-                                    std::move(host_buffer)]() mutable {
-      host_buffer.reset();
-    };
+    host_buffer_hold = std::move(host_buffer);
   }
 
   return xla::ifrt::Client::HostBuffer{data, dtype, std::move(shape),
                                        std::move(byte_strides),
-                                       std::move(on_done_with_host_buffer)};
+                                       std::move(host_buffer_hold)};
 }
 
 // Returns a string_view that is guaranteed to be valid and constant until this
@@ -472,7 +470,7 @@ IfrtBackend::IfrtBackend(IfrtProxyVersion version, uint64_t session_id,
             tsl::ThreadOptions options;
             // Use a larger stack size since XLA often requires larger stacks
             // for compilation.
-            options.stack_size = 240 * 1024;
+            options.stack_size = 2 * 1024 * 1024;
             return options;
           }(),
           "IfrtBackend",
@@ -480,6 +478,7 @@ IfrtBackend::IfrtBackend(IfrtProxyVersion version, uint64_t session_id,
           /*num_threads=*/32),
       in_order_requests_processor_(
           std::make_unique<InOrderRequestsProcessor>(this)),
+      cancellation_handles_(std::make_shared<CancellationHandles>()),
       destroyed_user_context_ids_(std::make_shared<DestroyedUserContextIds>()) {
 }
 
@@ -641,6 +640,8 @@ tsl::Future<BackendInterface::Response> IfrtBackend::ProcessInternal(
           HandleDestructArrayRequest(std::move(request)));
     case IfrtRequest::RequestCase::kCompileRequest:
       return tsl::Future<Response>(HandleCompileRequest(std::move(request)));
+    case IfrtRequest::RequestCase::kDeserializeLoadedExecutableRequest:
+      return HandleDeserializeLoadedExecutableRequest(std::move(request));
     case IfrtRequest::RequestCase::kLoadedExecutableMetadataRequest:
       return HandleLoadedExecutableMetadataRequest(std::move(request));
     case IfrtRequest::RequestCase::kLoadedExecutableMpmdMetadataRequest:
@@ -711,6 +712,11 @@ tsl::Future<BackendInterface::Response> IfrtBackend::ProcessInternal(
     case IfrtRequest::RequestCase::kGetDefaultLayoutRequest:
       return tsl::Future<Response>(
           HandleGetDefaultLayoutRequest(std::move(request)));
+    case IfrtRequest::RequestCase::kCancelExecutionRequest:
+      return tsl::Future<Response>(
+          HandleCancelExecutionRequest(std::move(request)));
+    case IfrtRequest::RequestCase::kHashValuesRequest:
+      return HandleHashValuesRequest(std::move(request));
     default:
       LOG(ERROR) << "Got unimplemented request type: "
                  << request->DebugString();
@@ -897,7 +903,8 @@ IfrtBackend::HandleMakeArrayFromHostBufferRequest(
       Sharding::FromProto(client_.get(), make_array_request->sharding()));
   LayoutRef layout;
   if (make_array_request->has_layout()) {
-    ABSL_ASSIGN_OR_RETURN(layout, Layout::FromProto(make_array_request->layout()));
+    ABSL_ASSIGN_OR_RETURN(layout,
+                          Layout::FromProto(make_array_request->layout()));
   }
 
   const auto byte_strides = [&]() -> std::optional<std::vector<int64_t>> {
@@ -907,9 +914,9 @@ IfrtBackend::HandleMakeArrayFromHostBufferRequest(
     return FromByteStridesProto(make_array_request->byte_strides());
   }();
   ABSL_ASSIGN_OR_RETURN(const auto shape,
-                   Shape::FromProto(make_array_request->shape()));
+                        Shape::FromProto(make_array_request->shape()));
   ABSL_ASSIGN_OR_RETURN(const auto dtype,
-                   DType::FromProto(make_array_request->dtype()));
+                        DType::FromProto(make_array_request->dtype()));
   ABSL_ASSIGN_OR_RETURN(
       HostBufferStore::MemRegion host_buffer,
       host_buffer_store_->Lookup(host_buffer_handle,
@@ -918,22 +925,21 @@ IfrtBackend::HandleMakeArrayFromHostBufferRequest(
 
   IfrtArrayRef array;
   if (dtype.kind() == DType::kString) {
-    ABSL_ASSIGN_OR_RETURN(array,
-                     MakeStringArrayFromHostBuffer(
-                         client_.get(), std::move(host_buffer), dtype, shape,
-                         std::move(byte_strides), std::move(sharding)));
+    ABSL_ASSIGN_OR_RETURN(
+        array, MakeStringArrayFromHostBuffer(
+                   client_.get(), std::move(host_buffer), dtype, shape,
+                   std::move(byte_strides), std::move(sharding)));
   } else {
     ABSL_ASSIGN_OR_RETURN(const auto mem_region,
-                     ArrayMemRegion::FromMinimalMemRegion(*host_buffer, dtype,
-                                                          shape, byte_strides));
-    ABSL_ASSIGN_OR_RETURN(
-        array,
-        client_->MakeArrayFromHostBuffer(
-            mem_region.zeroth_element(), dtype, std::move(shape),
-            std::move(byte_strides), std::move(sharding), std::move(layout),
-            xla::ifrt::Client::HostBufferSemantics::
-                kImmutableUntilTransferCompletes,
-            [hold = std::move(host_buffer)]() mutable { hold.reset(); }));
+                          ArrayMemRegion::FromMinimalMemRegion(
+                              *host_buffer, dtype, shape, byte_strides));
+    ABSL_ASSIGN_OR_RETURN(array, client_->MakeArrayFromHostBuffer(
+                                     mem_region.zeroth_element(), dtype,
+                                     std::move(shape), std::move(byte_strides),
+                                     std::move(sharding), std::move(layout),
+                                     xla::ifrt::Client::HostBufferSemantics::
+                                         kImmutableUntilTransferCompletes,
+                                     std::move(host_buffer)));
   }
 
   std::unique_ptr<IfrtResponse> response =
@@ -1039,13 +1045,13 @@ IfrtBackend::HandleMakeErrorArraysRequest(
   std::vector<xla::ifrt::ArraySpec> array_specs;
   array_specs.reserve(make_array_request->array_specs_size());
   for (const auto& array_spec_proto : make_array_request->array_specs()) {
-    ABSL_ASSIGN_OR_RETURN(auto array_spec,
-                     ArraySpec::FromProto(client_.get(), array_spec_proto));
+    ABSL_ASSIGN_OR_RETURN(
+        auto array_spec, ArraySpec::FromProto(client_.get(), array_spec_proto));
     array_specs.push_back(std::move(array_spec));
   }
 
   ABSL_ASSIGN_OR_RETURN(std::vector<IfrtArrayRef> arrays,
-                   client_->MakeErrorArrays(error, array_specs));
+                        client_->MakeErrorArrays(error, array_specs));
 
   std::unique_ptr<IfrtResponse> response =
       NewIfrtResponse(request->request_metadata().op_id());
@@ -1067,7 +1073,8 @@ IfrtBackend::HandleAssembleArrayFromSingleDeviceArraysRequest(
       std::vector<IfrtArrayRef> arrays,
       array_store_.Find(assemble_request.single_device_array_handles()));
 
-  ABSL_ASSIGN_OR_RETURN(Shape shape, Shape::FromProto(assemble_request.shape()));
+  ABSL_ASSIGN_OR_RETURN(Shape shape,
+                        Shape::FromProto(assemble_request.shape()));
   ABSL_ASSIGN_OR_RETURN(
       auto sharding,
       Sharding::FromProto(client_.get(), assemble_request.sharding()));
@@ -1075,9 +1082,10 @@ IfrtBackend::HandleAssembleArrayFromSingleDeviceArraysRequest(
       auto array_copy_semantics,
       FromArrayCopySemanticsProto(assemble_request.copy_semantics()));
   ABSL_ASSIGN_OR_RETURN(auto single_device_shard_semantics,
-                   FromSingleDeviceShardSemanticsProto(
-                       assemble_request.single_device_shard_semantics()));
-  ABSL_ASSIGN_OR_RETURN(DType dtype, DType::FromProto(assemble_request.dtype()));
+                        FromSingleDeviceShardSemanticsProto(
+                            assemble_request.single_device_shard_semantics()));
+  ABSL_ASSIGN_OR_RETURN(DType dtype,
+                        DType::FromProto(assemble_request.dtype()));
   ABSL_ASSIGN_OR_RETURN(
       IfrtArrayRef array,
       client_->AssembleArrayFromSingleDeviceArrays(
@@ -1097,11 +1105,18 @@ IfrtBackend::HandleRemapArraysRequest(ArrayStore::Reservation& asr,
   const auto& remap_request = request->remap_arrays_request();
 
   ABSL_ASSIGN_OR_RETURN(std::vector<IfrtArrayRef> arrays,
-                   array_store_.Find(remap_request.array_handles()));
-  ABSL_ASSIGN_OR_RETURN(RemapPlan plan,
-                   RemapPlan::FromProto(client_.get(), remap_request.plan()));
-  ABSL_ASSIGN_OR_RETURN(auto semantics,
-                   FromArrayCopySemanticsProto(remap_request.copy_semantics()));
+                        array_store_.Find(remap_request.array_handles()));
+  ABSL_ASSIGN_OR_RETURN(
+      RemapPlan plan,
+      RemapPlan::FromProto(client_.get(), remap_request.plan()));
+  // The plan comes from the proxy client, so reject inconsistent array specs
+  // here rather than relying on every `Client::RemapArrays()` implementation.
+  // The result is cached in `plan`, so implementations that validate again do
+  // not pay for it twice. The slower shard-level checks of `Validate()` are
+  // left to the implementation.
+  ABSL_RETURN_IF_ERROR(plan.ValidateArraySpecs());
+  ABSL_ASSIGN_OR_RETURN(auto semantics, FromArrayCopySemanticsProto(
+                                            remap_request.copy_semantics()));
 
   ABSL_ASSIGN_OR_RETURN(
       auto out_arrays,
@@ -1122,17 +1137,17 @@ IfrtBackend::HandleBitcastArraysRequest(ArrayStore::Reservation& asr,
   const auto& bitcast_request = request->bitcast_arrays_request();
 
   ABSL_ASSIGN_OR_RETURN(std::vector<IfrtArrayRef> arrays,
-                   array_store_.Find(bitcast_request.array_handles()));
+                        array_store_.Find(bitcast_request.array_handles()));
 
   std::vector<ArraySpec> array_specs;
   array_specs.reserve(bitcast_request.array_specs_size());
   for (const auto& array_spec_proto : bitcast_request.array_specs()) {
-    ABSL_ASSIGN_OR_RETURN(auto array_spec,
-                     ArraySpec::FromProto(client_.get(), array_spec_proto));
+    ABSL_ASSIGN_OR_RETURN(
+        auto array_spec, ArraySpec::FromProto(client_.get(), array_spec_proto));
     array_specs.push_back(std::move(array_spec));
   }
   ABSL_ASSIGN_OR_RETURN(auto semantics, FromArrayCopySemanticsProto(
-                                       bitcast_request.copy_semantics()));
+                                            bitcast_request.copy_semantics()));
 
   ABSL_ASSIGN_OR_RETURN(
       auto out_arrays,
@@ -1154,17 +1169,17 @@ IfrtBackend::HandleReshardArraysRequest(ArrayStore::Reservation& asr,
   const auto& reshard_request = request->reshard_arrays_request();
 
   ABSL_ASSIGN_OR_RETURN(std::vector<IfrtArrayRef> arrays,
-                   array_store_.Find(reshard_request.array_handles()));
+                        array_store_.Find(reshard_request.array_handles()));
 
   std::vector<ArraySpec> array_specs;
   array_specs.reserve(reshard_request.array_specs_size());
   for (const auto& array_spec_proto : reshard_request.array_specs()) {
-    ABSL_ASSIGN_OR_RETURN(auto array_spec,
-                     ArraySpec::FromProto(client_.get(), array_spec_proto));
+    ABSL_ASSIGN_OR_RETURN(
+        auto array_spec, ArraySpec::FromProto(client_.get(), array_spec_proto));
     array_specs.push_back(std::move(array_spec));
   }
   ABSL_ASSIGN_OR_RETURN(auto semantics, FromArrayCopySemanticsProto(
-                                       reshard_request.copy_semantics()));
+                                            reshard_request.copy_semantics()));
 
   ABSL_ASSIGN_OR_RETURN(
       auto out_arrays,
@@ -1210,7 +1225,7 @@ IfrtBackend::HandleCopyToStringHostBufferRequest(
        host_buffer_handle = copy_to_host.host_buffer_handle()]()
           -> absl::StatusOr<BackendInterface::Response> {
         ABSL_ASSIGN_OR_RETURN(auto serialized_string_host_buffer,
-                         SerializeStringHostBuffer(*host_buffer));
+                              SerializeStringHostBuffer(*host_buffer));
         ABSL_RETURN_IF_ERROR(host_buffer_store_->Store(
             host_buffer_handle, std::move(*serialized_string_host_buffer)));
 
@@ -1273,8 +1288,8 @@ IfrtBackend::HandleCopyToHostBufferRequest(
        host_buffer = std::move(host_buffer),
        host_buffer_handle = copy_to_host.host_buffer_handle()]()
           -> absl::StatusOr<BackendInterface::Response> {
-        ABSL_RETURN_IF_ERROR(host_buffer_store_->Store(host_buffer_handle,
-                                                  *std::move(host_buffer)));
+        ABSL_RETURN_IF_ERROR(host_buffer_store_->Store(
+            host_buffer_handle, *std::move(host_buffer)));
 
         std::unique_ptr<IfrtResponse> response = NewIfrtResponse(op_id);
         response->mutable_copy_to_host_buffer_response();
@@ -1288,16 +1303,17 @@ IfrtBackend::HandleDisassembleIntoSingleDeviceArraysRequest(
   const auto& disassemble_request =
       request->disassemble_into_single_device_arrays_request();
   ABSL_ASSIGN_OR_RETURN(IfrtArrayRef array,
-                   array_store_.Find(disassemble_request.array_handle()));
-  ABSL_ASSIGN_OR_RETURN(auto single_device_shard_semantics,
-                   FromSingleDeviceShardSemanticsProto(
-                       disassemble_request.single_device_shard_semantics()));
+                        array_store_.Find(disassemble_request.array_handle()));
+  ABSL_ASSIGN_OR_RETURN(
+      auto single_device_shard_semantics,
+      FromSingleDeviceShardSemanticsProto(
+          disassemble_request.single_device_shard_semantics()));
 
   // TODO(b/282757875): Consider other ArrayCopySemantics.
   ABSL_ASSIGN_OR_RETURN(auto single_device_arrays,
-                   array->DisassembleIntoSingleDeviceArrays(
-                       xla::ifrt::ArrayCopySemantics::kReuseInput,
-                       single_device_shard_semantics));
+                        array->DisassembleIntoSingleDeviceArrays(
+                            xla::ifrt::ArrayCopySemantics::kReuseInput,
+                            single_device_shard_semantics));
 
   std::vector<uint64_t> response_handles =
       asr.Fill(std::move(single_device_arrays));
@@ -1314,14 +1330,14 @@ absl::StatusOr<BackendInterface::Response> IfrtBackend::HandleCopyArraysRequest(
   const auto& copy_arrays_request = request->copy_arrays_request();
 
   ABSL_ASSIGN_OR_RETURN(std::vector<IfrtArrayRef> arrays,
-                   array_store_.Find(copy_arrays_request.array_handles()));
+                        array_store_.Find(copy_arrays_request.array_handles()));
 
   std::optional<DeviceListRef> devices;
   if (!copy_arrays_request.device_ids().empty()) {
     BasicDeviceList::Devices ds;
     for (const auto& device_id : copy_arrays_request.device_ids()) {
       ABSL_ASSIGN_OR_RETURN(ds.emplace_back(),
-                       client_->LookupDevice(DeviceId(device_id)));
+                            client_->LookupDevice(DeviceId(device_id)));
     }
     ABSL_ASSIGN_OR_RETURN(devices, client_->MakeDeviceList(std::move(ds)));
   }
@@ -1334,8 +1350,9 @@ absl::StatusOr<BackendInterface::Response> IfrtBackend::HandleCopyArraysRequest(
       memory_kind.emplace(MemoryKind());
     }
   }
-  ABSL_ASSIGN_OR_RETURN(auto semantics, FromArrayCopySemanticsProto(
-                                       copy_arrays_request.copy_semantics()));
+  ABSL_ASSIGN_OR_RETURN(
+      auto semantics,
+      FromArrayCopySemanticsProto(copy_arrays_request.copy_semantics()));
 
   ABSL_ASSIGN_OR_RETURN(
       auto new_arrays,
@@ -1360,8 +1377,8 @@ IfrtBackend::HandleFullyReplicatedShardRequest(
       IfrtArrayRef array,
       array_store_.Find(fully_replicated_shard_request.array_handle()));
   ABSL_ASSIGN_OR_RETURN(auto semantics,
-                   FromArrayCopySemanticsProto(
-                       fully_replicated_shard_request.copy_semantics()));
+                        FromArrayCopySemanticsProto(
+                            fully_replicated_shard_request.copy_semantics()));
 
   // Here we are making the assumption that the `FullyReplicatedShard` returns
   // the Array corresponding to the first device in the sharding - as needed by
@@ -1439,6 +1456,90 @@ IfrtBackend::HandleDestructArrayRequest(std::unique_ptr<IfrtRequest> request) {
   return ifrt_resp;
 }
 
+void IfrtBackend::PopulateCompileResponse(
+    xla::ifrt::LoadedExecutableRef executable,
+    std::vector<std::shared_ptr<RemoteLoadedHostCallbackQueue>>
+        host_callback_queues,
+    CompileResponse* compile_resp) {
+  uint64_t handle = handle_generator_.GenerateAtServer();
+  compile_resp->set_loaded_executable_handle(handle);
+
+  std::vector<uint64_t> host_callback_handles(host_callback_queues.size());
+  handle_generator_.GenerateAtServerBulk(absl::MakeSpan(host_callback_handles));
+  compile_resp->mutable_loaded_host_callback_handles()->Add(
+      host_callback_handles.begin(), host_callback_handles.end());
+
+  // Populate executable metadata.
+  compile_resp->set_name(AsProtoStringData(executable->name()));
+  if (std::optional<xla::ifrt::DeviceListRef> device_list =
+          executable->devices();
+      device_list.has_value()) {
+    compile_resp->set_num_devices((*device_list)->size());
+    for (const auto* device :
+         (*device_list)->AddressableDeviceList()->devices()) {
+      compile_resp->add_addressable_device_ids(device->Id().value());
+    }
+    for (const auto* device : (*device_list)->devices()) {
+      compile_resp->add_device_ids(device->Id().value());
+    }
+  }
+  // TODO(b/282757875): Consider making fingerprint calculation asynchronous
+  // if it is expected to take long.
+  auto fingerprint = executable->Fingerprint();
+  if (!fingerprint.ok()) {
+    *compile_resp->mutable_fingerprint_error() =
+        tsl::StatusToProto(fingerprint.status());
+  } else if (fingerprint->has_value()) {
+    compile_resp->set_fingerprint_value(std::move(fingerprint)->value());
+  }
+  if (protocol_version() >= protocol_version::kMpmdLoadedExecutableMethods) {
+    auto* mpmd_executable = dyn_cast<MpmdLoadedExecutable>(executable.get());
+    // Only populate MPMD addressable devices for MPMD executables.
+    if (mpmd_executable != nullptr) {
+      auto mpmd_addressable_devices =
+          mpmd_executable->GetMpmdAddressableDevices();
+      if (mpmd_addressable_devices.ok()) {
+        for (const auto& [name, devices] : *mpmd_addressable_devices) {
+          auto& device_list = (*compile_resp->mutable_mpmd_addressable_devices()
+                                    ->mutable_mpmd_addressable_devices())[name];
+          for (const auto* device : devices) {
+            device_list.add_mpmd_addressable_device_ids(device->Id().value());
+          }
+        }
+      } else {
+        *compile_resp->mutable_mpmd_addressable_devices_error() =
+            tsl::StatusToProto(mpmd_addressable_devices.status());
+      }
+    }
+  }
+  // Register the ready future to `futures_`. Caller is expected to call
+  // `CheckFuture` exactly once to check for its status and erase it. In
+  // future, we may introduce separate mechanisms to remove futures from
+  // `futures_` without checking its status for situations where futures are
+  // not used.
+  //
+  // TODO(junwhan): Clean this up once the client stops querying the ready
+  // future.
+  {
+    absl::MutexLock lock(futures_mutex_);
+    compile_resp->set_ready_future_handle(handle_generator_.GenerateAtServer());
+    futures_.insert({compile_resp->ready_future_handle(), absl::OkStatus()});
+  }
+
+  {
+    absl::MutexLock lock(executables_mutex_);
+    executables_.insert({handle, std::make_shared<LoadedExecutableWithInfo>(
+                                     std::move(executable))});
+  }
+  {
+    absl::MutexLock lock(host_callback_queues_mutex_);
+    for (int i = 0; i < host_callback_queues.size(); ++i) {
+      host_callback_queues_.insert(
+          {host_callback_handles[i], std::move(host_callback_queues[i])});
+    }
+  }
+}
+
 tsl::Future<BackendInterface::Response> IfrtBackend::HandleCompileRequest(
     std::unique_ptr<IfrtRequest> request) {
   // Perform compilation on a thread pool in order to (1) avoid blocking the RPC
@@ -1451,12 +1552,13 @@ tsl::Future<BackendInterface::Response> IfrtBackend::HandleCompileRequest(
     auto deserialize_program_options =
         std::make_unique<DeserializeProgramOptions>(client_.get());
 
-    ABSL_ASSIGN_OR_RETURN(auto program, Deserialize<xla::ifrt::Program>(
-                                       compile_request.program(),
-                                       std::move(deserialize_program_options)));
+    ABSL_ASSIGN_OR_RETURN(
+        auto program,
+        Deserialize<xla::ifrt::Program>(
+            compile_request.program(), std::move(deserialize_program_options)));
     ABSL_ASSIGN_OR_RETURN(auto options, Deserialize<xla::ifrt::CompileOptions>(
-                                       compile_request.compile_options(),
-                                       /*options=*/nullptr));
+                                            compile_request.compile_options(),
+                                            /*options=*/nullptr));
 
     // Deserialize host callbacks. IFRT proxy currently allows only one type of
     // host callbacks from the client (`RemoteLoadedHostCallback`) and this is
@@ -1469,10 +1571,11 @@ tsl::Future<BackendInterface::Response> IfrtBackend::HandleCompileRequest(
       for (int i = 0; i < compile_request.host_callbacks_size(); ++i) {
         host_callback_queues.emplace_back(
             std::make_shared<RemoteLoadedHostCallbackQueue>());
-        ABSL_ASSIGN_OR_RETURN(loaded_host_callbacks.emplace_back(),
-                         RemoteLoadedHostCallback::CreateFromSerialized(
-                             client_.get(), compile_request.host_callbacks(i),
-                             host_callback_queues.back()));
+        ABSL_ASSIGN_OR_RETURN(
+            loaded_host_callbacks.emplace_back(),
+            RemoteLoadedHostCallback::CreateFromSerialized(
+                client_.get(), compile_request.host_callbacks(i),
+                host_callback_queues.back()));
       }
       if (!loaded_host_callbacks.empty()) {
         if (auto xla_options =
@@ -1493,99 +1596,101 @@ tsl::Future<BackendInterface::Response> IfrtBackend::HandleCompileRequest(
       // assignments. In the meantime, devices are obtained from the device
       // assignment in compile_options.
       ABSL_ASSIGN_OR_RETURN(xla_options->devices,
-                       xla::ifrt::GetDeviceListFromXlaCompileOptions(
-                           client_.get(), xla_options->compile_options));
+                            xla::ifrt::GetDeviceListFromXlaCompileOptions(
+                                client_.get(), xla_options->compile_options));
     }
 
-    ABSL_ASSIGN_OR_RETURN(auto executable, client_->GetDefaultCompiler()
-                                          ->CompileAndLoad(std::move(program),
-                                                           std::move(options))
-                                          .Await());
+    ABSL_ASSIGN_OR_RETURN(
+        auto executable,
+        client_->GetDefaultCompiler()
+            ->CompileAndLoad(std::move(program), std::move(options))
+            .Await());
 
     std::unique_ptr<IfrtResponse> ifrt_resp =
         NewIfrtResponse(request->request_metadata().op_id());
-    auto* compile_resp = ifrt_resp->mutable_compile_response();
+    PopulateCompileResponse(std::move(executable),
+                            std::move(host_callback_queues),
+                            ifrt_resp->mutable_compile_response());
+    return ifrt_resp;
+  };
+  return AsyncExecute(std::move(f), &compile_thread_pool_);
+}
 
-    uint64_t handle = handle_generator_.GenerateAtServer();
-    compile_resp->set_loaded_executable_handle(handle);
+tsl::Future<BackendInterface::Response>
+IfrtBackend::HandleDeserializeLoadedExecutableRequest(
+    std::unique_ptr<IfrtRequest> request) {
+  // Like compilation, loading a serialized executable can take long and use
+  // deep stacks. Run it on the compile thread pool. The lookup of the uploaded
+  // bytes runs there too, because it can wait for the upload and must not block
+  // the thread that processes the session requests.
+  auto f = [this, request = std::shared_ptr<IfrtRequest>(
+                      std::move(request))]() -> absl::StatusOr<Response> {
+    const DeserializeLoadedExecutableRequest& deserialize_request =
+        request->deserialize_loaded_executable_request();
+    const uint64_t host_buffer_handle =
+        deserialize_request.serialized_executable_handle();
 
-    std::vector<uint64_t> host_callback_handles(host_callback_queues.size());
-    handle_generator_.GenerateAtServerBulk(
-        absl::MakeSpan(host_callback_handles));
-    compile_resp->mutable_loaded_host_callback_handles()->Add(
-        host_callback_handles.begin(), host_callback_handles.end());
+    // Delete the host buffer on every path, also when a check or the lookup
+    // fails. Otherwise a rejected request leaves the bytes in the store.
+    absl::Cleanup delete_host_buffer = [&] {
+      host_buffer_store_->Delete(host_buffer_handle).IgnoreError();
+    };
 
-    // Populate executable metadata.
-    compile_resp->set_name(AsProtoStringData(executable->name()));
-    compile_resp->set_num_devices(executable->num_devices());
-    for (const auto* device : executable->addressable_devices()) {
-      compile_resp->add_addressable_device_ids(device->Id().value());
+    if (host_buffer_handle == 0) {
+      return absl::InvalidArgumentError(
+          "`DeserializeLoadedExecutable` requires a host buffer handle");
     }
-    if (std::optional<xla::ifrt::DeviceListRef> device_list =
-            executable->devices();
-        device_list.has_value()) {
-      for (const auto* device : (*device_list)->devices()) {
-        compile_resp->add_device_ids(device->Id().value());
+
+    ABSL_ASSIGN_OR_RETURN(
+        HostBufferStore::MemRegion host_buffer,
+        host_buffer_store_->Lookup(host_buffer_handle,
+                                   /*timeout=*/absl::InfiniteDuration()));
+    // Wrap the bytes without copying. The `Cord` keeps the region alive.
+    // `MakeCordFromExternal` may copy small buffers and release them at once.
+    absl::Cord serialized = absl::MakeCordFromExternal(
+        *host_buffer, [keep_alive = host_buffer]() {});
+    std::move(delete_host_buffer).Invoke();
+
+    auto xla_options =
+        std::make_unique<xla::ifrt::XlaDeserializeExecutableOptions>();
+    if (deserialize_request.has_compile_options()) {
+      ABSL_ASSIGN_OR_RETURN(
+          auto compile_options,
+          Deserialize<xla::ifrt::CompileOptions>(
+              deserialize_request.compile_options(), /*options=*/nullptr));
+      ABSL_ASSIGN_OR_RETURN(
+          auto xla_compile_options,
+          xla::ifrt::GetXlaCompileOptions(std::move(compile_options)));
+      xla_options->compile_options =
+          std::move(xla_compile_options->compile_options);
+    }
+
+    if (deserialize_request.device_ids_size() > 0) {
+      std::vector<xla::ifrt::Device*> device_vector;
+      device_vector.reserve(deserialize_request.device_ids_size());
+      for (const int32_t device_id : deserialize_request.device_ids()) {
+        ABSL_ASSIGN_OR_RETURN(
+            xla::ifrt::Device* const device,
+            client_->LookupDevice(xla::ifrt::DeviceId(device_id)));
+        device_vector.push_back(device);
       }
-    }
-    // TODO(b/282757875): Consider making fingerprint calculation asynchronous
-    // if it is expected to take long.
-    auto fingerprint = executable->Fingerprint();
-    if (!fingerprint.ok()) {
-      *compile_resp->mutable_fingerprint_error() =
-          tsl::StatusToProto(fingerprint.status());
-    } else if (fingerprint->has_value()) {
-      compile_resp->set_fingerprint_value(std::move(fingerprint)->value());
-    }
-    if (protocol_version() >= protocol_version::kMpmdLoadedExecutableMethods) {
-      auto* mpmd_executable = dyn_cast<MpmdLoadedExecutable>(executable.get());
-      // Only populate MPMD addressable devices for MPMD executables.
-      if (mpmd_executable != nullptr) {
-        auto mpmd_addressable_devices =
-            mpmd_executable->GetMpmdAddressableDevices();
-        if (mpmd_addressable_devices.ok()) {
-          for (const auto& [name, devices] : *mpmd_addressable_devices) {
-            auto& device_list =
-                (*compile_resp->mutable_mpmd_addressable_devices()
-                      ->mutable_mpmd_addressable_devices())[name];
-            for (const auto* device : devices) {
-              device_list.add_mpmd_addressable_device_ids(device->Id().value());
-            }
-          }
-        } else {
-          *compile_resp->mutable_mpmd_addressable_devices_error() =
-              tsl::StatusToProto(mpmd_addressable_devices.status());
-        }
-      }
-    }
-    // Register the ready future to `futures_`. Caller is expected to call
-    // `CheckFuture` exactly once to check for its status and erase it. In
-    // future, we may introduce separate mechanisms to remove futures from
-    // `futures_` without checking its status for situations where futures are
-    // not used.
-    //
-    // TODO(junwhan): Clean this up once the client stops querying the ready
-    // future.
-    {
-      absl::MutexLock lock(futures_mutex_);
-      compile_resp->set_ready_future_handle(
-          handle_generator_.GenerateAtServer());
-      futures_.insert({compile_resp->ready_future_handle(), absl::OkStatus()});
+      ABSL_ASSIGN_OR_RETURN(xla_options->devices,
+                            client_->MakeDeviceList(device_vector));
     }
 
-    {
-      absl::MutexLock lock(executables_mutex_);
-      executables_.insert({handle, std::make_shared<LoadedExecutableWithInfo>(
-                                       std::move(executable))});
-    }
-    {
-      absl::MutexLock lock(host_callback_queues_mutex_);
-      for (int i = 0; i < host_callback_queues.size(); ++i) {
-        host_callback_queues_.insert(
-            {host_callback_handles[i], std::move(host_callback_queues[i])});
-      }
-    }
+    ABSL_ASSIGN_OR_RETURN(
+        auto executable,
+        client_->GetDefaultCompiler()
+            ->DeserializeLoadedExecutable(serialized, std::move(xla_options))
+            .Await());
 
+    std::unique_ptr<IfrtResponse> ifrt_resp =
+        NewIfrtResponse(request->request_metadata().op_id());
+    PopulateCompileResponse(
+        std::move(executable),
+        /*host_callback_queues=*/{},
+        ifrt_resp->mutable_deserialize_loaded_executable_response()
+            ->mutable_compile_response());
     return ifrt_resp;
   };
   return AsyncExecute(std::move(f), &compile_thread_pool_);
@@ -1856,15 +1961,16 @@ IfrtBackend::HandleLoadedExecutableExecuteRequest(
     ArrayStore::Reservation& asr, std::unique_ptr<IfrtRequest> request) {
   const LoadedExecutableExecuteRequest& execute =
       request->loaded_executable_execute_request();
-  ABSL_ASSIGN_OR_RETURN(std::shared_ptr<LoadedExecutableWithInfo> executable_info,
-                   GetLoadedExecutable(execute.loaded_executable_handle()));
+  ABSL_ASSIGN_OR_RETURN(
+      std::shared_ptr<LoadedExecutableWithInfo> executable_info,
+      GetLoadedExecutable(execute.loaded_executable_handle()));
 
   ABSL_ASSIGN_OR_RETURN(std::vector<IfrtArrayRef> args,
-                   array_store_.Find(execute.args_handles()));
+                        array_store_.Find(execute.args_handles()));
 
   ABSL_ASSIGN_OR_RETURN(auto execute_options,
-                   xla::ifrt::LoadedExecutable::ExecuteOptions::FromProto(
-                       execute.execute_options()));
+                        xla::ifrt::LoadedExecutable::ExecuteOptions::FromProto(
+                            execute.execute_options()));
 
   if (execute.result_status_handle() != 0) {
     TF_RET_CHECK(execute_options.fill_status);
@@ -1876,7 +1982,7 @@ IfrtBackend::HandleLoadedExecutableExecuteRequest(
     d.reserve(execute.device_ids_size());
     for (const int32_t device_id : execute.device_ids()) {
       ABSL_ASSIGN_OR_RETURN(d.emplace_back(),
-                       client_->LookupDevice(DeviceId(device_id)));
+                            client_->LookupDevice(DeviceId(device_id)));
     }
     ABSL_ASSIGN_OR_RETURN(devices, client_->MakeDeviceList(std::move(d)));
   }
@@ -1887,8 +1993,8 @@ IfrtBackend::HandleLoadedExecutableExecuteRequest(
   }
 
   ABSL_ASSIGN_OR_RETURN(xla::ifrt::LoadedExecutable::ExecuteResult result,
-                   executable_info->executable->Execute(
-                       absl::MakeSpan(args), execute_options, devices));
+                        executable_info->executable->Execute(
+                            absl::MakeSpan(args), execute_options, devices));
 
   // The proxy client expects (and the IFRT API implicitly guarantees) that
   // output specs of a `LoadedExecutable` remains constant across `Execute()`
@@ -1964,6 +2070,24 @@ IfrtBackend::HandleLoadedExecutableExecuteRequest(
   // assigns values to client-minted handles, and assumes this is done
   // atomically (as in ACID) across all handles.
   [&]() -> void {
+    // The cancellation handle is retained only while the execution status is
+    // tracked, so that the entry is released once the execution completes. The
+    // client only sends a cancellation handle when `fill_status` is set.
+    const uint64_t cancellation_handle = execute.cancellation_handle();
+    if (cancellation_handle != 0 && result.cancellation_handle != nullptr &&
+        result.status.IsValid()) {
+      {
+        absl::MutexLock lock(cancellation_handles_->mu);
+        cancellation_handles_->handles.insert(
+            {cancellation_handle, std::move(result.cancellation_handle)});
+      }
+      result.status.OnReady([cancellation_handles = cancellation_handles_,
+                             cancellation_handle](const absl::Status&) {
+        absl::MutexLock lock(cancellation_handles->mu);
+        cancellation_handles->handles.erase(cancellation_handle);
+      });
+    }
+
     if (execute_options.fill_status) {
       uint64_t status_handle = execute.result_status_handle();
       if (status_handle == 0) {
@@ -2269,10 +2393,11 @@ IfrtBackend::HandleGetDefaultDeviceAssignmentRequest(
     std::unique_ptr<IfrtRequest> request) {
   const auto& get_default_device_assignment_request =
       request->get_default_device_assignment_request();
-  ABSL_ASSIGN_OR_RETURN(auto assignment,
-                   client_->GetDefaultDeviceAssignment(
-                       get_default_device_assignment_request.num_replicas(),
-                       get_default_device_assignment_request.num_partitions()));
+  ABSL_ASSIGN_OR_RETURN(
+      auto assignment,
+      client_->GetDefaultDeviceAssignment(
+          get_default_device_assignment_request.num_replicas(),
+          get_default_device_assignment_request.num_partitions()));
 
   auto ifrt_resp = NewIfrtResponse(request->request_metadata().op_id());
 
@@ -2292,7 +2417,7 @@ IfrtBackend::HandleGetDefaultLayoutRequest(
   const auto& get_default_layout_request =
       request->get_default_layout_request();
   ABSL_ASSIGN_OR_RETURN(auto dtype,
-                   DType::FromProto(get_default_layout_request.dtype()));
+                        DType::FromProto(get_default_layout_request.dtype()));
   ABSL_ASSIGN_OR_RETURN(
       Device* const device,
       client_->LookupDevice(DeviceId(get_default_layout_request.device_id())));
@@ -2311,6 +2436,65 @@ IfrtBackend::HandleGetDefaultLayoutRequest(
        ->mutable_serialized_pjrt_layout() = layout->Serialize();
 
   return ifrt_resp;
+}
+
+absl::StatusOr<BackendInterface::Response>
+IfrtBackend::HandleCancelExecutionRequest(
+    std::unique_ptr<IfrtRequest> request) {
+  const auto& cancel_request = request->cancel_execution_request();
+  absl::Status error = tsl::StatusFromProto(cancel_request.error());
+  if (error.ok()) {
+    return absl::InvalidArgumentError(
+        "CancelExecution requires a non-OK status");
+  }
+  xla::ifrt::LoadedExecutable::CancellationHandle cancellation_handle;
+  {
+    absl::MutexLock lock(cancellation_handles_->mu);
+    auto node = cancellation_handles_->handles.extract(
+        cancel_request.cancellation_handle());
+    if (!node.empty()) {
+      cancellation_handle = std::move(node.mapped());
+    }
+  }
+  if (cancellation_handle != nullptr) {
+    client_->CancelExecution(std::move(cancellation_handle), std::move(error));
+  }
+
+  auto ifrt_resp = NewIfrtResponse(request->request_metadata().op_id());
+  ifrt_resp->mutable_cancel_execution_response();
+  return ifrt_resp;
+}
+
+tsl::Future<BackendInterface::Response> IfrtBackend::HandleHashValuesRequest(
+    std::unique_ptr<IfrtRequest> request) {
+  const HashValuesRequest& hash_request = request->hash_values_request();
+  absl::StatusOr<xla::ifrt::Client::HashMode> hash_mode =
+      FromHashModeProto(hash_request.hash_mode());
+  if (!hash_mode.ok()) {
+    return tsl::Future<Response>(hash_mode.status());
+  }
+
+  std::vector<xla::ifrt::ValueRef> values;
+  values.reserve(hash_request.value_handles_size());
+  for (const uint64_t value_handle : hash_request.value_handles()) {
+    // TODO(b/261991179): Support other Value types.
+    absl::StatusOr<IfrtArrayRef> array = array_store_.Find(value_handle);
+    if (!array.ok()) {
+      return tsl::Future<Response>(array.status());
+    }
+    values.push_back(*std::move(array));
+  }
+
+  return client_->HashValues(values, *hash_mode)
+      .Map<BackendInterface::Response>(
+          [op_id = request->request_metadata().op_id()](
+              const std::vector<uint64_t>& hashes) {
+            Response ifrt_resp = NewIfrtResponse(op_id);
+            HashValuesResponse* hash_resp =
+                ifrt_resp->mutable_hash_values_response();
+            hash_resp->mutable_hashes()->Assign(hashes.begin(), hashes.end());
+            return ifrt_resp;
+          });
 }
 
 absl::StatusOr<std::shared_ptr<IfrtBackend::LoadedExecutableWithInfo>>

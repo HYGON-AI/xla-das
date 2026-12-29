@@ -13,12 +13,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <gtest/gtest.h>
+
 #include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
 
-#include <gtest/gtest.h>
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -207,15 +208,15 @@ IntrinsicTestSpec CpuUnaryIntrinsicTestCases[] = {
 
     IntrinsicTestSpec{
         HloOpcode::kLog, F32, true, kTriple_x86_64, "",
-        R"(CHECK: fadd fast <4 x float> splat (float f0x3DEF251A)"},
+        R"(CHECK: @llvm.fma.v4f32(<4 x float> {{.*}}, <4 x float> splat (float f0x3EB5CBDB)"},
 
     IntrinsicTestSpec{
         HloOpcode::kLog, F32, true, kTriple_x86_64, "+avx",
-        R"(CHECK: fadd fast <8 x float> splat (float f0x3DEF251A)"},
+        R"(CHECK: @llvm.fma.v8f32(<8 x float> {{.*}}, <8 x float> splat (float f0x3EB5CBDB)"},
 
     IntrinsicTestSpec{
         HloOpcode::kLog, F32, true, kTriple_android_arm, "",
-        R"(CHECK: fadd fast <4 x float> splat (float f0x3DEF251A)"}};
+        R"(CHECK: @llvm.fma.v4f32(<4 x float> {{.*}}, <4 x float> splat (float f0x3EB5CBDB)"}};
 
 INSTANTIATE_TEST_SUITE_P(CpuUnaryIntrinsicTestInstantiation,
                          CpuUnaryIntrinsicTest,

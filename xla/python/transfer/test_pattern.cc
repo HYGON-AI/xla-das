@@ -21,6 +21,7 @@ limitations under the License.
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "tsl/platform/test.h"
 #include "xla/python/ifrt/array.h"
 #include "xla/python/ifrt/client.h"
 #include "xla/python/ifrt/device.h"
@@ -29,7 +30,6 @@ limitations under the License.
 #include "xla/python/ifrt/shape.h"
 #include "xla/python/ifrt/sharding.h"
 #include "xla/tsl/concurrency/ref_count.h"
-#include "tsl/platform/test.h"
 
 namespace aux::tests {
 
@@ -50,7 +50,8 @@ absl::StatusOr<xla::ifrt::ArrayRef> CopyTestPatternToDevice(
       xla::ifrt::SingleDeviceSharding::Create(dest_device,
                                               xla::ifrt::MemoryKind()),
       /*layout=*/nullptr,
-      xla::ifrt::Client::HostBufferSemantics::kImmutableOnlyDuringCall, [] {});
+      xla::ifrt::Client::HostBufferSemantics::kImmutableOnlyDuringCall,
+      /*host_buffer_hold=*/nullptr);
 }
 
 }  // namespace aux::tests

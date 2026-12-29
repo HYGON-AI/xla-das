@@ -51,7 +51,6 @@ void UnbufferizePass::runOnOperation() {
   IRRewriter rewriter(funcOp.getContext());
   BitVector argsToErase(funcOp.getNumArguments());
   IRMapping mapping;
-  llvm::SmallDenseSet<BlockArgument> insertedArgs;
   funcOp->walk([&](bufferization::ToTensorOp op) {
     auto arg = mlir::dyn_cast<BlockArgument>(op.getBuffer());
     if (!arg) return;
@@ -87,7 +86,7 @@ void UnbufferizePass::runOnOperation() {
           resultIndices, TypeRange(ValueRange(results)), resultAttrs))) {
     return signalPassFailure();
   }
-  Operation *terminator = funcOp.getBody().back().getTerminator();
+  Operation* terminator = funcOp.getBody().back().getTerminator();
   rewriter.setInsertionPoint(terminator);
   rewriter.replaceOpWithNewOp<func::ReturnOp>(terminator, results);
 }

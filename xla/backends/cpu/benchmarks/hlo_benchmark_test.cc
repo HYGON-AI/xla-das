@@ -29,6 +29,8 @@ limitations under the License.
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "benchmark/benchmark.h"
+#include "tsl/platform/path.h"
+#include "tsl/platform/stacktrace_handler.h"
 #include "xla/backends/cpu/benchmarks/aot_benchmark_helper.h"
 #include "xla/backends/cpu/benchmarks/hlo_benchmark_runner.h"
 #include "xla/hlo/ir/hlo_module.h"
@@ -37,8 +39,6 @@ limitations under the License.
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
-#include "tsl/platform/path.h"
-#include "tsl/platform/stacktrace_handler.h"
 
 ABSL_FLAG(std::vector<std::string>, hlo_paths, std::vector<std::string>({}),
           "Comma-separated list of paths to HLO modules to benchmark");
@@ -59,6 +59,10 @@ ABSL_FLAG(int32_t, num_executions, 1,
 
 ABSL_FLAG(bool, aot_compiled_execution, false,
           "If true, when running the benchmark, the HLO will be compiled AOT.");
+
+ABSL_FLAG(bool, use_real_time, false,
+          "If true, use wall time instead of process CPU time to determine "
+          "the number of benchmark iterations.");
 
 ABSL_FLAG(std::string, xla_flags, "", "Flags to append to XLA_FLAGS");
 
@@ -98,7 +102,7 @@ absl::Status RunBenchmark(benchmark::State* absl_nullable state,
                                       : nullptr;
 
   ABSL_ASSIGN_OR_RETURN(auto module_and_iteration_literals,
-                   LoadHloModuleAndMaybeIterationLiterals(hlo_abs_path));
+                        LoadHloModuleAndMaybeIterationLiterals(hlo_abs_path));
 
   std::unique_ptr<HloModule> hlo_module =
       std::move(module_and_iteration_literals.first);
@@ -147,18 +151,26 @@ void BM_CompileHloModule(benchmark::State& state, absl::string_view hlo_path) {
 
 void RegisterBenchmarks() {
   std::vector<std::string> hlo_paths = absl::GetFlag(FLAGS_hlo_paths);
+  bool use_real_time = absl::GetFlag(FLAGS_use_real_time);
 
   for (const std::string& path : hlo_paths) {
-    benchmark::RegisterBenchmark(
-        absl::StrCat("BM_HloModule/", tsl::io::BasenamePrefix(path)),
-        BM_HloModule, path)
-        ->MeasureProcessCPUTime();
+    auto* bm = benchmark::RegisterBenchmark(
+                   absl::StrCat("BM_HloModule/", tsl::io::BasenamePrefix(path)),
+                   BM_HloModule, path)
+                   ->MeasureProcessCPUTime();
+    if (use_real_time) {
+      bm->UseRealTime();
+    }
   }
   for (const std::string& path : hlo_paths) {
-    benchmark::RegisterBenchmark(
-        absl::StrCat("BM_CompileHloModule/", tsl::io::BasenamePrefix(path)),
-        BM_CompileHloModule, path)
-        ->MeasureProcessCPUTime();
+    auto* bm =
+        benchmark::RegisterBenchmark(
+            absl::StrCat("BM_CompileHloModule/", tsl::io::BasenamePrefix(path)),
+            BM_CompileHloModule, path)
+            ->MeasureProcessCPUTime();
+    if (use_real_time) {
+      bm->UseRealTime();
+    }
   }
 }
 

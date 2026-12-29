@@ -39,9 +39,11 @@
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "google/protobuf/repeated_field.h"
+#include "tsl/profiler/lib/traceme.h"
 #include "xla/pjrt/pjrt_layout.h"
 #include "xla/python/ifrt/array.h"
 #include "xla/python/ifrt/array_spec.h"
+#include "xla/python/ifrt/cleanup.h"
 #include "xla/python/ifrt/client.h"
 #include "xla/python/ifrt/dtype.h"
 #include "xla/python/ifrt/layout.h"
@@ -63,7 +65,6 @@
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/status_to_from_proto.h"
 #include "xla/tsl/platform/statusor.h"
-#include "tsl/profiler/lib/traceme.h"
 
 namespace xla {
 namespace ifrt {
@@ -79,12 +80,13 @@ absl::StatusOr<uint64_t> MakeHostBuffer(
     const void* data, DType dtype, Shape shape,
     std::optional<absl::Span<const int64_t>> byte_strides,
     HostBufferSemantics semantics,
-    std::function<void()> on_done_with_host_buffer) {
+    std::shared_ptr<const void> host_buffer_hold) {
   absl::string_view mem_region;
   if (dtype.kind() != DType::kString) {
-    ABSL_ASSIGN_OR_RETURN(auto array_mem_region,
-                     ArrayMemRegion::FromZerothElementPointer(
-                         /*zeroth_element=*/data, dtype, shape, byte_strides));
+    ABSL_ASSIGN_OR_RETURN(
+        auto array_mem_region,
+        ArrayMemRegion::FromZerothElementPointer(
+            /*zeroth_element=*/data, dtype, shape, byte_strides));
     mem_region = array_mem_region.mem_region();
   } else {
     // DType::kString
@@ -95,13 +97,8 @@ absl::StatusOr<uint64_t> MakeHostBuffer(
             static_cast<const absl::Cord*>(data), shape.num_elements())));
     mem_region = *owned_data;
     semantics = HostBufferSemantics::kImmutableUntilTransferCompletes;
-    std::function<void()> on_done(std::move(on_done_with_host_buffer));
-    on_done_with_host_buffer = [owned_data = std::move(owned_data),
-                                on_done = std::move(on_done)]() {
-      if (on_done) {
-        std::move(on_done)();
-      }
-    };
+    host_buffer_hold.reset();
+    host_buffer_hold = std::move(owned_data);
   }
   tsl::profiler::TraceMe traceme_ifrt_entrypoint(
       [s = mem_region.size(), semantics]() {
@@ -119,15 +116,10 @@ absl::StatusOr<uint64_t> MakeHostBuffer(
       char* alloc = static_cast<char*>(malloc(mem_region.size()));
       memcpy(alloc, mem_region.data(), mem_region.size());
       mem_region = absl::string_view(alloc, mem_region.size());
-      if (on_done_with_host_buffer != nullptr) {
-        std::move(on_done_with_host_buffer)();
-      }
-      on_done_with_host_buffer = [alloc]() { free(alloc); };
+      host_buffer_hold.reset();
+      host_buffer_hold = MakeSharedCleanup([alloc]() { free(alloc); });
     } else {
-      if (on_done_with_host_buffer != nullptr) {
-        std::move(on_done_with_host_buffer)();
-        on_done_with_host_buffer = nullptr;
-      }
+      host_buffer_hold.reset();
     }
   }
 
@@ -140,7 +132,7 @@ absl::StatusOr<uint64_t> MakeHostBuffer(
   // from the server.
   rpc_helper->host_buffer_store()
       ->Store(host_buffer_handle, mem_region)
-      .OnReady([on_done = std::move(on_done_with_host_buffer),
+      .OnReady([on_done = std::move(host_buffer_hold),
                 rpc_helper = std::weak_ptr<RpcHelper>(rpc_helper)](
                    absl::Status s) mutable {
         if (!s.ok()) {
@@ -151,9 +143,7 @@ absl::StatusOr<uint64_t> MakeHostBuffer(
             locked->Disconnect();
           }
         };
-        if (on_done != nullptr) {
-          std::move(on_done)();
-        }
+        on_done.reset();
       });
   return host_buffer_handle;
 }
@@ -167,7 +157,7 @@ absl::StatusOr<xla::ifrt::ArrayRef> Array::MakeArrayFromHostBuffer(
     const void* data, DType dtype, Shape shape,
     std::optional<absl::Span<const int64_t>> byte_strides, ShardingRef sharding,
     LayoutRef layout, HostBufferSemantics semantics,
-    std::function<void()> on_done_with_host_buffer) {
+    std::shared_ptr<const void> host_buffer_hold) {
   auto req = std::make_unique<MakeArrayFromHostBufferRequest>();
   dtype.ToProto(*req->mutable_dtype(), rpc_helper->ifrt_serdes_version());
   shape.ToProto(*req->mutable_shape(), rpc_helper->ifrt_serdes_version());
@@ -175,7 +165,7 @@ absl::StatusOr<xla::ifrt::ArrayRef> Array::MakeArrayFromHostBuffer(
     *req->mutable_byte_strides() = ToByteStridesProto(*byte_strides);
   }
   ABSL_RETURN_IF_ERROR(sharding->ToProto(*req->mutable_sharding(),
-                                    rpc_helper->ifrt_serdes_version()));
+                                         rpc_helper->ifrt_serdes_version()));
   std::shared_ptr<const xla::PjRtLayout> pjrt_layout;
   if (layout != nullptr) {
     if (rpc_helper->protocol_version() <
@@ -184,17 +174,17 @@ absl::StatusOr<xla::ifrt::ArrayRef> Array::MakeArrayFromHostBuffer(
           "Custom layout is not supported in the current protocol version.");
     }
     ABSL_RETURN_IF_ERROR(layout->ToProto(*req->mutable_layout(),
-                                    rpc_helper->ifrt_serdes_version()));
+                                         rpc_helper->ifrt_serdes_version()));
     ABSL_ASSIGN_OR_RETURN(xla::ifrt::Shape shard_shape,
-                     sharding->GetShardShape(shape));
+                          sharding->GetShardShape(shape));
     ABSL_ASSIGN_OR_RETURN(pjrt_layout,
-                     xla::ifrt::ToPjRtLayout(dtype, shard_shape, layout));
+                          xla::ifrt::ToPjRtLayout(dtype, shard_shape, layout));
   }
 
   ABSL_ASSIGN_OR_RETURN(
       const uint64_t host_buffer_handle,
       MakeHostBuffer(client, rpc_helper, data, dtype, shape, byte_strides,
-                     semantics, std::move(on_done_with_host_buffer)));
+                     semantics, std::move(host_buffer_hold)));
   req->set_host_buffer_handle(host_buffer_handle);
   // Reuse the host_buffer_handle as also the client-generated array_handle.
   req->set_array_handle(host_buffer_handle);
@@ -217,6 +207,13 @@ Array::MakeArraysFromHostBufferShards(
     xla::ifrt::Client* client, std::shared_ptr<RpcHelper> rpc_helper,
     absl::Span<xla::ifrt::Client::MakeArraysFromHostBufferShardsSpec> specs,
     xla::ifrt::Client::HostBufferSemantics semantics) {
+  absl::Cleanup release_host_buffers = [&]() {
+    for (xla::ifrt::Client::MakeArraysFromHostBufferShardsSpec& spec : specs) {
+      for (auto& [shard_indices, host_buffer] : spec.buffers) {
+        host_buffer.on_done.reset();
+      }
+    }
+  };
   absl::InlinedVector<absl::InlinedVector<uint64_t, 1>, 1>
       host_buffer_handles_for_specs;
   auto cleanup = absl::MakeCleanup([&]() {
@@ -233,16 +230,16 @@ Array::MakeArraysFromHostBufferShards(
     }
   });
   host_buffer_handles_for_specs.reserve(specs.size());
-  for (const auto& spec : specs) {
+  for (xla::ifrt::Client::MakeArraysFromHostBufferShardsSpec& spec : specs) {
     auto& host_buffer_handles = host_buffer_handles_for_specs.emplace_back();
     host_buffer_handles.reserve(spec.buffers.size());
-    for (const auto& [_, host_buffer] : spec.buffers) {
+    for (auto& [shard_indices, host_buffer] : spec.buffers) {
       ABSL_ASSIGN_OR_RETURN(
           const uint64_t host_buffer_handle,
           MakeHostBuffer(client, rpc_helper, host_buffer.data,
                          host_buffer.dtype, host_buffer.shape,
                          host_buffer.byte_strides, semantics,
-                         /*on_done_with_host_buffer=*/host_buffer.on_done));
+                         /*host_buffer_hold=*/std::move(host_buffer.on_done)));
       host_buffer_handles.push_back(host_buffer_handle);
     }
   }
@@ -284,8 +281,8 @@ Array::MakeArraysFromHostBufferShards(
             ToByteStridesProto(*host_buffer.byte_strides);
       }
     }
-    ABSL_RETURN_IF_ERROR(spec.array_spec.ToProto(*spec_proto->mutable_array_spec(),
-                                            rpc_helper->ifrt_serdes_version()));
+    ABSL_RETURN_IF_ERROR(spec.array_spec.ToProto(
+        *spec_proto->mutable_array_spec(), rpc_helper->ifrt_serdes_version()));
 
     uint64_t arr_handle;
     if (spec.buffers.empty()) {
@@ -323,6 +320,9 @@ Array::MakeArraysFromHostBufferShards(
 absl::StatusOr<std::vector<xla::ifrt::ArrayRef>> Array::MakeErrorArrays(
     xla::ifrt::Client* client, std::shared_ptr<RpcHelper> rpc_helper,
     const absl::Status& error, absl::Span<const ArraySpec> array_specs) {
+  if (error.ok()) {
+    return absl::InvalidArgumentError("Error status must not be OK");
+  }
   auto req = std::make_unique<MakeErrorArraysRequest>();
   *req->mutable_error() = tsl::StatusToProto(error);
 
@@ -333,7 +333,7 @@ absl::StatusOr<std::vector<xla::ifrt::ArrayRef>> Array::MakeErrorArrays(
     const uint64_t array_handle = rpc_helper->NextHandle();
     req->add_array_handles(array_handle);
     ABSL_RETURN_IF_ERROR(array_spec.ToProto(*req->add_array_specs(),
-                                       rpc_helper->ifrt_serdes_version()));
+                                            rpc_helper->ifrt_serdes_version()));
     arrays.push_back(tsl::MakeRef<Array>(
         client, rpc_helper, array_spec.dtype, array_spec.shape,
         array_spec.sharding, ArrayHandle{array_handle}, array_spec.layout));
@@ -445,7 +445,7 @@ absl::StatusOr<xla::ifrt::ArrayRef> Array::AssembleArrayFromSingleDeviceArrays(
   auto req = std::make_unique<AssembleArrayFromSingleDeviceArraysRequest>();
   shape.ToProto(*req->mutable_shape(), rpc_helper->ifrt_serdes_version());
   ABSL_RETURN_IF_ERROR(sharding->ToProto(*req->mutable_sharding(),
-                                    rpc_helper->ifrt_serdes_version()));
+                                         rpc_helper->ifrt_serdes_version()));
   req->set_copy_semantics(ToArrayCopySemanticsProto(array_copy_semantics));
   req->set_single_device_shard_semantics(
       ToSingleDeviceShardSemanticsProto(single_device_shard_semantics));
@@ -459,7 +459,7 @@ absl::StatusOr<xla::ifrt::ArrayRef> Array::AssembleArrayFromSingleDeviceArrays(
           rcref.get()));
     }
     ABSL_ASSIGN_OR_RETURN(ArrayHandle handle,
-                     array->GetHandle(array_copy_semantics));
+                          array->GetHandle(array_copy_semantics));
     req->add_single_device_array_handles(handle.handle);
   }
 
@@ -472,7 +472,7 @@ absl::StatusOr<xla::ifrt::ArrayRef> Array::AssembleArrayFromSingleDeviceArrays(
   const xla::ifrt::ArrayRef& rcref = arrays[0];
   Array* array = cast<Array>(rcref.get());
   ABSL_ASSIGN_OR_RETURN(std::shared_ptr<const xla::PjRtLayout> layout,
-                   array->pjrt_layout());
+                        array->pjrt_layout());
   return xla::ifrt::ArrayRef(tsl::MakeRef<Array>(
       client, std::move(rpc_helper), dtype, std::move(shape),
       std::move(sharding), result_handle, std::move(layout)));
@@ -583,10 +583,10 @@ absl::StatusOr<std::vector<xla::ifrt::ArrayRef>> Array::BitcastArrays(
 
   auto req = std::make_unique<BitcastArraysRequest>();
   ABSL_ASSIGN_OR_RETURN(*req->mutable_array_handles(),
-                   Array::GetHandles(arrays, semantics));
+                        Array::GetHandles(arrays, semantics));
   for (const auto& spec : specs) {
     ABSL_RETURN_IF_ERROR(spec.ToProto(*req->add_array_specs(),
-                                 rpc_helper->ifrt_serdes_version()));
+                                      rpc_helper->ifrt_serdes_version()));
   }
   req->set_copy_semantics(ToArrayCopySemanticsProto(semantics));
 
@@ -616,7 +616,8 @@ absl::StatusOr<::google::protobuf::RepeatedField<uint64_t>> Array::GetHandles(
   handles.Reserve(arrays.size());
   for (const auto& array : arrays) {
     if (auto* proxy_array = dyn_cast<xla::ifrt::proxy::Array>(array.get())) {
-      ABSL_ASSIGN_OR_RETURN(ArrayHandle handle, proxy_array->GetHandle(semantics));
+      ABSL_ASSIGN_OR_RETURN(ArrayHandle handle,
+                            proxy_array->GetHandle(semantics));
       handles.Add(handle.handle);
     } else {
       return absl::InvalidArgumentError(
@@ -640,9 +641,9 @@ Array::DisassembleIntoSingleDeviceArrays(
       ToSingleDeviceShardSemanticsProto(single_device_shard_semantics));
 
   ABSL_ASSIGN_OR_RETURN(auto shape_and_shardings,
-                   array_spec_.sharding->Disassemble(
-                       array_spec_.shape,
-                       xla::ifrt::SingleDeviceShardSemantics::kAllShards));
+                        array_spec_.sharding->Disassemble(
+                            array_spec_.shape,
+                            xla::ifrt::SingleDeviceShardSemantics::kAllShards));
 
   std::vector<xla::ifrt::ArrayRef> result;
   result.reserve(shape_and_shardings.size());
@@ -665,6 +666,14 @@ absl::StatusOr<xla::ifrt::ArrayRef> Array::FullyReplicatedShard(
     ArrayCopySemantics semantics) {
   tsl::profiler::TraceMe traceme_ifrt_entrypoint(
       "IfrtProxyEntrypointFullyReplicatedShard");
+  if (array_spec_.dtype.kind() != DType::kToken) {
+    absl::StatusOr<Shape> shard_shape =
+        array_spec_.sharding->GetShardShape(array_spec_.shape);
+    if (shard_shape.ok() && *shard_shape != array_spec_.shape) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Array is not fully replicated: ", array_spec_));
+    }
+  }
   auto req = std::make_unique<FullyReplicatedShardRequest>();
   ABSL_ASSIGN_OR_RETURN(ArrayHandle handle, GetHandle(semantics));
   req->set_array_handle(handle.handle);

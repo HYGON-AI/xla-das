@@ -15,12 +15,13 @@ limitations under the License.
 
 #include "xla/codegen/intrinsic/simple_jit_runner.h"
 
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cstdint>
 #include <memory>
 #include <utility>
 
-#include <gtest/gtest.h>
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -54,7 +55,7 @@ TEST(SimpleJitRunnerTest, RunJitTest) {
   builder.CreateRet(result);
 
   JitRunner jit(std::move(module), std::move(context));
-  auto* fn = jit.GetScalarFn<double(double)>("test_func");
+  auto fn = jit.GetScalarFn<double(double)>("test_func");
   double actual = fn(3.0);
   EXPECT_DOUBLE_EQ(actual, 6.0);
 }

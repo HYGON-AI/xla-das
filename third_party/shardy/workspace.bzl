@@ -21,8 +21,8 @@ Modified by Hygon Information Technology Co., Ltd., 2026.
 load("//third_party:repo.bzl", "tf_http_archive", "tf_mirror_urls")
 
 def repo():
-    SHARDY_COMMIT = "c3d100208411df3ec0e5828f3dd4ca46b256551e"
-    SHARDY_SHA256 = "44ddc3f7f5c56e6c89a45e95051fba1b607e806475cf2d9827420b9223e83a94"
+    SHARDY_COMMIT = "57fffc23dfdf139b80013ad681701cee59c22f96"
+    SHARDY_SHA256 = "536a715fd74f98b32176ef41533ad6de47ba095521791b1c7b005b2f91a43e02"
 
     tf_http_archive(
         name = "shardy",

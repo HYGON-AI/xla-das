@@ -24,6 +24,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/hlo/pass/hlo_pass_registry.h"
 #include "xla/service/call_inliner.h"
 
 namespace xla {
@@ -44,7 +45,7 @@ absl::StatusOr<bool> NullaryFunctionWrapInliner::RunImpl(
     for (HloInstruction* call : calls_to_inline) {
       HloInstruction* token_op = call->mutable_operand(0);
       ABSL_ASSIGN_OR_RETURN(CallInliner::InlinedInstructionMap inlined_map,
-                       CallInliner::Inline(call));
+                            CallInliner::Inline(call));
       for (const auto& [orig_inst, inlined_inst] : inlined_map) {
         if (orig_inst->opcode() != HloOpcode::kParameter) {
           ABSL_RETURN_IF_ERROR(token_op->AddControlDependencyTo(inlined_inst));
@@ -55,5 +56,13 @@ absl::StatusOr<bool> NullaryFunctionWrapInliner::RunImpl(
   }
   return changed;
 }
+
+namespace {
+
+const HloPassFactory* const kNullaryFunctionWrapInlinerRegistration =
+    RegisterHloPassFactory<DefaultHloPassFactory<NullaryFunctionWrapInliner>>(
+        "nullary-function-wrap-inliner");
+
+}  // namespace
 
 }  // namespace xla

@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 common:hcu_base --config=rocm_base
 common:hcu_base --config=clang_local
@@ -37,7 +38,7 @@ build:ci_single_gpu --run_under=//build_tools/hcu:parallel_gpu_execute
 build:ci_single_gpu --flaky_test_attempts=3
 
 # Multi-GPU: no parallel_gpu_execute, one test owns the whole card set.
-build:ci_multi_gpu --test_env=XLA_FLAGS="--xla_gpu_force_compilation_parallelism=16"
+build:ci_multi_gpu --test_env=XLA_FLAGS="--xla_gpu_force_compilation_parallelism=16 --xla_gpu_blas_max_algorithms=8"
 build:ci_multi_gpu --test_env=NCCL_MAX_NCHANNELS=1
 build:ci_multi_gpu --test_sharding_strategy=disabled
 build:ci_multi_gpu --flaky_test_attempts=3
@@ -87,4 +88,5 @@ test:hcu_mgpu -- \
 //xla/service:p2p_schedule_preparation_test \
 //xla/tools/multihost_hlo_runner:functional_hlo_runner_test \
 //xla/pjrt/distributed:topology_util_test \
-//xla/pjrt/distributed:client_server_test
+//xla/pjrt/distributed:client_server_test \
+//xla/backends/gpu/runtime:collective_reduce_thunk_multigpu_test_amdgpu_any

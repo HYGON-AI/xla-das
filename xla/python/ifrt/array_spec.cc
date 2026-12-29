@@ -18,6 +18,7 @@ limitations under the License.
 #include <memory>
 #include <utility>
 
+#include "absl/base/nullability.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
@@ -35,7 +36,7 @@ limitations under the License.
 namespace xla {
 namespace ifrt {
 
-absl::StatusOr<ArraySpec> ArraySpec::FromProto(Client* client,
+absl::StatusOr<ArraySpec> ArraySpec::FromProto(Client* absl_nonnull client,
                                                const ArraySpecProto& proto) {
   const SerDesVersionNumber version_number(proto.version_number());
   if (version_number != SerDesVersionNumber(0)) {
@@ -46,7 +47,7 @@ absl::StatusOr<ArraySpec> ArraySpec::FromProto(Client* client,
   ABSL_ASSIGN_OR_RETURN(auto dtype, DType::FromProto(proto.dtype()));
   ABSL_ASSIGN_OR_RETURN(auto shape, Shape::FromProto(proto.shape()));
   ABSL_ASSIGN_OR_RETURN(auto sharding,
-                   Sharding::FromProto(client, proto.sharding()));
+                        Sharding::FromProto(client, proto.sharding()));
   std::shared_ptr<const xla::PjRtLayout> layout;
   if (proto.has_layout()) {
     ABSL_ASSIGN_OR_RETURN(layout, xla::PjRtLayout::Deserialize(proto.layout()));

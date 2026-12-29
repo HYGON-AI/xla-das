@@ -64,9 +64,9 @@ absl::StatusOr<bool> AllReduceSimplifier::RunImpl(
     int64_t num_devices = config.num_partitions();
     int64_t num_replicas = config.replica_count();
     ABSL_ASSIGN_OR_RETURN(std::vector<int64_t> participant_counts,
-                     GetParticipantCountsForReplicaGroups(
-                         num_replicas, num_devices,
-                         all_reduce->replica_groups(), group_mode));
+                          GetParticipantCountsForReplicaGroups(
+                              num_replicas, num_devices,
+                              all_reduce->replica_groups(), group_mode));
     if (participant_counts.empty()) {
       return -1;
     }
@@ -142,7 +142,7 @@ absl::StatusOr<bool> AllReduceSimplifier::RunImpl(
         continue;
       }
       ABSL_ASSIGN_OR_RETURN(int64_t group_size,
-                       get_participant_counts_for_replica_group(inst));
+                            get_participant_counts_for_replica_group(inst));
 
       // We will not simplify this all reduce if any of the following is true:
       // 1. All group do not have the same size.
@@ -202,6 +202,21 @@ absl::StatusOr<bool> AllReduceSimplifier::RunImpl(
             all_reduce->parent()->AddInstruction(HloInstruction::CreateBinary(
                 all_reduce->shape(), HloOpcode::kMultiply,
                 all_reduce->mutable_operand(0), multiplier));
+        break;
+      }
+      case HloOpcode::kMultiply: {
+        // With two identical inputs, a product reduction is a local square.
+        // Leave larger groups unchanged to avoid reassociating multiplications.
+        if (replica_group_size != 2) {
+          continue;
+        }
+        HloInstruction* operand = all_reduce->mutable_operand(0);
+        replacement =
+            all_reduce->parent()->AddInstruction(HloInstruction::CreateBinary(
+                all_reduce->shape(), HloOpcode::kMultiply, operand, operand));
+        all_reduce->SetupDerivedInstruction(replacement);
+        ABSL_RETURN_IF_ERROR(replacement->CopyAllControlDepsFrom(all_reduce));
+        ABSL_RETURN_IF_ERROR(all_reduce->DropAllControlDeps());
         break;
       }
       case HloOpcode::kMinimum:

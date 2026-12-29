@@ -13,13 +13,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <gtest/gtest.h>
+
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "xla/tests/xla_test_backend_predicates.h"
-#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/statusor.h"
@@ -53,6 +53,7 @@ limitations under the License.
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/stream_executor/stream_executor_address_allocator.h"
 #include "xla/tests/literal_test_util.h"
+#include "xla/tests/xla_test_backend_predicates.h"
 #include "xla/tsl/lib/core/status_test_util.h"
 #include "xla/tsl/platform/statusor.h"
 
@@ -116,7 +117,8 @@ class BufferDonationTest : public HloHardwareIndependentTestBase {
     run_options.set_stream(stream.get());
     run_options.set_allocator(&memory_allocator);
     ServiceExecutableRunOptions service_run_options(
-        run_options, backend_->StreamBorrowerWithPriority());
+        run_options, backend_->StreamBorrowerWithPriority(),
+        backend_->LocalityDomainStreamBorrowerWithPriority());
 
     std::vector<ExecutionInput> args;
     std::vector<ShapeTree<se::DeviceAddressBase>> inputs_buffers;

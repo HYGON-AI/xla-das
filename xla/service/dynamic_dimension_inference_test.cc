@@ -15,12 +15,13 @@ limitations under the License.
 
 #include "xla/service/dynamic_dimension_inference.h"
 
+#include <gmock/gmock.h>
+
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include <gmock/gmock.h>
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
@@ -60,9 +61,9 @@ class DynamicDimensionInferenceTest : public HloHardwareIndependentTestBase {
       const DynamicDimensionInference::AssertionGenerator& assertion_generator =
           nullptr) {
     ABSL_ASSIGN_OR_RETURN(DynamicDimensionInference inference,
-                     DynamicDimensionInference::Run(
-                         module_.get(), op_supports_dynamism_handler, handler,
-                         shape_check_mode, assertion_generator));
+                          DynamicDimensionInference::Run(
+                              module_.get(), op_supports_dynamism_handler,
+                              handler, shape_check_mode, assertion_generator));
 
     inference_ = std::make_unique<DynamicDimensionInference>(inference);
     return absl::OkStatus();
@@ -799,6 +800,33 @@ TEST_F(DynamicDimensionInferenceTest, WhileTest) {
   EXPECT_NE(inference_->GetDynamicSize(
                 module_->entry_computation()->root_instruction(), {1}, 0),
             nullptr);
+}
+
+TEST_F(DynamicDimensionInferenceTest, NonTupleWhileTest) {
+  // A while whose loop state is a bare array with a dynamic dimension is not
+  // supported; the inference must report that instead of crashing.
+  const char* hlo = R"(
+HloModule module
+
+body {
+  ROOT param = s32[<=4, 2] parameter(0)
+}
+
+condition {
+  param = s32[<=4, 2] parameter(0)
+  ROOT stop = pred[] constant(false)
+}
+
+ENTRY entry {
+  zero = s32[] constant(0)
+  input = s32[4, 2] parameter(0)
+  input_dynamic = s32[<=4, 2] set-dimension-size(input, zero), dimensions={0}
+  ROOT while = s32[<=4, 2] while(input_dynamic), body=body, condition=condition
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo));
+  EXPECT_EQ(RunInference().code(), absl::StatusCode::kUnimplemented);
 }
 
 TEST_F(DynamicDimensionInferenceTest, ConditionalInputTest) {

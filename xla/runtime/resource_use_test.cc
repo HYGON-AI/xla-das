@@ -15,9 +15,10 @@ limitations under the License.
 
 #include "xla/runtime/resource_use.h"
 
+#include <gtest/gtest.h>
+
 #include <vector>
 
-#include <gtest/gtest.h>
 #include "xla/tsl/platform/test.h"
 
 namespace xla {
@@ -31,6 +32,11 @@ TEST(ResourceUseTest, Equality) {
 
   EXPECT_NE(use0, use1);
   EXPECT_EQ(use0, use2);
+}
+
+TEST(ResourceUseDeathTest, CreateRejectsRngState) {
+  EXPECT_DEATH(Resource::Create(Resource::kRngState),
+               "does not support kRngState");
 }
 
 TEST(ResourceUseTest, ReadWriteSet) {

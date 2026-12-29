@@ -107,7 +107,8 @@ absl::StatusOr<std::vector<ConstantAllocation>> CreateConstantAllocations(
 
     // Find the constant instruction defining the value for allocation.
     HloInstruction* const_instr = nullptr;
-    for (const auto& [value, _] : allocation.assigned_buffers()) {
+    // NOLINTNEXTLINE(google*-custom-deterministic-iteration-order)
+    for (const auto& [value, _] : assignment.assigned_buffers(allocation)) {
       // Multiple aliasing instructions can share the allocation, we need to
       // find the original constant instruction that defines the value.
       if (value->instruction()->opcode() == HloOpcode::kConstant) {
@@ -129,8 +130,8 @@ absl::StatusOr<std::vector<ConstantAllocation>> CreateConstantAllocations(
             << " from constant literal " << const_instr->name()
             << "; shape=" << const_instr->literal().shape();
     ABSL_ASSIGN_OR_RETURN(constants.emplace_back(),
-                     LiteralToConstantAllocation(allocation.index(),
-                                                 const_instr->literal()));
+                          LiteralToConstantAllocation(allocation.index(),
+                                                      const_instr->literal()));
   }
 
   return constants;

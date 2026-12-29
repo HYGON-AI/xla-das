@@ -35,6 +35,7 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
+#include "tsl/platform/casts.h"
 #include "xla/future.h"
 #include "xla/hlo/builder/xla_computation.h"
 #include "xla/hlo/ir/hlo_module.h"
@@ -45,12 +46,12 @@ limitations under the License.
 #include "xla/pjrt/pjrt_common.h"
 #include "xla/pjrt/pjrt_compiler.h"
 #include "xla/pjrt/pjrt_executable.h"
+#include "xla/runtime/device_id.h"
 #include "xla/service/device_assignment.h"
 #include "xla/service/hlo_cost_analysis.h"
 #include "xla/shape.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/casts.h"
 
 namespace xla {
 
@@ -144,10 +145,6 @@ class TfPjRtExecutable : public PjRtLoadedExecutable {
   const DeviceAssignment& device_assignment() const override {
     return wrapped_->device_assignment();
   }
-  absl::Span<const LogicalDeviceIds> addressable_device_logical_ids()
-      const override {
-    return wrapped_->addressable_device_logical_ids();
-  }
   absl::Span<PjRtDevice* const> addressable_devices() const override {
     return wrapped_->addressable_devices();
   }
@@ -181,6 +178,14 @@ class TfPjRtExecutable : public PjRtLoadedExecutable {
 
   void Delete() override { return wrapped_->Delete(); }
   bool IsDeleted() const override { return wrapped_->IsDeleted(); }
+
+  PjRtExecutable* GetExecutable() const override {
+    return wrapped_->GetExecutable();
+  }
+
+  absl::StatusOr<CompiledMemoryStats> GetCompiledMemoryStats() const override {
+    return wrapped_->GetCompiledMemoryStats();
+  }
 
   absl::StatusOr<std::string> SerializeExecutable() const override {
     return wrapped_->SerializeExecutable();
@@ -354,7 +359,7 @@ class TfPjRtClient : public PjRtClient {
 
   std::unique_ptr<PjRtClient> wrapped_;
 
-  absl::flat_hash_map<int, int> mutex_id_from_device_id_;
+  absl::flat_hash_map<GlobalDeviceId, int> mutex_id_from_device_id_;
 
   // Depending on `sizeof(absl::flat_hash_set<TfPjRtBuffer*>)`, might need to
   // add some padding to the struct.

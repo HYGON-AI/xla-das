@@ -16,6 +16,7 @@
 
 """Provides the repository macro to import Triton."""
 
+load("//third_party:quilt_repo.bzl", "read_patch_series")
 load("//third_party:repo.bzl", "tf_mirror_urls")
 load(
     "//third_party/triton:intel_xpu/workspace.bzl",
@@ -23,29 +24,30 @@ load(
     "XPU_TRITON_SHA256",
     "use_xpu_triton",
 )
-load("//third_party/triton:oss_only/series.bzl", "oss_only_patch_list")
 
 # This is a custom repository rule (in place of the standard tf_http_archive)
 # so that the Intel XPU backend source can be used in place of the upstream
 # Triton when building XLA for the oneAPI backend (ENABLE_INTEL_XPU_TRITON=1).
 def _triton_archive_impl(repository_ctx):
     patch_files = repository_ctx.attr.patch_file
+    series = repository_ctx.attr.series
     sha256 = repository_ctx.attr.sha256
     strip_prefix = repository_ctx.attr.strip_prefix
     urls = repository_ctx.attr.urls
 
     if use_xpu_triton(repository_ctx):
+        patch_files = ["//third_party/triton:intel_xpu/intel_build.patch"]
+        series = ["//third_party/triton:oss_only/series"]
         sha256 = XPU_TRITON_SHA256
-        patch_files = oss_only_patch_list + [
-            "//third_party/triton:intel_xpu/intel_build.patch",
-        ]
         strip_prefix = "intel-xpu-backend-for-triton-" + XPU_TRITON_COMMIT
         urls = tf_mirror_urls("https://github.com/intel/intel-xpu-backend-for-triton/archive/{}.tar.gz".format(XPU_TRITON_COMMIT))
 
     # Resolve labels before download_and_extract to prevent
     # unnecessary re-downloads. Borrowed from tf_http_archive.
-    for patch_file in patch_files:
+    patch_files = read_patch_series(repository_ctx, series) + [
         repository_ctx.path(Label(patch_file))
+        for patch_file in patch_files
+    ]
 
     repository_ctx.download_and_extract(
         url = urls,
@@ -53,12 +55,13 @@ def _triton_archive_impl(repository_ctx):
         stripPrefix = strip_prefix,
     )
     for patch_file in patch_files:
-        repository_ctx.patch(repository_ctx.path(Label(patch_file)), strip = 1)
+        repository_ctx.patch(patch_file, strip = 1)
 
 triton_archive = repository_rule(
     implementation = _triton_archive_impl,
     attrs = {
         "patch_file": attr.string_list(),
+        "series": attr.string_list(),
         "sha256": attr.string(mandatory = True),
         "strip_prefix": attr.string(mandatory = True),
         "urls": attr.string_list(mandatory = True),

@@ -83,8 +83,8 @@ struct OwningScratchAllocator : public se::ScratchAllocator {
           absl::StrCat("byte_size must be non-negative, but got ", byte_size));
     }
     ABSL_ASSIGN_OR_RETURN(se::ScopedDeviceAddress<uint8_t> buffer,
-                     allocator_->Allocate(device_ordinal_, byte_size,
-                                          /*retry_on_failure=*/false));
+                          allocator_->Allocate(device_ordinal_, byte_size,
+                                               /*retry_on_failure=*/false));
     buffers_.push_back(std::move(buffer));
     return *buffers_.back();
   }
@@ -125,7 +125,7 @@ absl::Status ApplyConfigAndUpdateWorkspaceInOutputTuple(
   new_call->SetAndSanitizeName(instr.name());
 
   ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_backend_config,
-                   instr.backend_config<GpuBackendConfig>());
+                        instr.backend_config<GpuBackendConfig>());
   CudnnConvBackendConfig* cudnn_conv_config =
       gpu_backend_config.mutable_cudnn_conv_backend_config();
   *cudnn_conv_config->mutable_algorithm() = config;
@@ -155,7 +155,7 @@ absl::Status ApplyConfigToMIOpenCustomCall(HloInstruction& instr,
     return ApplyConfigAndUpdateWorkspaceInOutputTuple(instr, config);
   }
   ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_config,
-                   instr.backend_config<GpuBackendConfig>());
+                        instr.backend_config<GpuBackendConfig>());
   CudnnConvBackendConfig* cudnn_conv_config =
       gpu_config.mutable_cudnn_conv_backend_config();
   *cudnn_conv_config->mutable_algorithm() = config;
@@ -171,7 +171,7 @@ absl::Status ApplyConfigToFusedMIOpenCustomCall(
 
   // Decompose fused convs back to act(conv + broadcast(bias))
   ABSL_ASSIGN_OR_RETURN(GpuBackendConfig gpu_config,
-                   instr.backend_config<GpuBackendConfig>());
+                        instr.backend_config<GpuBackendConfig>());
 
   CudnnConvBackendConfig& backend_config =
       *gpu_config.mutable_cudnn_conv_backend_config();
@@ -296,8 +296,9 @@ MIOpenBackend::GetConvolutionCustomCallConfigs(
   ABSL_ASSIGN_OR_RETURN(GpuConvConfig gpu_conv_config, GetGpuConvConfig(instr));
   se::dnn::ConvolutionKind conv_kind =
       CudnnConvKindToProto(gpu_conv_config.kind);
-  ABSL_ASSIGN_OR_RETURN(se::dnn::DataType input_type,
-                   GetDNNDataTypeFromPrimitiveType(gpu_conv_config.input_type));
+  ABSL_ASSIGN_OR_RETURN(
+      se::dnn::DataType input_type,
+      GetDNNDataTypeFromPrimitiveType(gpu_conv_config.input_type));
   ABSL_ASSIGN_OR_RETURN(
       se::dnn::DataType output_type,
       GetDNNDataTypeFromPrimitiveType(gpu_conv_config.output_type));
@@ -327,8 +328,9 @@ MIOpenBackend::GetConvolutionCustomCallConfigs(
 
   absl::InlinedVector<se::DeviceAddressBase, 2> operand_buffers;
   for (const auto* operand : instr->operands()) {
-    ABSL_ASSIGN_OR_RETURN(auto buffer, scratch_allocator.AllocateBytes(
-                                      ShapeUtil::ByteSizeOf(operand->shape())));
+    ABSL_ASSIGN_OR_RETURN(auto buffer,
+                          scratch_allocator.AllocateBytes(
+                              ShapeUtil::ByteSizeOf(operand->shape())));
     ABSL_RETURN_IF_ERROR(initialize_buffer(buffer));
     operand_buffers.push_back(buffer);
   }
@@ -337,8 +339,8 @@ MIOpenBackend::GetConvolutionCustomCallConfigs(
   size_t result_buffers_count = instr->shape().tuple_shapes().size() - 1;
   for (int i = 0; i < result_buffers_count; ++i) {
     ABSL_ASSIGN_OR_RETURN(auto buffer,
-                     scratch_allocator.AllocateBytes(ShapeUtil::ByteSizeOf(
-                         instr->shape().tuple_shapes(i))));
+                          scratch_allocator.AllocateBytes(ShapeUtil::ByteSizeOf(
+                              instr->shape().tuple_shapes(i))));
     result_buffers.push_back(buffer);
   }
 
@@ -378,8 +380,9 @@ MIOpenBackend::GetFusedConvolutionCustomCallConfigs(
     return absl::InvalidArgumentError("Null stream executor is not supported.");
   }
   ABSL_ASSIGN_OR_RETURN(GpuConvConfig gpu_conv_config, GetGpuConvConfig(instr));
-  ABSL_ASSIGN_OR_RETURN(se::dnn::DataType input_type,
-                   GetDNNDataTypeFromPrimitiveType(gpu_conv_config.input_type));
+  ABSL_ASSIGN_OR_RETURN(
+      se::dnn::DataType input_type,
+      GetDNNDataTypeFromPrimitiveType(gpu_conv_config.input_type));
   ABSL_ASSIGN_OR_RETURN(
       se::dnn::DataType output_type,
       GetDNNDataTypeFromPrimitiveType(gpu_conv_config.output_type));
@@ -426,7 +429,7 @@ MIOpenBackend::GetFusedConvolutionCustomCallConfigs(
   new_conv->set_custom_call_target(kCudnnConvForwardCallTarget);
 
   ABSL_ASSIGN_OR_RETURN(auto gpu_config,
-                   new_conv->backend_config<GpuBackendConfig>());
+                        new_conv->backend_config<GpuBackendConfig>());
   CudnnConvBackendConfig& backend_config =
       *gpu_config.mutable_cudnn_conv_backend_config();
   backend_config.set_activation_mode(se::dnn::ActivationMode::kNone);
@@ -452,9 +455,10 @@ MIOpenBackend::GetSupportedConfigs(const HloInstruction& instr) {
 
   if (do_not_autotune_) {
     ABSL_ASSIGN_OR_RETURN(auto configs,
-                     GetConvolutionCustomCallConfigs(
-                         custom_call_instr, custom_call_instr->GetModule(),
-                         stream_executor(), allocator_, /* stream */ nullptr));
+                          GetConvolutionCustomCallConfigs(
+                              custom_call_instr, custom_call_instr->GetModule(),
+                              stream_executor(), allocator_,
+                              /* stream */ nullptr));
     if (configs.size() > 1) {
       configs.resize(1);
     }

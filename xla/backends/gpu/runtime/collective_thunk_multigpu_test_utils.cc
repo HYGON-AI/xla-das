@@ -23,18 +23,18 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
-#include "xla/backends/gpu/runtime/collective_clique_requests.h"
 #include "xla/backends/gpu/runtime/collective_cliques.h"
-#include "xla/backends/gpu/runtime/collective_memory_requests.h"
 #include "xla/backends/gpu/runtime/collective_params.h"
 #include "xla/backends/gpu/runtime/collective_thunk.h"
 #include "xla/backends/gpu/runtime/command.h"
 #include "xla/backends/gpu/runtime/thunk.h"
+#include "xla/backends/gpu/runtime/thunk_test_utils.h"
 #include "xla/runtime/device_id.h"
 #include "xla/service/buffer_assignment.h"
 #include "xla/service/device_assignment.h"
@@ -42,6 +42,7 @@ limitations under the License.
 #include "xla/service/gpu/gpu_executable_run_options.h"
 #include "xla/stream_executor/command_buffer.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/gpu_init.h"
 #include "xla/stream_executor/platform_manager.h"
 #include "xla/stream_executor/semantic_version.h"
@@ -64,6 +65,10 @@ bool IsAtLeastCuda12900(const se::StreamExecutor* executor) {
   }
   return std::min(desc.driver_version(), desc.compile_time_toolkit_version()) >=
          se::SemanticVersion(12, 9, 0);
+}
+
+bool IsROCm(const se::StreamExecutor* executor) {
+  return executor->GetDeviceDescription().gpu_compute_capability().IsRocm();
 }
 
 bool HasEnoughGpus(int num_devices) {
@@ -139,34 +144,33 @@ absl::Status SetupCollectiveThunksDevice(
       CollectiveParams params,
       CollectiveParams::Create(state.run_options, /*async_streams=*/{},
                                LocalDeviceId(device_ordinal)));
+  state.collective_params = std::move(params);
 
   BufferAllocations allocations =
       MakeBufferAllocations(state, state.create_buffers);
-  CollectiveCliqueRequests clique_requests;
-  CollectiveMemoryRequests memory_requests(allocations);
-  Thunk::PrepareParams prepare_params{&params, &clique_requests,
-                                      &memory_requests, state.executor,
-                                      &allocations};
+  state.thunk_params = std::make_unique<TestThunkParams>(
+      state.executor, &allocations, state.stream.get());
+  absl::Cleanup clear_allocations = [&state] {
+    state.thunk_params->WithBufferAllocations(nullptr);
+  };
+  state.thunk_params->WithRunOptions(&state.run_options)
+      .WithCommandBufferTraceStream(state.stream.get())
+      .WithCollectiveParams(&*state.collective_params);
+  Thunk::PrepareParams prepare_params = state.thunk_params->PrepareParams();
   for (CollectiveThunk* thunk : thunks) {
     ABSL_RETURN_IF_ERROR(thunk->Prepare(prepare_params));
   }
 
   ABSL_ASSIGN_OR_RETURN(state.collective_cliques,
-                   AcquireCollectiveCliques(params, clique_requests));
+                        AcquireCollectiveCliques(
+                            *state.collective_params,
+                            state.thunk_params->collective_clique_requests()));
 
-  Thunk::InitializeParams init_params;
-  init_params.executor = state.executor;
-  init_params.stream = state.stream.get();
-  init_params.command_buffer_trace_stream = state.stream.get();
-  init_params.buffer_allocations = &allocations;
-  init_params.collective_params = &params;
-  init_params.collective_cliques = &state.collective_cliques;
-  init_params.local_device_count = num_devices;
+  state.thunk_params->WithCollectiveCliques(&state.collective_cliques);
+  Thunk::InitializeParams init_params = state.thunk_params->InitializeParams();
   for (CollectiveThunk* thunk : thunks) {
     ABSL_RETURN_IF_ERROR(thunk->Initialize(init_params));
   }
-
-  state.collective_params = std::move(params);
   return absl::OkStatus();
 }
 
@@ -180,11 +184,8 @@ BufferAllocations MakeBufferAllocations(
 Thunk::ExecuteParams MakeExecuteParams(
     CollectiveThunkMultiGpuTestState& state,
     const BufferAllocations& buffer_allocations) {
-  return Thunk::ExecuteParams::Create(
-      state.run_options, buffer_allocations, state.stream.get(),
-      /*command_buffer_trace_stream=*/state.stream.get(),
-      &*state.collective_params, &state.collective_cliques,
-      /*collective_memory=*/nullptr);
+  return Thunk::ExecuteParams::CloneWithNewAllocations(
+      state.thunk_params->ExecuteParams(), buffer_allocations);
 }
 
 absl::Status ExecuteOnStreamAndBlock(CollectiveThunk& thunk,
@@ -202,9 +203,9 @@ absl::Status RecordCommandBufferCreate(
 
   Command::RecordParams record_params = {state.state_manager};
   ABSL_ASSIGN_OR_RETURN(state.command,
-                   thunk.Record(execute_params, record_params,
-                                Command::RecordCreate{/*dependencies=*/{}},
-                                state.command_buffer.get()));
+                        thunk.Record(execute_params, record_params,
+                                     Command::RecordCreate{/*dependencies=*/{}},
+                                     state.command_buffer.get()));
   if (state.command == nullptr) {
     return absl::InternalError("Record(create) returned null command node");
   }
@@ -221,9 +222,9 @@ absl::Status RecordCommandBufferUpdate(
 
   ABSL_RETURN_IF_ERROR(state.command_buffer->Update());
   ABSL_ASSIGN_OR_RETURN(const se::CommandBuffer::Command* updated_command,
-                   thunk.Record(execute_params, record_params,
-                                Command::RecordUpdate{state.command},
-                                state.command_buffer.get()));
+                        thunk.Record(execute_params, record_params,
+                                     Command::RecordUpdate{state.command},
+                                     state.command_buffer.get()));
 
   if (updated_command != state.command) {
     return absl::InternalError(
@@ -249,7 +250,8 @@ absl::Status FillDeviceBuffer(se::Stream& stream, se::DeviceAddressBase buffer,
 absl::StatusOr<std::vector<float>> ReadDeviceBuffer(
     se::Stream& stream, se::DeviceAddressBase buffer, int64_t length) {
   std::vector<float> data(length);
-  ABSL_RETURN_IF_ERROR(stream.Memcpy(data.data(), buffer, sizeof(float) * length));
+  ABSL_RETURN_IF_ERROR(
+      stream.Memcpy(data.data(), buffer, sizeof(float) * length));
   ABSL_RETURN_IF_ERROR(stream.BlockHostUntilDone());
   return data;
 }

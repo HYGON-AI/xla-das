@@ -15,13 +15,14 @@ limitations under the License.
 
 #include "xla/python/pjrt_ifrt/xla_sharding.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/hash/hash_testing.h"
 #include "absl/status/status_matchers.h"
 #include "absl/types/span.h"
@@ -64,11 +65,8 @@ class HloShardingTest
 };
 
 TEST_P(HloShardingTest, CreateWithBadDeviceList) {
-  // Nullptr or empty device lists are not allowed regardless of HloSharding.
+  // Empty device lists are not allowed regardless of HloSharding.
   auto replicated_xla_hlo_sharding = xla::HloSharding::Replicate();
-  EXPECT_DEATH(HloSharding::Create(DeviceListRef(), MemoryKind(),
-                                   replicated_xla_hlo_sharding),
-               "");
   EXPECT_DEATH(HloSharding::Create(BasicDeviceList::Create({}), MemoryKind(),
                                    replicated_xla_hlo_sharding),
                "");

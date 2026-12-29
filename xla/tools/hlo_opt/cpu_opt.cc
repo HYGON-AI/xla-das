@@ -27,6 +27,7 @@ limitations under the License.
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Target/TargetOptions.h"
+#include "tsl/platform/cpu_info.h"
 #include "xla/backends/cpu/codegen/cpu_features.h"
 #include "xla/backends/cpu/codegen/ir_compiler.h"
 #include "xla/backends/cpu/codegen/target_machine_features.h"
@@ -61,7 +62,7 @@ limitations under the License.
 #include "xla/service/hlo_profile_printer_data.pb.h"
 #include "xla/service/llvm_ir/llvm_util.h"
 #include "xla/service/sharding_propagation.h"
-#include "xla/service/spmd/stateful_rng_spmd_partitioner.h"
+#include "xla/service/spmd/spmd_partitioner.h"
 #include "xla/service/transpose_folding.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
@@ -72,7 +73,6 @@ limitations under the License.
 #include "xla/util.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/cpu_info.h"
 
 namespace xla {
 
@@ -86,7 +86,7 @@ class CpuOptProvider : public CompiledOptProvider {
       std::unique_ptr<HloModule> module, absl::string_view s) override {
     if (s == "llvm-before-optimizations") {
       ABSL_ASSIGN_OR_RETURN(std::unique_ptr<Executable> executable,
-                       GetExecutable(std::move(module)));
+                            GetExecutable(std::move(module)));
       return static_cast<cpu::CpuExecutable*>(executable.get())
           ->ir_module_string();
     }
@@ -140,13 +140,13 @@ class CpuOptProvider : public CompiledOptProvider {
     RegisterPass<ShardingPropagation>(
         /*is_spmd=*/true,
         /*propagate_metadata=*/false,
-        module_config.allow_spmd_sharding_propagation_to_output(),
-        module_config.allow_spmd_sharding_propagation_to_parameters(),
-        /*cse_prevention_only=*/false,
         /*sharding_helper=*/nullptr);
 
-    RegisterPass<spmd::StatefulRngSpmdPartitioner>(
-        module_config.num_partitions(), module_config.replica_count());
+    spmd::SpmdPartitionerOptions spmd_options;
+    spmd_options.threshold_for_windowed_einsum_mib = 100000;
+    RegisterPass<spmd::SpmdPartitioner>(module_config.num_partitions(),
+                                        module_config.replica_count(),
+                                        spmd_options);
     if (module_config.debug_options().xla_enable_enzyme_comms_opt()) {
       RegisterPass<RecognizeReduceWindow>();
     }
@@ -178,8 +178,7 @@ class CpuOptProvider : public CompiledOptProvider {
     // Fails to register if module does not have entry computation layout
     if (module.config().has_entry_computation_layout()) {
       RegisterPass<cpu::CpuLayoutAssignment>(
-          module.mutable_entry_computation_layout(), &target_machine_features,
-          nullptr);
+          module.mutable_entry_computation_layout(), &target_machine_features);
     }
 
     const int max_parallelism =
@@ -212,9 +211,6 @@ class CpuOptProvider : public CompiledOptProvider {
   llvm::TargetOptions CompilerTargetOptions(
       const HloModuleConfig& module_config) {
     llvm::TargetOptions target_options;
-    // Always allow FMA fusion. This increases precision instead of decreasing
-    // it.
-    target_options.AllowFPOpFusion = llvm::FPOpFusion::Fast;
     return target_options;
   }
 };

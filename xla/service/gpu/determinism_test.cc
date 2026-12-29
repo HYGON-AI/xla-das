@@ -13,13 +13,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status_matchers.h"
@@ -151,7 +152,7 @@ class DeterminismTest : public HloPjRtGpuTestBase {
     });
 
     ABSL_ASSIGN_OR_RETURN(std::unique_ptr<HloModule> module,
-                     ParseAndReturnVerifiedModule(hlo_string));
+                          ParseAndReturnVerifiedModule(hlo_string));
     ABSL_ASSIGN_OR_RETURN(
         auto optimized_module,
         compiler()->RunHloPasses(std::move(module), &executor, nullptr));
@@ -173,7 +174,7 @@ class DeterminismTest : public HloPjRtGpuTestBase {
 };
 
 TEST_F(DeterminismTest, CublasLtDot) {
-  debug_options_.clear_xla_gpu_experimental_autotune_backends();
+  debug_options_.clear_xla_config_assigner_backends();
   if (IsRocm()) {
     if (!HasHipblasLt()) {
       GTEST_SKIP() << "No hipblas-lt support on this architecture!";
@@ -181,7 +182,7 @@ TEST_F(DeterminismTest, CublasLtDot) {
   }
   auto backend =
       IsRocm() ? autotuner::Backend::HIPBLASLT : autotuner::Backend::CUBLASLT;
-  debug_options_.add_xla_gpu_experimental_autotune_backends(backend);
+  debug_options_.add_xla_config_assigner_backends(backend);
 
   constexpr absl::string_view kHloText = R"hlo(
 ENTRY e {

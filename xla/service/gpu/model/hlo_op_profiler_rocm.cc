@@ -20,6 +20,7 @@ limitations under the License.
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ limitations under the License.
 #include "absl/strings/match.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer.h"
+#include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
 #include "xla/service/gpu/model/hlo_op_profiler.h"
 
 namespace xla {
@@ -42,18 +44,13 @@ class RocmKernelTracer : public HloOpProfiler::KernelTracer,
         rocm_tracer_(&profiler::RocmTracer::GetRocmTracerSingleton()),
         start_timestamp_ns_(profiler::RocmTracer::GetTimestamp()) {
     CHECK(rocm_tracer_->IsAvailable());
-    profiler::RocmTracerOptions options;
-    options.max_annotation_strings = 1024 * 1024;
-    CHECK_OK(rocm_tracer_->Enable(options, this));
+    CHECK_OK(rocm_tracer_->Enable(this));
   }
 
-  ~RocmKernelTracer() override {
-    if (!stopped_) rocm_tracer_->Disable();  // Also flushes buffer.
-  }
+  ~RocmKernelTracer() override { Stop(); }
 
   uint64_t getMedianKernelTimeNs() && override {
-    rocm_tracer_->Disable();  // Also flushes buffer.
-    stopped_ = true;
+    Stop();
     if (kernel_times_ns_.empty()) {
       LOG(ERROR) << "No kernel events";
       return 0;
@@ -68,7 +65,20 @@ class RocmKernelTracer : public HloOpProfiler::KernelTracer,
     return (kernel_times_ns_[i - 1] + kernel_times_ns_[i] + 1) / 2;
   }
 
+  uint64_t getSumKernelTimeNs() && override {
+    Stop();
+    return std::accumulate(kernel_times_ns_.begin(), kernel_times_ns_.end(),
+                           uint64_t{0});
+  }
+
  private:
+  void Stop() {
+    if (rocm_tracer_ != nullptr) {
+      rocm_tracer_->Disable();
+      rocm_tracer_ = nullptr;
+    }
+  }
+
   static profiler::RocmTraceCollectorOptions MakeCollectorOptions(
       uint32_t num_gpus) {
     profiler::RocmTraceCollectorOptions options;
@@ -110,7 +120,6 @@ class RocmKernelTracer : public HloOpProfiler::KernelTracer,
   profiler::RocmTracer* rocm_tracer_;
   std::vector<uint64_t> kernel_times_ns_;
   uint64_t start_timestamp_ns_;
-  bool stopped_ = false;
 };
 
 /*static*/ std::unique_ptr<HloOpProfiler::KernelTracer>

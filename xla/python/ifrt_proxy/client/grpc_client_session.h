@@ -31,13 +31,13 @@
 #include "grpcpp/client_context.h"
 #include "grpcpp/support/client_callback.h"
 #include "grpcpp/support/sync_stream.h"
+#include "tsl/platform/threadpool.h"
+#include "tsl/platform/unbounded_work_queue.h"
 #include "xla/python/ifrt_proxy/client/client_session.h"
 #include "xla/python/ifrt_proxy/common/grpc_ifrt_service.grpc.pb.h"
 #include "xla/python/ifrt_proxy/common/grpc_ifrt_service.pb.h"
 #include "xla/python/ifrt_proxy/common/ifrt_service.pb.h"
 #include "xla/tsl/concurrency/future.h"
-#include "tsl/platform/threadpool.h"
-#include "tsl/platform/unbounded_work_queue.h"
 
 namespace xla {
 namespace ifrt {
@@ -112,7 +112,7 @@ class GrpcClientSession : public ClientSession {
   absl::Notification reader_thread_stopped_;
 
   // Set by `Finish()`, respected by `Enqueue()` calls.
-  bool writes_stopped_ ABSL_GUARDED_BY(writer_mu_) = false;
+  absl::Status finish_status_ ABSL_GUARDED_BY(writer_mu_) = absl::OkStatus();
 
   // A mutex that ensures serialization between various `Enqueue()` calls, since
   // only one thread is allowed to write to the gRPC stream at a time.

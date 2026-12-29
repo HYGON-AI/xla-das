@@ -113,6 +113,7 @@ class RocmComputeCapability {
       "gfx1200",  // RX9060
       "gfx1201",  // RX9070
       "gfx1250",  // MI450
+      "gfx1250-strict",
   };
 
   bool is_supported_gfx_version() const {
@@ -203,7 +204,8 @@ class RocmComputeCapability {
 
   bool gfx12_rx8900() const { return gfx12_discrete(); }
 
-  bool gfx1250() const { return gfx_version() == "gfx1250"; }
+  static constexpr absl::string_view kGfx1250[] = {"gfx1250", "gfx1250-strict"};
+  bool gfx1250() const { return IsThisGfxInAnyList(kGfx1250); }
 
   bool has_nhwc_layout_support() const { return gfx9_mi100_or_later(); }
 
@@ -238,8 +240,8 @@ class RocmComputeCapability {
 
   bool has_hipblaslt() const {
     return IsThisGfxInAnyList(kMI300Series, kMI200Series, kGfx12Discrete,
-                              kGfx11Discrete, kGfx11Apu, kHcuGfx9Series) ||
-           gfx1250();
+                              kGfx11Discrete, kGfx11Apu, kHcuGfx9Series,
+                              kGfx1250);
   }
 
   bool has_fp8_support() const {

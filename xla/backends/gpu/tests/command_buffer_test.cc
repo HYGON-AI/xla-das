@@ -13,6 +13,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +24,6 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
 #include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
@@ -237,6 +238,11 @@ TEST_P(CommandBufferTest, Fusions) {
 }
 
 TEST_P(CommandBufferTest, Convolutions) {
+  if (IsRocm()) {
+    // TODO(rocm) Re-enable once MIOpen conv supports command buffer capture.
+    // ROCm 10.1 is affected.
+    GTEST_SKIP() << "Command buffer capture of MIOpen conv fails on ROCm";
+  }
   constexpr absl::string_view hlo_text = R"(
 HloModule test
 ENTRY Test {

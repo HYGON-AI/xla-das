@@ -15,20 +15,21 @@ limitations under the License.
 
 #include "xla/backends/gpu/runtime/rng_seed_thunk.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <cstdint>
 #include <memory>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "xla/backends/gpu/runtime/thunk.h"
+#include "xla/backends/gpu/runtime/thunk_test_utils.h"
 #include "xla/runtime/buffer_use.h"
 #include "xla/service/buffer_assignment.h"
 #include "xla/service/gpu/buffer_allocations.h"
 #include "xla/service/platform_util.h"
-#include "xla/service/service_executable_run_options.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/platform_manager.h"
@@ -41,7 +42,7 @@ namespace {
 static absl::StatusOr<se::StreamExecutor*> GpuExecutor() {
   ABSL_ASSIGN_OR_RETURN(auto name, PlatformUtil::CanonicalPlatformName("gpu"));
   ABSL_ASSIGN_OR_RETURN(auto* platform, se::PlatformManager::PlatformWithName(
-                                       absl::AsciiStrToUpper(name)));
+                                            absl::AsciiStrToUpper(name)));
   return platform->ExecutorForDevice(0);
 }
 
@@ -60,13 +61,8 @@ TEST(RngSeedThunkTest, ExecuteExplicitSeed) {
   se::StreamExecutorAddressAllocator allocator(executor);
   BufferAllocations buffer_allocations({dest}, 0, &allocator);
 
-  ServiceExecutableRunOptions run_options;
-  Thunk::ExecuteParams execute_params = Thunk::ExecuteParams::Create(
-      run_options, buffer_allocations, stream.get(),
-      /*command_buffer_trace_stream=*/nullptr,
-      /*collective_params=*/nullptr,
-      /*collective_cliques=*/nullptr,
-      /*collective_memory=*/nullptr);
+  TestThunkParams thunk_params(executor, &buffer_allocations, stream.get());
+  Thunk::ExecuteParams execute_params = thunk_params.ExecuteParams();
 
   const int kExplicitSeed = 42;
   execute_params.rng_seed = kExplicitSeed;
@@ -94,13 +90,8 @@ TEST(RngSeedThunkTest, ExecuteRandomSeed) {
   se::StreamExecutorAddressAllocator allocator(executor);
   BufferAllocations buffer_allocations({dest}, 0, &allocator);
 
-  ServiceExecutableRunOptions run_options;
-  Thunk::ExecuteParams execute_params = Thunk::ExecuteParams::Create(
-      run_options, buffer_allocations, stream.get(),
-      /*command_buffer_trace_stream=*/nullptr,
-      /*collective_params=*/nullptr,
-      /*collective_cliques=*/nullptr,
-      /*collective_memory=*/nullptr);
+  TestThunkParams thunk_params(executor, &buffer_allocations, stream.get());
+  Thunk::ExecuteParams execute_params = thunk_params.ExecuteParams();
 
   execute_params.rng_seed = 0;  // Triggers internal generator.
 
