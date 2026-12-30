@@ -560,7 +560,8 @@ def _hipcc_resource_include_dirs(repository_ctx, rocm_toolkit_path):
             )[-1]
             version = include_dir.dirname.basename
             include_dirs = [
-                "%package(@local_config_rocm//rocm)%/{}/{}/{}/include".format(
+                "%package(@@{}//rocm)%/{}/{}/{}/include".format(
+                    repository_ctx.name,
                     rocm_toolkit_rel,
                     clang_rel_dir,
                     version,
