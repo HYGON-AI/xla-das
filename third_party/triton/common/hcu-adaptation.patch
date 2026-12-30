@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 diff --git a/BUILD b/BUILD
 new file mode 100644
 index 000000000..f4cf3611c
@@ -3844,3 +3845,29 @@ index 21da1c015..6add08af8 100644
 +        typeConverter, patterns, mlir::gpu::amd::HIP, *maybeTargetInfo);
      mlir::cf::populateControlFlowToLLVMConversionPatterns(typeConverter,
                                                            patterns);
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h
+@@ -5,3 +5,2 @@
+ #include "triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h"
+-#include "llvm/TargetParser/TargetParser.h"
+ #include "llvm/TargetParser/AMDGPUTargetParser.h"
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetUtils.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetUtils.cpp
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetUtils.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetUtils.cpp
+@@ -3,3 +3,2 @@
+ #include <algorithm>
+-#include "llvm/TargetParser/TargetParser.h"
+ #include "llvm/TargetParser/AMDGPUTargetParser.h"
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/AsyncUtility.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/AsyncUtility.cpp
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/AsyncUtility.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/AsyncUtility.cpp
+@@ -87,7 +87,7 @@ namespace {
+ LLVM::AliasScopeDomainAttr getLoadScopeDomain(MLIRContext *ctx) {
+   Builder b(ctx);
+   return b.getAttr<LLVM::AliasScopeDomainAttr>(
+-      b.getStringAttr("amdg.AsyncOps"),
++      b.getStringAttr("amdg.AsyncOps"), /*disjointScopes=*/false,
+       b.getStringAttr(
+           "Domain to hold alias scopes to specify aliasing information between "
+           "AsyncCopyGlobalToLocal, BufferLoadToLocal and LocalLoad ops"));
