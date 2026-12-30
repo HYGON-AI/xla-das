@@ -22,10 +22,15 @@ limitations under the License.
 #include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/node_hash_set.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
@@ -154,6 +159,8 @@ struct RocmTracerEvent {
   uint64_t end_time_ns = 0;
   uint32_t device_id = kInvalidDeviceId;
   uint64_t correlation_id = kInvalidCorrelationId;
+  // HIP API and marker events: the TSL thread id TraceMe uses for host lines.
+  // Kernel and memcpy events: the OS thread id; they are placed by stream_id.
   uint64_t thread_id = kInvalidThreadId;
   uint64_t stream_id = kInvalidStreamId;
   uint64_t queue_id = 0;  // HSA queue handle, preserved for debugging/rocprof
@@ -192,11 +199,13 @@ struct RoctxFrame {
 // Callers set every field. The defaults only keep a forgotten field from being
 // indeterminate.
 struct RocmTraceCollectorOptions {
-  // Maximum number of events to collect from callback API; if -1, no limit.
-  // if 0, the callback API is enabled to build a correlation map, but no
-  // events are collected.
+  // Maximum number of events to collect from the callback API. 0 empties the
+  // whole trace, because activity events are dropped unless they match a
+  // recorded API event.
   uint64_t max_callback_api_events = 0;
-  // Maximum number of events to collect from activity API; if -1, no limit.
+  // Maximum number of events to collect from the activity API. Not enforced
+  // yet: RocmTraceCollectorImpl only counts HIP_API-domain activity events, and
+  // every activity record is HIP_OPS.
   uint64_t max_activity_api_events = 0;
   // Maximum number of distinct annotation strings the tracer's AnnotationMap
   // retains per session. 0 retains none; it does not mean "unlimited".
@@ -253,6 +262,54 @@ class AnnotationMap {
   AnnotationMap(const AnnotationMap&) = delete;
   AnnotationMap& operator=(const AnnotationMap&) = delete;
 };
+
+// HIP and rocprofiler-sdk both give each GPU's PCI address, which ties an SDK
+// agent to its HIP device.
+struct PciAddress {
+  uint32_t domain = 0;
+  uint32_t bus = 0;
+  uint32_t device = 0;
+  uint32_t function = 0;
+
+  bool operator==(const PciAddress&) const = default;
+};
+
+// Parses "dddd:bb:dd.f" in hex, as hipDeviceGetPCIBusId prints it. The domain
+// can have more than 4 digits.
+absl::StatusOr<PciAddress> ParsePciBusId(absl::string_view bus_id);
+
+// Decodes a KFD location_id as rocprofiler-sdk does: bus << 8 | device << 3 |
+// function in bits [15:0].
+PciAddress PciAddressOfLocation(uint32_t domain, uint32_t location_id);
+
+// Returns the agents of HIP's devices: element k is the agent at hip[k], HIP
+// device k's PCI address. Agents at other addresses, such as GPUs hidden by a
+// visibility mask, are left out. Agent is rocprofiler_agent_v0_t or a type
+// with its `domain` and `location_id`. Fails unless each HIP device has an
+// address of its own with exactly one agent there.
+template <typename Agent>
+absl::StatusOr<std::vector<Agent>> MatchAgentsToHipDevices(
+    const std::vector<Agent>& agents, absl::Span<const PciAddress> hip) {
+  std::vector<Agent> sorted;
+  sorted.reserve(hip.size());
+  for (size_t k = 0; k < hip.size(); ++k) {
+    const PciAddress& pci = hip[k];
+    auto at_pci = [&pci](const Agent& agent) {
+      return PciAddressOfLocation(agent.domain, agent.location_id) == pci;
+    };
+    const int64_t num_agents = absl::c_count_if(agents, at_pci);
+    const int64_t num_devices = absl::c_count(hip, pci);
+    if (num_agents != 1 || num_devices != 1) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "HIP device %d at PCI address %04x:%02x:%02x.%x: %d GPU agents and "
+          "%d HIP devices there, need exactly one of each",
+          k, pci.domain, pci.bus, pci.device, pci.function, num_agents,
+          num_devices));
+    }
+    sorted.push_back(*absl::c_find_if(agents, at_pci));
+  }
+  return sorted;
+}
 
 }  // namespace profiler
 }  // namespace xla

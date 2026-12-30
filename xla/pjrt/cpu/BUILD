@@ -19,6 +19,7 @@ xla_cc_test(
     deps = [
         ":cpu_client",
         "//xla/pjrt:pjrt_client_test_common",
+        "//xla/pjrt/plugin/xla_cpu:cpu_client_options",
         "//xla/tsl/platform:test_main",
     ],
 )
@@ -47,7 +48,6 @@ xla_cc_test(
     deps = [
         ":abstract_cpu_buffer",
         ":cpu_client",
-        ":cpu_event",
         "//xla:literal",
         "//xla:literal_util",
         "//xla:shape_util",
@@ -55,12 +55,14 @@ xla_cc_test(
         "//xla:util",
         "//xla:xla_data_proto_cc",
         "//xla/pjrt:common_pjrt_client",
+        "//xla/pjrt:cpu_event",
         "//xla/pjrt:device_event",
         "//xla/pjrt:pjrt_client",
         "//xla/tsl/concurrency:async_value",
         "//xla/tsl/concurrency:ref_count",
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:statusor",
+        "@com_google_absl//absl/base",
         "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/log:check",
         "@com_google_googletest//:gtest_main",
@@ -73,7 +75,6 @@ xla_cc_test(
     deps = [
         ":abstract_cpu_buffer",
         ":cpu_client",
-        ":cpu_event",
         "//xla:literal",
         "//xla:literal_util",
         "//xla:shape_util",
@@ -81,6 +82,7 @@ xla_cc_test(
         "//xla:util",
         "//xla:xla_data_proto_cc",
         "//xla/pjrt:common_pjrt_client",
+        "//xla/pjrt:cpu_event",
         "//xla/pjrt:device_event",
         "//xla/pjrt:pjrt_client",
         "//xla/tsl/concurrency:async_value",
@@ -88,16 +90,14 @@ xla_cc_test(
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:test",
         "//xla/tsl/platform:test_main",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base",
         "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/types:span",
     ],
-)
-
-alias(
-    name = "tracked_cpu_device_buffer_test",
-    actual = ":cpu_device_memory_test",
 )
 
 cc_library(
@@ -114,7 +114,6 @@ cc_library(
     ],
     visibility = internal_visibility(["//xla/pjrt/cpu:legacy_cpu_buffer_internal_users"]),
     deps = [
-        ":cpu_event",
         "//xla:future",
         "//xla:literal",
         "//xla:shape_tree",
@@ -124,6 +123,7 @@ cc_library(
         "//xla/backends/cpu:alignment",
         "//xla/pjrt:async_work_runner",
         "//xla/pjrt:common_pjrt_client",
+        "//xla/pjrt:cpu_event",
         "//xla/pjrt:device_event",
         "//xla/pjrt:pjrt_client",
         "//xla/pjrt:raw_buffer",
@@ -161,12 +161,6 @@ cc_library(
 )
 
 cc_library(
-    name = "cpu_event",
-    hdrs = ["cpu_event.h"],
-    visibility = internal_visibility(["//xla/pjrt/cpu:legacy_cpu_client_users"]),
-)
-
-cc_library(
     name = "cpu_client",
     srcs = [
         "cpu_client.cc",
@@ -180,7 +174,6 @@ cc_library(
     deps = [
         ":abstract_cpu_buffer",
         ":cpu_async_execution_tracker",
-        ":cpu_event",
         ":execution_stream_event_map",
         "//xla:array",
         "//xla:debug_options_flags",
@@ -191,6 +184,7 @@ cc_library(
         "//xla:util",
         "//xla:xla_data_proto_cc",
         "//xla:xla_proto_cc",
+        "//xla/backends/cpu:alignment",
         "//xla/backends/cpu:constant_allocation",
         "//xla/backends/cpu:target_machine_options",
         "//xla/backends/cpu/collectives:cpu_collectives",
@@ -206,9 +200,11 @@ cc_library(
         "//xla/mlir_hlo:mhlo_passes",
         "//xla/pjrt:common_pjrt_client",
         "//xla/pjrt:compiled_memory_stats",
+        "//xla/pjrt:cpu_event",
         "//xla/pjrt:device_event",
         "//xla/pjrt:dynamic_shapes",
         "//xla/pjrt:host_callback",
+        "//xla/pjrt:host_memory_allocator",
         "//xla/pjrt:host_memory_spaces",
         "//xla/pjrt:infer_dispatch_info",
         "//xla/pjrt:layout_mode",
@@ -222,6 +218,7 @@ cc_library(
         "//xla/pjrt:semaphore",
         "//xla/pjrt:thread_pool_async_work_runner",
         "//xla/pjrt:utils",
+        "//xla/pjrt/c:pjrt_c_api_hdrs",
         "//xla/pjrt/dump",
         "//xla/pjrt/plugin/xla_cpu:cpu_client_options",
         "//xla/pjrt/plugin/xla_cpu:cpu_device_description",
@@ -233,6 +230,7 @@ cc_library(
         "//xla/pjrt/proto:topology_description_proto_cc",
         "//xla/runtime:chip_id",
         "//xla/runtime:device_id",
+        "//xla/runtime:logical_device_id",
         "//xla/service:buffer_assignment",
         "//xla/service:compiled_module",
         "//xla/service:compiler",
@@ -259,7 +257,6 @@ cc_library(
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/base:core_headers",
-        "@com_google_absl//absl/base:dynamic_annotations",
         "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:inlined_vector",
@@ -278,11 +275,10 @@ cc_library(
         "@riegeli//riegeli/bytes:reader",
         "@riegeli//riegeli/messages:parse_message",
         "@tsl//tsl/platform:denormal",
-        "@tsl//tsl/platform:fingerprint",
         "@tsl//tsl/platform:setround",
         "@tsl//tsl/profiler/lib:traceme",
     ] + if_include_google_deps(
-        xla_internal(["//xla/service/cpu/google:export_hlo"]),
+        xla_internal(["//xla/backends/cpu/google:export_hlo"]),
     ),
     alwayslink = True,
 )
@@ -299,6 +295,8 @@ xla_cc_test(
         "//xla:types",
         "//xla:util",
         "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/cpu/collectives:in_process_collectives",
         "//xla/ffi",
         "//xla/hlo/builder:xla_computation",
         "//xla/hlo/parser:hlo_parser",
@@ -313,7 +311,9 @@ xla_cc_test(
         "//xla/pjrt/plugin/xla_cpu:cpu_client_options",
         "//xla/pjrt/plugin/xla_cpu:cpu_execute_options",
         "//xla/pjrt/plugin/xla_cpu:cpu_memory",
+        "//xla/pjrt/plugin/xla_cpu:cpu_topology",
         "//xla/pjrt/plugin/xla_cpu:xla_cpu_pjrt_client",
+        "//xla/service:device_assignment",
         "//xla/service:hlo_proto_cc",
         "//xla/tests:literal_test_util",
         "//xla/tsl/lib/core:status_test_util",
@@ -324,10 +324,13 @@ xla_cc_test(
         "//xla/tsl/platform:test",
         "//xla/tsl/platform:test_benchmark",
         "//xla/tsl/platform:test_main",
+        "//xla/tsl/testing:temporary_directory",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/types:span",
@@ -375,7 +378,7 @@ cc_library(
     srcs = ["cpu_async_execution_tracker.cc"],
     hdrs = ["cpu_async_execution_tracker.h"],
     deps = [
-        ":cpu_event",
+        "//xla/pjrt:cpu_event",
         "//xla/tsl/concurrency:async_value",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -389,7 +392,7 @@ cc_library(
     name = "execution_stream_event_map",
     hdrs = ["execution_stream_event_map.h"],
     deps = [
-        ":cpu_event",
+        "//xla/pjrt:cpu_event",
         "//xla/tsl/concurrency:async_value",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:flat_hash_map",

@@ -47,7 +47,7 @@ limitations under the License.
 #include "xla/codegen/kernel_spec.h"
 #include "xla/runtime/buffer_use.h"
 #include "xla/runtime/work_group.h"
-#include "xla/service/buffer_assignment.h"
+#include "xla/service/buffer_allocation.h"
 #include "xla/service/shaped_slice.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/tsl/concurrency/async_value_ref.h"
@@ -233,6 +233,13 @@ KernelThunk<num_arguments, num_results>::ExecuteInternal(
   if (ABSL_PREDICT_TRUE(call_once_)) {
     ABSL_RETURN_IF_ERROR(kernel->CallOnce(kernel_args));
     return OkExecuteEvent();
+  }
+
+  // If a fork-join parallel runner is provided, launch the host kernel
+  // synchronously across workgroups using it instead of the Eigen pool.
+  if (params.parallel_for_runner != nullptr) {
+    return kernel->Launch(num_workgroups_, kernel_args,
+                          params.parallel_for_runner);
   }
 
   // If intra-op thread pool is not nullptr, we launch HostKernel in async mode

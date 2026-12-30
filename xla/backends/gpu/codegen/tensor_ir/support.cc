@@ -91,6 +91,7 @@ bool IsSupportedFusionOpcode(HloOpcode opcode) {
     case HloOpcode::kSubtract:
     case HloOpcode::kAnd:
     case HloOpcode::kOr:
+    case HloOpcode::kXor:
 
     // Ternary elementwise operations.
     case HloOpcode::kSelect:
@@ -257,13 +258,24 @@ CodegenDecision IsInstructionSupportedForFusion(const HloInstruction& instr) {
       break;
     }
 
-    case HloOpcode::kAnd:
-    case HloOpcode::kOr:
     case HloOpcode::kNot: {
       // Verify that logical operations are used on boolean types.
       if (instr.shape().element_type() != PrimitiveType::PRED) {
         return CodegenDecision::Forbid(absl::StrCat(
             "Unsupported type for logical operation: ", instr.name()));
+      }
+      break;
+    }
+    case HloOpcode::kAnd:
+    case HloOpcode::kOr:
+    case HloOpcode::kXor: {
+      // Logical/bitwise operations are not defined on floating point and
+      // complex types.
+      PrimitiveType element_type = instr.shape().element_type();
+      if (!(element_type == PrimitiveType::PRED ||
+            primitive_util::IsIntegralType(element_type))) {
+        return CodegenDecision::Forbid(absl::StrCat(
+            "Unsupported type for logical/bitwise operation: ", instr.name()));
       }
       break;
     }

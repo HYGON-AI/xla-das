@@ -57,6 +57,7 @@ limitations under the License.
 #include "xla/array2d.h"
 #include "xla/autotuning.pb.h"
 #include "xla/backends/gpu/codegen/triton/test_utils.h"
+#include "xla/backends/gpu/hlo/analysis/hlo_fusion_analysis.h"
 #include "xla/backends/gpu/profiler/kernel_name_tracer.h"
 #include "xla/backends/gpu/tests/gpu_pjrt_codegen_test.h"
 #include "xla/error_spec.h"
@@ -69,7 +70,6 @@ limitations under the License.
 #include "xla/literal_util.h"
 #include "xla/service/dump.h"
 #include "xla/service/gpu/backend_configs.pb.h"
-#include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
@@ -351,14 +351,14 @@ TEST_F(BlasAlgorithmTest, Algorithm_BF16_BF16_F32) {
   switch (cc.major) {
     case CudaComputeCapabilities::kBlackwell:
       EXPECT_THAT(kernel_names, ::testing::UnorderedElementsAre(
-                                    ::testing::Eq("wrapped_convert"),
-                                    ::testing::Eq("wrapped_convert_1"),
+                                    ::testing::HasSubstr("wrapped_convert"),
+                                    ::testing::HasSubstr("wrapped_convert"),
                                     ::testing::HasSubstr("nvjet")));
       break;
     case CudaComputeCapabilities::kAmpere:
       EXPECT_THAT(kernel_names, ::testing::UnorderedElementsAre(
-                                    ::testing::Eq("wrapped_convert"),
-                                    ::testing::Eq("wrapped_convert_1"),
+                                    ::testing::HasSubstr("wrapped_convert"),
+                                    ::testing::HasSubstr("wrapped_convert"),
                                     ::testing::HasSubstr("gemm_bf16_")));
       break;
     case CudaComputeCapabilities::kHopper:
@@ -2204,11 +2204,7 @@ INSTANTIATE_TEST_SUITE_P(
     Combine(Values(PC::ALG_UNSET, PC::ALG_DOT_TF32_TF32_F32,
                    PC::ALG_DOT_TF32_TF32_F32_X3, PC::ALG_DOT_BF16_BF16_F32,
                    PC::ALG_DOT_BF16_BF16_F32_X3, PC::ALG_DOT_BF16_BF16_F32_X6,
-                   // TODO(basioli): re-enable this algorithm testing once the
-                   // attribute
-                   // importer supports the conversion.
-                   //  PC::ALG_DOT_BF16_BF16_F32_X9,
-                   PC::ALG_DOT_F32_F32_F32),
+                   PC::ALG_DOT_BF16_BF16_F32_X9, PC::ALG_DOT_F32_F32_F32),
             Values(Backend::kTriton, Backend::kBlas)),
     AlgorithmAndBackendTestParamToString);
 

@@ -16,6 +16,7 @@
 # proto-message: stream_executor.GpuTargetConfigProto
 
 gpu_device_info {
+  memory_bus_width: 7680
   threads_per_block_limit: 1024
   threads_per_warp: 32
   shared_memory_per_block: 49152
@@ -218,6 +219,14 @@ gpu_device_info {
     }
     rate_infos {
       key: 36
+      value {
+        clock_rate_ghz: 1.8353101
+        units_per_core: 4
+        ops_per_clock: 2048
+      }
+    }
+    rate_infos {
+      key: 37
       value {
         clock_rate_ghz: 1.8353101
         units_per_core: 4

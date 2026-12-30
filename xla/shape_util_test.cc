@@ -1253,6 +1253,70 @@ TEST(ShapeUtilTest, InsertDimensionAtIndex) {
   EXPECT_EQ(
       ShapeUtil::InsertDimensionAtIndex(shape, 0, 40),
       ShapeUtil::MakeShapeWithDenseLayout(F32, {40, 10, 20, 30}, {3, 2, 1, 0}));
+
+  shape = ShapeUtil::MakeShapeWithDenseLayout(
+      S4, {10, 20}, {1, 0}, /*tiles=*/{Tile({8, 128})},
+      /*tail_padding_alignment_in_elements=*/2, /*element_size_in_bits=*/4,
+      /*memory_space=*/Layout::kGenericFastMemorySpace);
+  shape.mutable_layout()->set_dynamic_shape_metadata_prefix_bytes(16);
+  Shape expected = ShapeUtil::MakeShapeWithDenseLayout(
+      S4, {10, 30, 20}, {2, 1, 0}, /*tiles=*/{Tile({8, 128})},
+      /*tail_padding_alignment_in_elements=*/2, /*element_size_in_bits=*/4,
+      /*memory_space=*/Layout::kGenericFastMemorySpace);
+  expected.mutable_layout()->set_dynamic_shape_metadata_prefix_bytes(16);
+  EXPECT_EQ(ShapeUtil::InsertDimensionAtIndex(shape, 1, 30), expected);
+
+  shape = ShapeUtil::MakeShapeWithDenseLayout(F32, {10, 20}, {1, 0});
+  shape.set_dynamic_dimension(0, true);
+  expected = ShapeUtil::MakeShapeWithDenseLayout(F32, {10, 30, 20}, {2, 1, 0});
+  expected.set_dynamic_dimension(0, true);
+  EXPECT_EQ(ShapeUtil::InsertDimensionAtIndex(shape, 1, 30), expected);
+
+  shape = ShapeUtil::MakeShape(F32, {10, 20});
+  shape.mutable_layout()->clear_minor_to_major();
+  shape.mutable_layout()->set_memory_space(Layout::kGenericFastMemorySpace);
+  expected = ShapeUtil::MakeShape(F32, {10, 20, 30});
+  expected.mutable_layout()->clear_minor_to_major();
+  expected.mutable_layout()->set_memory_space(Layout::kGenericFastMemorySpace);
+  EXPECT_EQ(ShapeUtil::InsertDimensionAtIndex(shape, 2, 30), expected);
+
+  shape = ShapeUtil::MakeShape(F32, {10, 20});
+  shape.clear_layout();
+  expected = ShapeUtil::MakeShape(F32, {10, 30, 20});
+  expected.clear_layout();
+  EXPECT_EQ(ShapeUtil::InsertDimensionAtIndex(shape, 1, 30), expected);
+
+  shape = ShapeUtil::MakeShapeWithDenseLayout(F32, {10, 20}, {1, 0});
+  expected = ShapeUtil::MakeShapeWithDenseLayout(
+      F32, {10, Shape::kUnboundedSize, 20}, {2, 1, 0});
+  expected.set_unbounded_dynamic_dimension(1);
+  EXPECT_EQ(ShapeUtil::InsertDimensionAtIndex(shape, 1, Shape::kUnboundedSize),
+            expected);
+
+  shape = ShapeUtil::MakeShapeWithDenseLayout(
+      F32, {10, 1024, 20}, {2, 1, 0}, /*tiles=*/{},
+      /*tail_padding_alignment_in_elements=*/1, /*element_size_in_bits=*/0,
+      /*memory_space=*/0,
+      /*split_configs=*/
+      {SplitConfig(/*dimension=*/0, /*split_indices=*/{5}),
+       SplitConfig(/*dimension=*/1, /*split_indices=*/{512})});
+  expected = ShapeUtil::MakeShapeWithDenseLayout(
+      F32, {10, 30, 1024, 20}, {3, 2, 1, 0}, /*tiles=*/{},
+      /*tail_padding_alignment_in_elements=*/1, /*element_size_in_bits=*/0,
+      /*memory_space=*/0,
+      /*split_configs=*/
+      {SplitConfig(/*dimension=*/0, /*split_indices=*/{5}),
+       SplitConfig(/*dimension=*/2, /*split_indices=*/{512})});
+  EXPECT_EQ(ShapeUtil::InsertDimensionAtIndex(shape, 1, 30), expected);
+
+  expected = ShapeUtil::MakeShapeWithDenseLayout(
+      F32, {10, 1024, 20, 30}, {3, 2, 1, 0}, /*tiles=*/{},
+      /*tail_padding_alignment_in_elements=*/1, /*element_size_in_bits=*/0,
+      /*memory_space=*/0,
+      /*split_configs=*/
+      {SplitConfig(/*dimension=*/0, /*split_indices=*/{5}),
+       SplitConfig(/*dimension=*/1, /*split_indices=*/{512})});
+  EXPECT_EQ(ShapeUtil::InsertDimensionAtIndex(shape, 3, 30), expected);
 }
 
 TEST(ShapeUtilTest, InsertDimensionsAtIndex) {
@@ -1279,30 +1343,16 @@ TEST(ShapeUtilTest, InsertDimensionsAtIndex) {
   EXPECT_EQ(ShapeUtil::InsertDimensionsAtIndex(shape, 0, {40, 50}),
             ShapeUtil::MakeShapeWithDenseLayout(F32, {40, 50, 10, 20, 30},
                                                 {4, 3, 2, 1, 0}));
-}
 
-TEST(ShapeUtilTest, MoveDimToMajor) {
-  Shape shape = ShapeUtil::MakeShape(F32, {10, 10, 10});  // implicit {2, 1, 0}
-  Shape new_shape = ShapeUtil::MoveDimToMajor(shape, 0);
-  EXPECT_EQ(shape, new_shape);
-
-  new_shape = ShapeUtil::MoveDimToMajor(shape, 1);
-  EXPECT_EQ(new_shape,
-            ShapeUtil::MakeShapeWithDenseLayout(F32, {10, 10, 10}, {2, 0, 1}));
-
-  shape = ShapeUtil::MakeShapeWithDenseLayout(F32, {10, 10, 10}, {0, 2, 1});
-  new_shape = ShapeUtil::MoveDimToMajor(shape, 0);
-  EXPECT_EQ(new_shape,
-            ShapeUtil::MakeShapeWithDenseLayout(F32, {10, 10, 10}, {2, 1, 0}));
-
-  shape = ShapeUtil::MakeTupleShape(
-      {ShapeUtil::MakeShape(F32, {10, 10, 10}),
-       ShapeUtil::MakeShapeWithDenseLayout(F32, {10, 10, 10}, {0, 2, 1})});
-  new_shape = ShapeUtil::MoveDimToMajor(shape, 0);
-  EXPECT_EQ(new_shape,
-            ShapeUtil::MakeTupleShape({ShapeUtil::MakeShape(F32, {10, 10, 10}),
-                                       ShapeUtil::MakeShapeWithDenseLayout(
-                                           F32, {10, 10, 10}, {2, 1, 0})}));
+  shape = ShapeUtil::MakeShapeWithDenseLayout(
+      S4, {10, 20}, {1, 0}, /*tiles=*/{},
+      /*tail_padding_alignment_in_elements=*/1, /*element_size_in_bits=*/4,
+      /*memory_space=*/Layout::kHostMemorySpace);
+  Shape expected = ShapeUtil::MakeShapeWithDenseLayout(
+      S4, {10, 30, 40, 20}, {3, 2, 1, 0}, /*tiles=*/{},
+      /*tail_padding_alignment_in_elements=*/1, /*element_size_in_bits=*/4,
+      /*memory_space=*/Layout::kHostMemorySpace);
+  EXPECT_EQ(ShapeUtil::InsertDimensionsAtIndex(shape, 1, {30, 40}), expected);
 }
 
 TEST(ShapeUtilTest, DeleteDimensions) {
@@ -1911,173 +1961,6 @@ void BM_ForEachIndexNoStatus(::testing::benchmark::State& state) {
 }
 
 BENCHMARK(BM_ForEachIndexNoStatus)->Arg(0)->Arg(1)->Arg(2);
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {32, 1, 10, 11});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {10, 1, 11, 32});
-  absl::InlinedVector<int64_t, 3> dimensions = {3, 1, 0, 2};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(32, 110));
-  EXPECT_THAT(permutation, ElementsAre(1, 0));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape2) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {20, 30, 50});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {50, 20, 30});
-  absl::InlinedVector<int64_t, 3> dimensions = {1, 2, 0};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(600, 50));
-  EXPECT_THAT(permutation, ElementsAre(1, 0));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_NoTranspose) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {64, 1, 128});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {64, 128, 1});
-  absl::InlinedVector<int64_t, 3> dimensions = {0, 2, 1};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(8192));
-  EXPECT_THAT(permutation, ElementsAre(0));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_IdentityWithMerges) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {10, 20});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {20, 10});
-  // Identity transpose that allows merging dimensions.
-  absl::InlinedVector<int64_t, 3> dimensions = {0, 1};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-  EXPECT_THAT(normalized_shape, ElementsAre(200));
-  EXPECT_THAT(permutation, ElementsAre(0));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_Simple2D) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {64, 128});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {128, 64});
-  absl::InlinedVector<int64_t, 3> dimensions = {1, 0};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(64, 128));
-  EXPECT_THAT(permutation, ElementsAre(1, 0));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_Simple3D_021) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {8, 16, 32768});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {8, 32768, 16});
-  absl::InlinedVector<int64_t, 3> dimensions = {0, 2, 1};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(8, 16, 32768));
-  EXPECT_THAT(permutation, ElementsAre(0, 2, 1));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_Simple3D_210) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {16, 32768, 8});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {8, 32768, 16});
-  absl::InlinedVector<int64_t, 3> dimensions = {2, 1, 0};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(16, 32768, 8));
-  EXPECT_THAT(permutation, ElementsAre(2, 1, 0));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_Simple4D) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {16, 32768, 8, 4});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {32768, 4, 16, 8});
-  absl::InlinedVector<int64_t, 3> dimensions = {2, 0, 3, 1};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(16, 32768, 8, 4));
-  EXPECT_THAT(permutation, ElementsAre(2, 0, 3, 1));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_NormalizeTo3D) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {8, 16, 32, 32, 32});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {8, 32, 32, 32, 16});
-  absl::InlinedVector<int64_t, 3> dimensions = {0, 4, 1, 2, 3};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(8, 16, 32768));
-  EXPECT_THAT(permutation, ElementsAre(0, 2, 1));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_LargeShapeSizeOverflow) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {16, 4096, 4096, 128});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {4096, 4096, 128, 16});
-  absl::InlinedVector<int64_t, 3> dimensions = {3, 0, 1, 2};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(16, 2147483648));
-  EXPECT_THAT(permutation, ElementsAre(1, 0));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_DegenerateDims) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {1, 32, 1, 64, 1, 3, 1});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {1, 32, 1, 3, 1, 64, 1});
-  absl::InlinedVector<int64_t, 3> dimensions = {6, 1, 4, 5, 2, 3, 0};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(32, 64, 3));
-  EXPECT_THAT(permutation, ElementsAre(0, 2, 1));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_TransposeWithGrouping) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {10, 1, 32, 100, 2});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {100, 1, 10, 32, 2});
-  absl::InlinedVector<int64_t, 3> dimensions = {2, 1, 3, 0, 4};
-  absl::InlinedVector<int64_t, 3> permutation;
-  ASSERT_OK_AND_ASSIGN(auto normalized_shape,
-                       ShapeUtil::GetNormalizedLogicalTransposeShape(
-                           input_shape, output_shape, dimensions, permutation));
-
-  EXPECT_THAT(normalized_shape, ElementsAre(320, 100, 2));
-  EXPECT_THAT(permutation, ElementsAre(1, 0, 2));
-}
-
-TEST(ShapeUtilTest, GetNormalizedLogicalTransposeShape_InvalidLayout) {
-  Shape output_shape = ShapeUtil::MakeShape(F32, {32, 10});
-  *output_shape.mutable_layout() = LayoutUtil::MakeLayout({0, 1});
-  Shape input_shape = ShapeUtil::MakeShape(F32, {10, 32});
-  absl::InlinedVector<int64_t, 3> dimensions = {1, 0};
-  absl::InlinedVector<int64_t, 3> permutation;
-  EXPECT_FALSE(ShapeUtil::GetNormalizedLogicalTransposeShape(
-                   input_shape, output_shape, dimensions, permutation)
-                   .ok());
-}
 
 struct MakeValidatedShapeArrayTestCase {
   std::string test_name;

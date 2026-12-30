@@ -42,10 +42,10 @@ void CreateTritonXlaPipeline(
     bool enable_pdl) {
   pm->addPass(mlir::triton::xla::createTritonXLASqueezeDimsPass());
   pm->addPass(mlir::triton::xla::createTritonXLAFoldTransposePass());
+  pm->addPass(mlir::triton::xla::createTritonXLALowerXTilePass());
   pm->addPass(mlir::triton::xla::createTritonXLALowerBlockBarrierPass());
   pm->addPass(mlir::triton::xla::createTritonXLALowerAtomicsPass());
   pm->addPass(mlir::triton::xla::createTritonXLALowerGetTidPass());
-  pm->addPass(mlir::triton::xla::createTritonXLALowerXTilePass());
   mlir::triton::xla::StableHLOLowerToTritonPassOptions stablehlo_raw_options;
   stablehlo_raw_options.warp_specialization_allowed_ =
       warp_specialization_allowed;
@@ -82,7 +82,7 @@ void CreateTritonXlaPipeline(
   pm->addPass(mlir::triton::xla::createTritonXLAExtractInsertToTritonPass(
       extract_insert_options));
   if (enable_pdl) {
-    pm->addPass(emitters::createLowerPdlWaitPass());
+    pm->addPass(createLowerPdlWaitPass());
   }
 
   // Lower affine expressions into arithmetic ops.
@@ -108,7 +108,7 @@ void CreateTritonCudaPipeline(
 void CreateTritonRocmPipeline(
     mlir::OpPassManager* pm,
     const stream_executor::RocmComputeCapability& rocm_cc, int num_warps,
-    int num_ctas, int num_stages, int mfma_size,
+    int num_ctas, int num_stages, int mfma_size, int kpack,
     const TritonHcuTuning& hcu_tuning);
 
 void CreateTritonOneAPIPipeline(
@@ -119,7 +119,7 @@ void CreateTritonOneAPIPipeline(
 void CreateTritonPipeline(mlir::OpPassManager* pm,
                           const stream_executor::GpuComputeCapability& gpu_cc,
                           int num_warps, int num_ctas, int num_stages,
-                          int mfma_size,
+                          int mfma_size, int kpack,
                           const TritonHcuTuning& hcu_tuning) {
   if (auto* cuda_cc = gpu_cc.cuda_compute_capability()) {
     return CreateTritonCudaPipeline(pm, *cuda_cc, num_warps, num_ctas,
@@ -131,7 +131,7 @@ void CreateTritonPipeline(mlir::OpPassManager* pm,
   }
 
   CreateTritonRocmPipeline(pm, *gpu_cc.rocm_compute_capability(), num_warps,
-                           num_ctas, num_stages, mfma_size, hcu_tuning);
+                           num_ctas, num_stages, mfma_size, kpack, hcu_tuning);
 }
 
 }  // namespace xla::gpu

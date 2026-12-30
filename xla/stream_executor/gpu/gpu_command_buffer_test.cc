@@ -39,6 +39,7 @@ limitations under the License.
 #include "xla/stream_executor/command_buffer.h"
 #include "xla/stream_executor/cuda/cuda_platform_id.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/gpu_test_kernels.h"
 #include "xla/stream_executor/kernel.h"
 #include "xla/stream_executor/kernel_args.h"
@@ -46,6 +47,7 @@ limitations under the License.
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/platform_manager.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
@@ -293,6 +295,67 @@ TEST_F(GpuCommandBufferTest, LaunchKernelWithDynamicSharedMemory) {
   ASSERT_NO_FATAL_FAILURE(expect_reversed(before));
 }
 
+TEST_F(GpuCommandBufferTest, LaunchKernelWithClusterDims) {
+  Platform* platform = GpuPlatform();
+  StreamExecutor* executor = platform->ExecutorForDevice(0).value();
+  if (!executor->GetDeviceDescription()
+           .rocm_compute_capability()
+           .has_cluster_support()) {
+    GTEST_SKIP() << "Requires a ROCm GPU with workgroup clusters (gfx1250).";
+  }
+  // On ROCm the compile-time toolkit version is the HIP version, and ROCm 7.14
+  // ships HIP 7.14.
+  if (executor->GetDeviceDescription().compile_time_toolkit_version() <
+      SemanticVersion{7, 14, 0}) {
+    GTEST_SKIP() << "Cluster launches require ROCm 7.14 or newer.";
+  }
+
+  ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
+  ASSERT_OK_AND_ASSIGN(auto kernel, LoadClusterIdTestKernel(executor));
+
+  constexpr uint32_t kNumBlocks = 8;
+  constexpr uint32_t kClusterSize = 2;
+  constexpr int64_t kLength = 3 * kNumBlocks;
+  constexpr int64_t kByteLength = sizeof(uint32_t) * kLength;
+  DeviceAddress<uint32_t> a = executor->AllocateArray<uint32_t>(kLength, 0);
+  DeviceAddress<uint32_t> b = executor->AllocateArray<uint32_t>(kLength, 0);
+  ASSERT_OK(stream->MemZero(&a, kByteLength));
+  ASSERT_OK(stream->MemZero(&b, kByteLength));
+
+  std::vector<uint32_t> expected(kLength);
+  for (uint32_t block = 0; block < kNumBlocks; ++block) {
+    expected[3 * block] = block / kClusterSize;
+    expected[3 * block + 1] = block % kClusterSize;
+    expected[3 * block + 2] = block;
+  }
+
+  ASSERT_OK_AND_ASSIGN(auto cmd_buffer, executor->CreateCommandBuffer(primary));
+  ASSERT_OK_AND_ASSIGN(
+      auto* launch,
+      cmd_buffer->CreateLaunch(kernel, ThreadDim(64), BlockDim(kNumBlocks),
+                               ClusterDim(kClusterSize), {}, a));
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+
+  std::vector<uint32_t> dst(kLength, 42);
+  ASSERT_OK(stream->Memcpy(dst.data(), a, kByteLength));
+  ASSERT_OK(stream->BlockHostUntilDone());
+  ASSERT_EQ(dst, expected);
+
+  // Updating the launch must keep the cluster dimensions.
+  ASSERT_OK(cmd_buffer->Update());
+  ASSERT_OK(cmd_buffer->UpdateLaunch(launch, kernel, ThreadDim(64),
+                                     BlockDim(kNumBlocks),
+                                     ClusterDim(kClusterSize), b));
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+
+  std::fill(dst.begin(), dst.end(), 42);
+  ASSERT_OK(stream->Memcpy(dst.data(), b, kByteLength));
+  ASSERT_OK(stream->BlockHostUntilDone());
+  ASSERT_EQ(dst, expected);
+}
+
 TEST_F(GpuCommandBufferTest, TraceSingleKernel) {
   Platform* platform = GpuPlatform();
   StreamExecutor* executor = platform->ExecutorForDevice(0).value();
@@ -464,6 +527,63 @@ TEST_F(GpuCommandBufferTest, MemcpyDeviceToDevice) {
   std::fill(dst.begin(), dst.end(), 0);
   ASSERT_OK(stream->Memcpy(dst.data(), a, byte_length));
   ASSERT_EQ(dst, expected);
+}
+
+TEST_F(GpuCommandBufferTest, MemcpyH2D2H) {
+  Platform* platform = GpuPlatform();
+  ASSERT_OK_AND_ASSIGN(StreamExecutor * executor,
+                       platform->ExecutorForDevice(0));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Stream> stream,
+                       executor->CreateStream());
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<CommandBuffer> cmd_buffer,
+                       executor->CreateCommandBuffer(primary));
+  DeviceAddress<int32_t> device_buf = executor->AllocateArray<int32_t>(1);
+
+  int32_t src = 123;
+  ASSERT_OK_AND_ASSIGN(
+      const CommandBuffer::Command* h2d_cmd,
+      cmd_buffer->CreateMemcpyH2D(&device_buf, &src, sizeof(int32_t), {}));
+  ASSERT_NE(h2d_cmd, nullptr);
+
+  int32_t dst = 0;
+  ASSERT_OK_AND_ASSIGN(const CommandBuffer::Command* d2h_cmd,
+                       cmd_buffer->CreateMemcpyD2H(&dst, device_buf,
+                                                   sizeof(int32_t), {h2d_cmd}));
+  ASSERT_NE(d2h_cmd, nullptr);
+
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  ASSERT_OK(stream->BlockHostUntilDone());
+  EXPECT_EQ(dst, 123);
+
+  // Updating both nodes retargets the copies at new host buffers.
+  int32_t src2 = 456;
+  int32_t dst2 = 0;
+  ASSERT_OK(cmd_buffer->Update());
+  ASSERT_OK(cmd_buffer->UpdateMemcpyH2D(h2d_cmd, &device_buf, &src2,
+                                        sizeof(int32_t)));
+  ASSERT_OK(
+      cmd_buffer->UpdateMemcpyD2H(d2h_cmd, &dst2, device_buf, sizeof(int32_t)));
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  ASSERT_OK(stream->BlockHostUntilDone());
+  EXPECT_EQ(dst, 123);
+  EXPECT_EQ(dst2, 456);
+
+  // ... and at a new device buffer.
+  DeviceAddress<int32_t> device_buf2 = executor->AllocateArray<int32_t>(1);
+  int32_t src3 = 789;
+  int32_t dst3 = 0;
+  ASSERT_OK(cmd_buffer->Update());
+  ASSERT_OK(cmd_buffer->UpdateMemcpyH2D(h2d_cmd, &device_buf2, &src3,
+                                        sizeof(int32_t)));
+  ASSERT_OK(cmd_buffer->UpdateMemcpyD2H(d2h_cmd, &dst3, device_buf2,
+                                        sizeof(int32_t)));
+  ASSERT_OK(cmd_buffer->Finalize());
+  ASSERT_OK(cmd_buffer->Submit(stream.get()));
+  ASSERT_OK(stream->BlockHostUntilDone());
+  EXPECT_EQ(dst2, 456);
+  EXPECT_EQ(dst3, 789);
 }
 
 TEST_F(GpuCommandBufferTest, Memset) {

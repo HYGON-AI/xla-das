@@ -24,9 +24,8 @@ def rocm_info():
         this repository.
       rocm_version: The composite ROCm version number, e.g. 70200 for 7.2.0.
       rocm_toolkit_path: Absolute path of the ROCm toolkit on the host.
-      rocm_lib_paths: Colon-separated host library directories to add to the
-        rpath when building against multiple ROCm installations. Empty unless
-        TF_ROCM_MULTIPLE_PATHS was set.
+      rocm_custom_rpaths: List of directories to add as rpaths for ROCm
+        libraries. Empty unless TF_ROCM_CUSTOM_RPATHS was set.
       rocm_rbe_docker_image: Docker image used by the RBE execution platform.
       rocm_rbe_pool: RBE pool used by the RBE execution platform.
       rocm_runfiles_path: Path of the ROCm toolkit relative to a binary's
@@ -39,7 +38,7 @@ def rocm_info():
         rocm_root = _ROCM_ROOT,
         rocm_version = %{rocm_version_number},
         rocm_toolkit_path = "%{rocm_toolkit_path}",
-        rocm_lib_paths = "%{rocm_lib_paths}",
+        rocm_custom_rpaths = %{rocm_custom_rpaths},
         rocm_rbe_docker_image = "%{rocm_rbe_docker_image}",
         rocm_rbe_pool = "%{rocm_rbe_pool}",
         rocm_runfiles_path = "../{}/rocm/{}".format(
@@ -52,6 +51,23 @@ def rocm_info():
         ),
         hyhal_root = "%{hyhal_root}",
     )
+
+def rocm_toolkit_path_defines():
+    """Returns `local_defines` that set TF_ROCM_TOOLKIT_PATH.
+
+    The path is an absolute host path (for hermetic ROCm it lies in the bazel
+    output base), so it is kept out of rocm_config.h and passed only to the
+    targets that need it, via `local_defines`, so that it does not become part
+    of the cache key of every action that includes rocm_config.h.
+    """
+    return select({
+        "@local_config_rocm//rocm:build_hermetic": [
+            'TF_ROCM_TOOLKIT_PATH=\\"%{rocm_toolkit_path}\\"',
+        ],
+        "//conditions:default": [
+            'TF_ROCM_TOOLKIT_PATH=\\"%{rocm_install_path}\\"',
+        ],
+    })
 
 # Macros for building ROCm code.
 def if_rocm(if_true, if_false = []):
@@ -128,24 +144,32 @@ def get_rbe_amdgpu_pool(is_single_gpu = False):
     return "%{single_gpu_rbe_pool}" if is_single_gpu else "%{multi_gpu_rbe_pool}"
 
 def rocm_lib_import(name, interface_library, data, deps):
+    tags = [
+        "gpu",
+        "rocm-only",
+    ]
     cc_import(
         name = name + "_interface",
-        shared_library = interface_library,
+        interface_library = interface_library,
+        system_provided = True,
+        tags = tags,
         visibility = ["//visibility:private"],
     )
     cc_library(
         name = name + "_libs",
         data = data,
-        deps = deps,
+        tags = tags,
         visibility = ["//visibility:private"],
+        deps = deps,
     )
     cc_library(
         name = name,
+        tags = tags,
+        visibility = ["//visibility:public"],
         deps = [
             ":{}_interface".format(name),
             ":{}_libs".format(name),
             ":rocm_headers_includes",
             ":rocm_rpath",
         ],
-        visibility = ["//visibility:public"],
     )

@@ -90,9 +90,7 @@ class HeapSimulator {
 
     bool OverlapsWith(Chunk other_chunk) const;
 
-    bool operator==(const Chunk& other) const {
-      return offset == other.offset && size == other.size;
-    }
+    bool operator==(const Chunk& other) const = default;
 
    private:
     Chunk(int64_t offset, int64_t size) : offset(offset), size(size) {}
@@ -927,7 +925,7 @@ class GlobalDecreasingSizeBestFitHeap : public HeapAlgorithm<BufferType> {
       BufferIntervalCompare buffer_interval_compare = nullptr,
       SliceTimePermutationIterator::Ty slice_time_permutation_iterator_type =
           SliceTimePermutationIterator::Ty::kAll);
-  ~GlobalDecreasingSizeBestFitHeap() override {}
+  ~GlobalDecreasingSizeBestFitHeap() override = default;
 
   void Alloc(const BufferType* buffer, int64_t size) override;
   void Free(const BufferType* buffer, int64_t size) override;
@@ -1104,26 +1102,10 @@ class GlobalDecreasingSizeBestFitHeap : public HeapAlgorithm<BufferType> {
   int64_t ComputeAlignedChunkEnd(int64_t chunk_end) const;
 };
 
-// This class implements an algorithm that will produce multiple heaps, where
-// each heap size is constrained by a given limit. Note that the constraint is
-// soft, meaning that a valid heap result is generated even if there are some
-// buffer sizes larger than the given constraint size.
-//
-// Pseudocode:
-//   while( `buffers` is not empty ) {
-//     create a new heap `h`
-//     for (each buffer `buf` in `buffers` in the size-decreasing order) {
-//       if (buf.size() is larger than the heap size limit &&
-//           `h` is empty) {
-//         h.place(buf)
-//         buffers.remove(buf)
-//       } else if (placing `buf` into `h` does not violate size
-//           constraint) {
-//         h.place(buf)
-//         buffers.remove(buf)
-//       }
-//     }
-//   }
+// Packs buffers into multiple heaps bounded by `size_limit_per_heap`. Buffers
+// larger than the limit start an empty heap whose limit rounds up to a multiple
+// of `size_limit_per_heap`; that oversized heap then only shares space with
+// other buffers that also require all of those multiples.
 class ConstrainedGlobalDecreasingSizeBestFitHeap
     : public GlobalDecreasingSizeBestFitHeap<HloValue> {
  public:
@@ -1135,7 +1117,7 @@ class ConstrainedGlobalDecreasingSizeBestFitHeap
                                                   buffer_interval_compare),
         size_limit_per_heap_(size_limit_per_heap),
         packing_strategy_(packing_strategy) {}
-  ~ConstrainedGlobalDecreasingSizeBestFitHeap() override {}
+  ~ConstrainedGlobalDecreasingSizeBestFitHeap() override = default;
 
   absl::StatusOr<Result> Finish() override;
 
@@ -1177,7 +1159,7 @@ class ChooseBestHeapAlgorithm : public HeapAlgorithm<BufferType> {
       std::unique_ptr<std::vector<std::unique_ptr<HeapAlgorithm<BufferType>>>>
           algorithms)
       : algorithms_(std::move(*algorithms)) {}
-  ~ChooseBestHeapAlgorithm() override {}
+  ~ChooseBestHeapAlgorithm() override = default;
 
   void Alloc(const BufferType* buffer, int64_t size) override {
     for (auto& algorithm : algorithms_) {

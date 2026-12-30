@@ -17,7 +17,6 @@ limitations under the License.
 
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -47,7 +46,7 @@ limitations under the License.
 #include "xla/runtime/buffer_use.h"
 #include "xla/runtime/execution_graph.h"
 #include "xla/runtime/resource_use.h"
-#include "xla/service/buffer_assignment.h"
+#include "xla/service/buffer_allocation.h"
 #include "xla/stream_executor/gpu/scoped_command_buffer_annotation.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
@@ -136,6 +135,26 @@ std::vector<CommandOperation> CreateCommandOperationsWithConcurrentMode(
 
   VlogOperations(operations);
   return operations;
+}
+
+// Removes duplicate commands while preserving insertion order. GPU graph APIs
+// (e.g. cuGraphAddNode) reject duplicate entries in a node's dependency list,
+// which can arise when multiple paths traverse no-op (`nullptr`) commands and
+// converge on the same predecessor or external dependency.
+void DeduplicateCommands(
+    std::vector<const se::CommandBuffer::Command*>& commands) {
+  if (commands.size() <= 1) {
+    return;
+  }
+  absl::flat_hash_set<const se::CommandBuffer::Command*> seen;
+  seen.reserve(commands.size());
+  auto out = commands.begin();
+  for (const se::CommandBuffer::Command* cmd : commands) {
+    if (seen.insert(cmd).second) {
+      *out++ = cmd;
+    }
+  }
+  commands.erase(out, commands.end());
 }
 
 }  // namespace
@@ -380,9 +399,11 @@ CommandExecutor::RecordCreate(
       commands_.size(), command_buffer, dependencies.size(), record_id);
   uint64_t start_micros = tsl::Env::Default()->NowMicros();
 
-  // Short-circuit if there are no commands to record.
+  // Short-circuit if there are no commands to record, forwarding incoming
+  // dependencies so subsequent executors stay ordered after predecessors.
   if (commands_.empty()) {
-    return std::vector<const se::CommandBuffer::Command*>{};
+    return std::vector<const se::CommandBuffer::Command*>(dependencies.begin(),
+                                                          dependencies.end());
   }
 
   auto* state = command_buffer->GetOrConstructResource<CommandExecutorsState>();
@@ -400,6 +421,7 @@ CommandExecutor::RecordCreate(
 
   // Collect sink commands while recording the command sequence.
   std::vector<const se::CommandBuffer::Command*> sink_commands;
+  bool has_noop_sink = false;
 
   for (CommandId id = 0; id < commands_.size(); ++id) {
     Command* command = commands_[id];
@@ -419,14 +441,14 @@ CommandExecutor::RecordCreate(
     });
 
     std::vector<const se::CommandBuffer::Command*> command_dependencies =
-        Dependencies(record_params, command_buffer, id, record_id);
+        Dependencies(record_params, command_buffer, id, record_id,
+                     dependencies);
 
     // Source command must depend on external dependencies passed by the
     // caller, internal commands dependencies are defined by the command
-    // sequence structure (buffer and resource dependencies).
-    auto record_action = IsSource(id)
-                             ? Command::RecordCreate{dependencies}
-                             : Command::RecordCreate{command_dependencies};
+    // sequence structure (buffer and resource dependencies). Both cases are
+    // handled by `Dependencies`.
+    auto record_action = Command::RecordCreate{command_dependencies};
 
     ABSL_ASSIGN_OR_RETURN(
         const se::CommandBuffer::Command* recorded_command,
@@ -434,12 +456,26 @@ CommandExecutor::RecordCreate(
                         command_buffer));
 
     // Collect sink commands as external dependencies for the next command
-    // sequence recorded into the same command buffer.
+    // sequence recorded into the same command buffer. If a sink command is a
+    // no-op (`nullptr`), forward its dependencies so ordering is preserved.
     if (IsSink(id)) {
-      sink_commands.push_back(recorded_command);
+      if (recorded_command != nullptr) {
+        sink_commands.push_back(recorded_command);
+      } else {
+        has_noop_sink = true;
+        sink_commands.insert(sink_commands.end(), command_dependencies.begin(),
+                             command_dependencies.end());
+      }
     }
 
     recorded_commands.push_back(recorded_command);
+  }
+
+  if (has_noop_sink) {
+    // Multiple no-op sinks can forward the same predecessor or external
+    // dependency; deduplicate so downstream graph nodes do not receive
+    // duplicate dependency edges.
+    DeduplicateCommands(sink_commands);
   }
 
   uint64_t end_micros = tsl::Env::Default()->NowMicros();
@@ -484,9 +520,7 @@ absl::Status CommandExecutor::RecordUpdate(
   }
 
   // Check if command `id` has to be updated based on the buffer allocations
-  // that changed since the last call to `Record`. We keep intersection vector
-  // outside of a lambda to avoid repeated heap allocations on every call.
-  std::vector<BufferAllocation::Index> alloc_intersection;
+  // that changed since the last call to `Record`.
   auto skip_command_update = [&](CommandId id) {
     // If we don't know what allocations changed since the last call to
     // `Record` we must always update the command.
@@ -520,11 +554,13 @@ absl::Status CommandExecutor::RecordUpdate(
           << "Command allocs must be sorted: "
           << absl::StrJoin(cmd_allocs_indices_[id], ", ");
 
-      alloc_intersection.clear();
-      absl::c_set_intersection(cmd_allocs_indices_[id],
-                               *record_params.updated_allocs,
-                               std::back_inserter(alloc_intersection));
-      if (alloc_intersection.empty()) {
+      // Stop at the first updated allocation instead of materializing the
+      // complete intersection. Both allocation lists are sorted.
+      if (absl::c_none_of(cmd_allocs_indices_[id],
+                          [&](BufferAllocation::Index index) {
+                            return absl::c_binary_search(
+                                *record_params.updated_allocs, index);
+                          })) {
         return true;
       }
     }
@@ -621,14 +657,18 @@ bool CommandExecutor::IsSink(CommandId id) const {
 
 std::vector<const se::CommandBuffer::Command*> CommandExecutor::Dependencies(
     const Command::RecordParams& record_params,
-    se::CommandBuffer* command_buffer, CommandId id, RecordId record_id) const {
+    se::CommandBuffer* command_buffer, CommandId id, RecordId record_id,
+    absl::Span<const se::CommandBuffer::Command* const> external_dependencies)
+    const {
   // Collect commands that are dependencies of the command `id`.
   absl::InlinedVector<CommandId, 4> dependencies_ids;
 
   if (IsSource(id)) {
     VLOG(2) << "Command ID " << id
-            << " is a source command, empty dependencies";
-    return {};
+            << " is a source command, forwarding external dependencies ("
+            << external_dependencies.size() << ")";
+    return std::vector<const se::CommandBuffer::Command*>(
+        external_dependencies.begin(), external_dependencies.end());
   }
 
   if (execution_graph_) {
@@ -646,6 +686,7 @@ std::vector<const se::CommandBuffer::Command*> CommandExecutor::Dependencies(
 
   // Collect dependencies from the recorded command state.
   std::vector<const se::CommandBuffer::Command*> dependencies;
+  bool has_noop_dependency = false;
   for (CommandId dependency_id : dependencies_ids) {
     DCHECK_LT(dependency_id, recorded_commands.size());
     if (recorded_commands[dependency_id] == nullptr) {
@@ -654,12 +695,20 @@ std::vector<const se::CommandBuffer::Command*> CommandExecutor::Dependencies(
       // same. We have to follow dependencies of such commands to find the
       // real dependencies, so we don't record a command that is immediately
       // ready to execute, as it will create data races.
-      auto deps =
-          Dependencies(record_params, command_buffer, dependency_id, record_id);
+      has_noop_dependency = true;
+      auto deps = Dependencies(record_params, command_buffer, dependency_id,
+                               record_id, external_dependencies);
       dependencies.insert(dependencies.end(), deps.begin(), deps.end());
     } else {
       dependencies.push_back(recorded_commands[dependency_id]);
     }
+  }
+
+  if (has_noop_dependency) {
+    // Following no-op commands can converge on the same predecessor or external
+    // dependency; deduplicate because GPU graph APIs (e.g. cuGraphAddNode)
+    // reject duplicate entries in a node's dependency list.
+    DeduplicateCommands(dependencies);
   }
 
   return dependencies;

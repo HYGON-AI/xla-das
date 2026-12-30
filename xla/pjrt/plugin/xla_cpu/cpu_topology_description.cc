@@ -40,6 +40,7 @@ limitations under the License.
 #include "xla/pjrt/pjrt_topology_description_registry.h"
 #include "xla/pjrt/plugin/xla_cpu/cpu_device_description.h"
 #include "xla/pjrt/plugin/xla_cpu/cpu_topology.h"
+#include "xla/pjrt/plugin/xla_cpu/cpu_topology.pb.h"
 #include "xla/primitive_util.h"
 #include "xla/runtime/device_id.h"
 #include "xla/service/computation_placer.h"
@@ -112,6 +113,9 @@ absl::StatusOr<absl::string_view> CpuTopologyDescription::KindIdToKind(
   if (kind == CpuDeviceMemorySpace::kKindId) {
     return CpuDeviceMemorySpace::kKind;
   }
+  if (kind == SwapMemorySpace::kKindId) {
+    return SwapMemorySpace::kKind;
+  }
   return absl::InvalidArgumentError(
       absl::StrCat("Unknown memory kind ID: ", kind));
 }
@@ -119,8 +123,15 @@ absl::StatusOr<absl::string_view> CpuTopologyDescription::KindIdToKind(
 absl::Span<const int> CpuTopologyDescription::GetMemorySpaceKindIds() const {
   static const int kCpuMemorySpaceKindIds[] = {
       CpuDeviceMemorySpace::kKindId, PinnedHostMemorySpace::kKindId,
-      UnpinnedHostMemorySpace::kKindId};
+      UnpinnedHostMemorySpace::kKindId, SwapMemorySpace::kKindId};
   return absl::MakeConstSpan(kCpuMemorySpaceKindIds);
+}
+
+bool CpuTopologyDescription::IsMemorySpaceOnCpu(
+    int memory_space_kind_id) const {
+  // Swap buffers are transfer-only and do not expose a contiguous host pointer
+  // for `PjRtBuffer::IsOnCpu()` zero-copy / direct host-access paths.
+  return memory_space_kind_id != SwapMemorySpace::kKindId;
 }
 
 absl::StatusOr<xla::Shape>
@@ -131,8 +142,14 @@ CpuTopologyDescription::MakeCanonicalShapeForMemorySpace(
 }
 
 absl::StatusOr<uint64_t> CpuTopologyDescription::Fingerprint() const {
+  CpuTopologyProto proto = cpu_topology_.ToProto();
+  // Exclude `process_index` so homogeneous workers in a multi-process CPU job
+  // compute the same topology fingerprint.
+  for (CpuTopologyProto::CpuDevice& device : *proto.mutable_cpu_devices()) {
+    device.clear_process_index();
+  }
   std::string result;
-  if (!tsl::SerializeToStringDeterministic(cpu_topology_.ToProto(), &result)) {
+  if (!tsl::SerializeToStringDeterministic(proto, &result)) {
     return absl::InternalError("Failed to serialize cpu_topology");
   }
   return tsl::Fingerprint64(result);

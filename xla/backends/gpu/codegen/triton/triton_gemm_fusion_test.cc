@@ -40,8 +40,9 @@ limitations under the License.
 #include "xla/autotuning.pb.h"
 #include "xla/backends/gpu/codegen/triton/test_utils.h"
 #include "xla/backends/gpu/codegen/triton/xtile_compiler.h"
+#include "xla/backends/gpu/hlo/transforms/convert_triton_gemm_config.h"
+#include "xla/backends/gpu/target_lowering/target_constants.h"
 #include "xla/backends/gpu/tests/gpu_pjrt_codegen_test.h"
-#include "xla/backends/gpu/transforms/convert_triton_gemm_config.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/error_spec.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
@@ -55,12 +56,11 @@ limitations under the License.
 #include "xla/hlo/utils/hlo_query.h"
 #include "xla/layout_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
-#include "xla/service/gpu/gpu_device_info_for_tests.h"
-#include "xla/service/gpu/target_constants.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/service/pattern_matcher.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/gpu_device_info_for_tests.h"
 #include "xla/tests/hlo_interpreter_reference_mixin.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
@@ -289,11 +289,7 @@ CHECK: tt.dot {{.*}} : tensor<16x32xf32> * tensor<32x64xf32> -> tensor<16x64xf32
 TEST_F(TritonTest, CodegenDynamicSliceUsedByAllConcatenateOperands) {
   // The dynamic slice is emitted in both branches of the concatenate, but its
   // offset must be computed where it dominates both of them.
-  // DEFAULT f32 dots use XF32 (TF32 inputs) on gfx942, beyond the tolerance.
-  const std::string precision = GpuComputeCapability().IsRocm()
-                                    ? ", operand_precision={highest,highest}"
-                                    : "";
-  const std::string hlo_text = absl::Substitute(R"(
+  constexpr absl::string_view kHloText = R"(
 HloModule t
 
 triton_gemm {
@@ -305,7 +301,7 @@ triton_gemm {
     dynamic_slice_sizes={32,64}
   rhs = f32[32,128] concatenate(ds, ds), dimensions={1}
   ROOT dot = f32[16,128] dot(lhs, rhs),
-    lhs_contracting_dims={1}, rhs_contracting_dims={0}$0
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}
 }
 
 ENTRY e {
@@ -318,10 +314,9 @@ ENTRY e {
     triton_gemm_config: {"block_m":16,"block_n":64,"block_k":32,
                          "num_stages":1,"num_warps":2,
                          "num_ctas":1}}}
-})",
-                                                  precision);
+})";
   ASSERT_OK_AND_ASSIGN(ModuleAndNestedFusionMetadata module_and_metadata,
-                       GetModuleAndNestedFusionMetadata(hlo_text));
+                       GetModuleAndNestedFusionMetadata(kHloText));
   EXPECT_TRUE(
       RunAndCompareNoHloPasses(module_and_metadata.module->ToString(),
                                ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
@@ -584,11 +579,13 @@ ENTRY e {
       instr,
       GmockMatch(
           // Root should be a reduction fusion (from splitk) of a GEMM fusion.
-          m::Fusion(
-              m::Fusion()
-                  // Check shape to confirm it didn't merge batch dimensions.
-                  .WithShape(match::Shape().WithRank(4))
-                  .WithFusionKind(HloInstruction::FusionKind::kCustom))
+          m::Fusion(m::Bitcast(m::Fusion()
+                                   // Check shape to confirm it didn't merge
+                                   // batch dimensions.
+                                   .WithShape(match::Shape().WithRank(4))
+                                   .WithFusionKind(
+                                       HloInstruction::FusionKind::kCustom))
+                        .WithShape(match::Shape().WithRank(4)))
               .WithFusionKind(HloInstruction::FusionKind::kLoop)));
 
   EXPECT_TRUE(RunAndCompareNoHloPasses(
@@ -696,9 +693,10 @@ ENTRY e {
                                ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-3}));
 }
 
-// TODO: b/422676780 - Enable the tests once the indexing maps-based tiling is
-// deprecated. The test is disabled after we remove TransposeDimensionGrouper
-// pass, because the infra currently requires grouping of adjacent dimensions.
+// TODO: b/538473370 - Re-enable once GemmFusion / reshape tile propagation can
+// handle ungrouped transpose dimensions (without TransposeDimensionGrouper,
+// expanding 3456 -> [3,96,12] cannot be tiled with power-of-2 Triton tile
+// sizes >= 8, so the transpose is not fused into the GEMM).
 TEST_F(TritonGemmTest, DISABLED_SplitLhsNoncontractingTransposeRhs) {
   constexpr absl::string_view kHloText = R"(
 HloModule t
@@ -724,9 +722,10 @@ ENTRY e {
   EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/0, /*arel=*/0}));
 }
 
-// TODO: b/422676780 - Enable the tests once the indexing maps-based tiling is
-// deprecated. The test is disabled after we remove TransposeDimensionGrouper
-// pass, because the infra currently requires grouping of adjacent dimensions.
+// TODO: b/538473370 - Re-enable once GemmFusion / reshape tile propagation can
+// handle ungrouped transpose dimensions (without TransposeDimensionGrouper,
+// expanding 144 -> [4,3,3,2,2] cannot be tiled with power-of-2 Triton tile
+// sizes >= 8, so the transpose is not fused into the GEMM).
 TEST_F(TritonGemmTest, DISABLED_SplitLhsNoncontracting) {
   constexpr absl::string_view kHloText = R"(
 ENTRY e {
@@ -842,6 +841,47 @@ ENTRY e {
   EXPECT_THAT(GetNonBitcastRoot(module->entry_computation()),
               GmockMatch(m::Fusion().WithFusionKind(
                   HloInstruction::FusionKind::kCustom)));
+  EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-3}));
+}
+
+TEST_F(TritonGemmTest, DoNotFuseCopyFromReduceDecomposerPastDynamicSlice) {
+  constexpr absl::string_view kHloText = R"(
+HloModule m
+
+add {
+  lhs = f32[] parameter(0)
+  rhs = f32[] parameter(1)
+  ROOT sum = f32[] add(lhs, rhs)
+}
+
+ENTRY e {
+  p0 = f32[16,16,32]{2,1,0} parameter(0)
+  p1 = f32[16,32]{1,0} parameter(1)
+  offset = s32[] parameter(2)
+  transpose = f32[16,16,32]{2,0,1} transpose(p0), dimensions={1,0,2}
+  reshape = f32[4,4,4,4,32]{4,1,0,3,2} reshape(transpose)
+  zero = f32[] constant(0)
+  reduce = f32[4,4,32]{2,1,0} reduce(reshape, zero),
+    dimensions={1,3}, to_apply=add
+  lhs_reshaped = f32[16,32]{1,0} reshape(reduce)
+  c0 = s32[] constant(0)
+  lhs = f32[16,16]{1,0} dynamic-slice(lhs_reshaped, c0, offset),
+    dynamic_slice_sizes={16,16}
+  ROOT dot = f32[16,32]{1,0} dot(lhs, p1),
+    lhs_contracting_dims={0}, rhs_contracting_dims={0}
+})";
+
+  MatchOptimizedHlo(kHloText, R"(
+; CHECK: %fused_computation.gemm_fusion_dot_computation
+; CHECK-NOT: copy(
+; CHECK-NOT: transpose(
+; CHECK: dynamic-slice(
+; CHECK: ROOT {{.*}} = {{.*}} dot(
+; CHECK: ENTRY
+; CHECK: ROOT {{.*}} = {{.*}} fusion(
+; CHECK-SAME: kind=kCustom
+; CHECK-SAME: "__triton_nested_gemm_fusion"
+)");
   EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-3}));
 }
 
@@ -1165,11 +1205,7 @@ TEST_F(TritonGemmTest, DynamicSliceOfNonMajormostDimIsFusedAndCorrect) {
   // The select is used to prevent the dynamic-slice from being simplified to
   // a slice. Both the majormost and a non-majormost dimension use a dynamic
   // offset.
-  // DEFAULT f32 dots use XF32 (TF32 inputs) on gfx942, beyond the tolerance.
-  const std::string precision = GpuComputeCapability().IsRocm()
-                                    ? ", operand_precision={highest,highest}"
-                                    : "";
-  const std::string hlo_text = absl::Substitute(R"(
+  constexpr absl::string_view kHloText = R"(
 HloModule m
 
 ENTRY e {
@@ -1185,18 +1221,17 @@ ENTRY e {
                   dynamic_slice_sizes={1,32,64}
   reshape = f32[32,64] reshape(dynamic_slice)
   ROOT dot = f32[32,32] dot(dot_lhs, reshape),
-             lhs_contracting_dims={1}, rhs_contracting_dims={1}$0
-})",
-                                                  precision);
+             lhs_contracting_dims={1}, rhs_contracting_dims={1}
+})";
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       GetOptimizedModule(hlo_text));
+                       GetOptimizedModule(kHloText));
   // The dynamic slice is fused: its full input is an operand of the fusion.
   EXPECT_THAT(
       module->entry_computation()->root_instruction(),
       GmockMatch(
           m::Fusion(m::Parameter(), m::Parameter(), m::Fusion(), m::Parameter())
               .WithFusionKind(HloInstruction::FusionKind::kCustom)));
-  EXPECT_TRUE(RunAndCompare(hlo_text, ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
+  EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
 }
 
 // TODO(b/393299275): this should just be a fusion test and does not need to be
@@ -1786,8 +1821,9 @@ ENTRY e {
   EXPECT_THAT(
       root,
       GmockMatch(
-          m::Fusion(m::Fusion(m::Parameter(), m::Parameter())
-                        .WithFusionKind(HloInstruction::FusionKind::kCustom))
+          m::Fusion(m::Bitcast(m::Fusion(m::Parameter(), m::Parameter())
+                                   .WithFusionKind(
+                                       HloInstruction::FusionKind::kCustom)))
               .WithFusionKind(HloInstruction::FusionKind::kInput)));
 
   const HloFusionInstruction* root_fusion = Cast<HloFusionInstruction>(root);
@@ -2795,6 +2831,66 @@ ENTRY e {
 ; CHECK-SAME: kind=kCustom
 ; CHECK-SAME: __triton_nested_gemm_fusion
   )");
+}
+
+class TritonGemmWithoutLayoutNormalizationTest : public TritonGemmTest {
+ public:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options = TritonGemmTest::GetDebugOptionsForTest();
+    debug_options.set_xla_gpu_disable_layout_normalization(true);
+    return debug_options;
+  }
+};
+
+TEST_F(TritonGemmWithoutLayoutNormalizationTest,
+       FuseNonDefaultLayoutContiguousContractingTranspose) {
+  constexpr absl::string_view kHloText = R"(
+HloModule m, entry_computation_layout={(f16[5,8]{1,0}, s8[2,3,4]{1,2,0})->f16[5,3]{1,0}}
+
+ENTRY e {
+  p0 = f16[5,8]{1,0} parameter(0)
+  p1 = s8[2,3,4]{1,2,0} parameter(1)  // physical: s8[2,4,3]
+  t = s8[3,2,4]{2,1,0} transpose(p1), dimensions={1,0,2}
+  b = s8[3,8]{1,0} reshape(t)
+  c = f16[3,8]{1,0} convert(b)
+  ROOT d = f16[5,3]{1,0} dot(p0, c),
+    lhs_contracting_dims={1}, rhs_contracting_dims={1}
+})";
+
+  MatchOptimizedHlo(kHloText, R"(
+; CHECK: ENTRY
+; CHECK-NOT: transpose
+; CHECK-NOT: kind=kLoop
+; CHECK: fusion(
+; CHECK-SAME: kind=kCustom
+; CHECK-SAME: __triton_nested_gemm_fusion
+  )");
+  EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-3}));
+}
+
+TEST_F(TritonGemmWithoutLayoutNormalizationTest,
+       FuseNonDefaultLayoutContiguousOutputTranspose) {
+  constexpr absl::string_view kHloText = R"(
+HloModule m, entry_computation_layout={(f16[8,16]{1,0}, f16[16,3]{1,0})->f16[2,3,4]{2,0,1}}
+
+ENTRY e {
+  p0 = f16[8,16]{1,0} parameter(0)
+  p1 = f16[16,3]{1,0} parameter(1)
+  d = f16[8,3]{1,0} dot(p0, p1),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  b = f16[2,4,3]{2,1,0} reshape(d)
+  ROOT t = f16[2,3,4]{2,0,1} transpose(b), dimensions={0,2,1}  // physical: f16[3,2,4]
+})";
+
+  MatchOptimizedHlo(kHloText, R"(
+; CHECK: ENTRY
+; CHECK-NOT: transpose
+; CHECK-NOT: kind=kLoop
+; CHECK: fusion(
+; CHECK-SAME: kind=kCustom
+; CHECK-SAME: __triton_nested_gemm_fusion
+  )");
+  EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-3}));
 }
 
 }  // namespace

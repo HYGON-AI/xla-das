@@ -15,7 +15,6 @@ limitations under the License.
 
 #include "xla/stream_executor/cuda/host_callback_registry.h"
 
-#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <string>
@@ -31,6 +30,7 @@ limitations under the License.
 #include "absl/synchronization/mutex.h"
 #include "absl/synchronization/notification.h"
 #include "absl/time/time.h"
+#include "tsl/profiler/lib/traceme.h"
 #include "xla/tsl/platform/env.h"
 
 namespace stream_executor::gpu {
@@ -187,6 +187,7 @@ class StreamStatusMonitor {
 
 namespace {
 static constexpr auto kCudaCallback = [](void* data) {
+  tsl::profiler::TraceMe trace("HostCallback");
   auto* callback =
       // Casting here is a CUDA API requirement.
       // NOLINTNEXTLINE(custom-reinterpret-cast)
@@ -311,7 +312,7 @@ void HostCallbackRegistry::CopyOnWriteImpl(StreamCallbackRegistry* handle,
   absl::MutexLock lock(mutex_);
   auto next = std::make_shared<RegistryHandles>(*registry_handles_);
   if (is_deregister) {
-    next->erase(std::remove(next->begin(), next->end(), handle), next->end());
+    std::erase(*next, handle);
   } else {
     next->push_back(handle);
   }

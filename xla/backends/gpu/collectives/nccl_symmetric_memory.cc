@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "xla/backends/gpu/collectives/nccl_symmetric_memory.h"
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
@@ -26,9 +27,11 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/synchronization/mutex.h"
+#include "xla/backends/gpu/collectives/cancellation_token.h"
 #include "xla/backends/gpu/collectives/nccl_errors.h"
 #include "xla/backends/gpu/collectives/nccl_types.h"
 #include "xla/core/collectives/rank_id.h"
+#include "xla/core/collectives/symmetric_memory.h"
 #include "xla/future.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/stream_executor.h"
@@ -54,7 +57,6 @@ void LogInterconnectStatus(stream_executor::StreamExecutor* stream_executor) {
     return;
   }
 
-  std::string interconnect_status = "Unknown (Failed to get status)";
   absl::StatusOr<std::string> interconnect_status_or =
       stream_executor->GetInterconnectStatus();
   if (!interconnect_status_or.ok()) {
@@ -83,18 +85,22 @@ NcclSymmetricMemory::Create(std::shared_ptr<NcclCommState> comm_state,
                             stream_executor::DeviceAddressBase addr,
                             const std::shared_ptr<tsl::Executor> executor,
                             stream_executor::StreamExecutor* stream_executor,
-                            bool symmetric_window) {
+                            bool symmetric_window,
+                            const CancellationToken* cancel) {
   if (comm_state == nullptr) {
     return absl::InvalidArgumentError("NCCL comm_state is null.");
   }
 
   ncclWindow_t win = nullptr;
-  ncclResult_t nccl_status;
+  absl::Status status;
   {
     absl::MutexLock lock(comm_state->mutex);
     ncclComm_t comm = comm_state->comm;
     if (comm == nullptr) {
       return absl::InvalidArgumentError("NCCL comm is null.");
+    }
+    if (cancel != nullptr && cancel->IsCancelled()) {
+      return absl::FailedPreconditionError("NCCL communicator aborted.");
     }
     // Difference between NCCL_WIN_COLL_SYMMETRIC and NCCL_WIN_DEFAULT is purely
     // semantic.
@@ -111,16 +117,41 @@ NcclSymmetricMemory::Create(std::shared_ptr<NcclCommState> comm_state,
         "Create NCCL symmetric memory on comm=%p from: ptr=%p; size=%ld; "
         "win_flags=%d",
         comm, addr.opaque(), addr.size(), win_flags);
-    nccl_status = ncclCommWindowRegister(comm, addr.opaque(), addr.size(), &win,
-                                         win_flags);
-    if (nccl_status == ncclSuccess && win != nullptr && symmetric_window) {
-      ++comm_state->num_symmetric_windows;
+    // Allocate the output window handle on the heap so it stays valid if a
+    // non-blocking ncclCommWindowRegister is still executing in NCCL's
+    // background thread when polling stops early (e.g. on cancellation or an
+    // async error).
+    auto pending_win = std::make_unique<ncclWindow_t>(nullptr);
+    status = XLA_NCCL_STATUS(ncclCommWindowRegister(
+        comm, addr.opaque(), addr.size(), pending_win.get(), win_flags));
+    if (status.ok()) {
+      // On a non-blocking communicator, ncclCommWindowRegister enqueues
+      // registration asynchronously (and may return ncclSuccess or
+      // ncclInProgress while `*pending_win` is still null). Poll until NCCL
+      // completes so `*pending_win` is published before reading it.
+      CancellationToken default_cancel;
+      status =
+          PollUntilDone(comm, cancel != nullptr ? *cancel : default_cancel);
+      if (!status.ok()) {
+        // Polling stopped before completion (e.g. cancellation or async error);
+        // NCCL's background thread may still write `*pending_win` until
+        // ncclCommAbort or ncclCommDestroy joins it. Keep the output slot owned
+        // by `comm_state` so NCCL cannot write to freed memory.
+        comm_state->pending_windows.push_back(std::move(pending_win));
+      } else {
+        win = *pending_win;
+        if (win != nullptr && symmetric_window) {
+          ++comm_state->num_symmetric_windows;
+        }
+      }
     }
   }
 
-  if (nccl_status != ncclSuccess) {
-    LogInterconnectStatus(stream_executor);
-    return XLA_NCCL_STATUS(nccl_status);
+  if (!status.ok()) {
+    if (!absl::IsCancelled(status)) {
+      LogInterconnectStatus(stream_executor);
+    }
+    return status;
   }
 
   if (win == nullptr) {
@@ -146,6 +177,14 @@ NcclSymmetricMemory::~NcclSymmetricMemory() {
                 "Destroy %v with addr=%p, size=%ld executor=%p", *this,
                 addr_.opaque(), addr_.size(), executor_.get());
             absl::MutexLock lock(comm_state_->mutex);
+            if (comm_state_->comm == nullptr ||
+                !comm_state_->pending_windows.empty()) {
+              // Skip ncclCommWindowDeregister if the communicator is already
+              // torn down or has an interrupted async window registration whose
+              // NCCL background thread may still be mutating window state;
+              // communicator teardown cleans up remaining windows.
+              return absl::OkStatus();
+            }
             ncclResult_t nccl_status =
                 ncclCommWindowDeregister(comm_state_->comm, win_);
             if (nccl_status == ncclSuccess && symmetric_window_) {
@@ -167,7 +206,6 @@ stream_executor::DeviceAddressBase NcclSymmetricMemory::addr() const {
 
 absl::StatusOr<stream_executor::DeviceAddressBase>
 NcclSymmetricMemory::multimem_addr() const {
-#if (NCCL_VERSION_CODE >= 22900) || defined(USE_NCCL_HOST_API)
   if (win_ == nullptr) {
     return absl::FailedPreconditionError(
         "Cannot get multimem address from null NCCL window.");
@@ -177,14 +215,12 @@ NcclSymmetricMemory::multimem_addr() const {
   if (multimem != nullptr) {
     return stream_executor::DeviceAddressBase(multimem, addr_.size());
   }
-#endif
   return absl::UnimplementedError(
       "Multimem not supported on this NCCL version or device");
 }
 
 absl::StatusOr<stream_executor::DeviceAddressBase>
 NcclSymmetricMemory::peer_addr(RankId peer) const {
-#if (NCCL_VERSION_CODE >= 22902) || defined(USE_NCCL_HOST_API)
   if (win_ == nullptr) {
     return absl::FailedPreconditionError(
         "Cannot get peer address from null NCCL window.");
@@ -198,11 +234,56 @@ NcclSymmetricMemory::peer_addr(RankId peer) const {
   return absl::FailedPreconditionError(absl::StrFormat(
       "Peer rank %d is not load/store accessible from this rank",
       peer.value()));
+}
+
+// NOLINTBEGIN(misc-include-cleaner): comes from <nccl_device.h>.
+absl::StatusOr<SymmetricMemory::CftHandle>
+NcclSymmetricMemory::multimem_cft_handle() const {
+  if (win_ == nullptr) {
+    return absl::FailedPreconditionError(
+        "Cannot get multimem CFT handle from null NCCL window.");
+  }
+  absl::MutexLock lock(comm_state_->mutex);
+  if (comm_state_->comm == nullptr) {
+    return absl::FailedPreconditionError(
+        "Cannot get multimem CFT handle from a destroyed NCCL communicator.");
+  }
+#if NCCL_VERSION_CODE >= 23100
+  ncclCftLeId le_id = 0;
+  size_t le_offset = 0;
+  XLA_NCCL_RETURN_IF_ERROR(
+      ncclGetMultimemDeviceLeInfo(win_, 0, &le_id, &le_offset));
+  return SymmetricMemory::CftHandle{le_id, le_offset};
 #else
   return absl::UnimplementedError(
-      "Peer address requires ncclGetPeerDevicePointer (NCCL >= 2.29.2)");
+      "Multimem CFT handle requires ncclGetMultimemDeviceLeInfo "
+      "(NCCL >= 2.31.0)");
 #endif
 }
+
+absl::StatusOr<SymmetricMemory::CftHandle> NcclSymmetricMemory::peer_cft_handle(
+    RankId peer) const {
+  if (win_ == nullptr) {
+    return absl::FailedPreconditionError(
+        "Cannot get peer CFT handle from null NCCL window.");
+  }
+  absl::MutexLock lock(comm_state_->mutex);
+  if (comm_state_->comm == nullptr) {
+    return absl::FailedPreconditionError(
+        "Cannot get peer CFT handle from a destroyed NCCL communicator.");
+  }
+#if NCCL_VERSION_CODE >= 23100
+  ncclCftLeId le_id = 0;
+  size_t le_offset = 0;
+  XLA_NCCL_RETURN_IF_ERROR(
+      ncclGetPeerDeviceLeInfo(win_, 0, peer.value(), &le_id, &le_offset));
+  return SymmetricMemory::CftHandle{le_id, le_offset};
+#else
+  return absl::UnimplementedError(
+      "Peer CFT handle requires ncclGetPeerDeviceLeInfo (NCCL >= 2.31.0)");
+#endif
+}
+// NOLINTEND(misc-include-cleaner)
 
 std::string NcclSymmetricMemory::ToString() const {
   absl::MutexLock lock(comm_state_->mutex);

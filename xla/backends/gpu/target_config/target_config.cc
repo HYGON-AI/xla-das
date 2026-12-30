@@ -16,6 +16,7 @@ limitations under the License.
 #include "xla/backends/gpu/target_config/target_config.h"
 
 #include <cstddef>
+#include <optional>
 #include <string>
 
 #include "absl/base/const_init.h"
@@ -179,10 +180,13 @@ GpuTargetConfig::GpuTargetConfig(se::StreamExecutor* s)
       platform_name(s->GetPlatform()->Name()),
       device_description_str(s->GetDeviceDescription().name()) {}
 
-bool GpuTargetConfig::operator==(const GpuTargetConfig& other) const {
-  return platform_name == other.platform_name &&
-         device_description_str == other.device_description_str &&
-         device_description == other.device_description;
+bool GpuTargetConfig::MatchesTargetConfig(const GpuTargetConfig& target) const {
+  if (target.device_description.memory_bus_width().has_value()) {
+    return *this == target;
+  }
+  GpuTargetConfig legacy_local = *this;
+  legacy_local.device_description.set_memory_bus_width(std::nullopt);
+  return legacy_local == target;
 }
 
 absl::StatusOr<GpuTargetConfig> GpuTargetConfig::FromProto(
@@ -193,7 +197,12 @@ absl::StatusOr<GpuTargetConfig> GpuTargetConfig::FromProto(
       se::DeviceDescription::FromProto(proto.gpu_device_info()));
   target_config.platform_name = proto.platform_name();
   target_config.device_description_str = proto.device_description_str();
-  if (!target_config.device_description_str.empty()) {
+  // Fall back to device_description_str for legacy protos that omit
+  // gpu_device_info.name (or leave it at kUndefinedString).
+  if ((target_config.device_description.name().empty() ||
+       target_config.device_description.name() ==
+           se::DeviceDescription::kUndefinedString) &&
+      !target_config.device_description_str.empty()) {
     target_config.device_description.set_name(
         target_config.device_description_str);
   }

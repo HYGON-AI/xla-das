@@ -21,7 +21,6 @@ limitations under the License.
 #include <vector>
 
 #include "absl/algorithm/container.h"
-#include "absl/base/attributes.h"
 #include "absl/base/const_init.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/btree_map.h"
@@ -45,7 +44,7 @@ limitations under the License.
 namespace xla {
 namespace {
 
-ABSL_CONST_INIT absl::Mutex process_new_env_fns_mu(absl::kConstInit);
+constinit absl::Mutex process_new_env_fns_mu(absl::kConstInit);
 absl::flat_hash_map<const google::protobuf::Descriptor*,
                     CompilationEnvironments::ProcessNewEnvFn>*
     process_new_env_fns ABSL_GUARDED_BY(process_new_env_fns_mu) = nullptr;
@@ -155,9 +154,13 @@ CompilationEnvironments::CreateFromProto(
         return absl::AlreadyExistsError(absl::StrCat(
             "Replacing unknown CompilationEnvironment of type ", fullname));
       }
-      LOG(WARNING) << "Preserving unknown CompilationEnvironment message type "
-                      "as opaque bytes: "
-                   << fullname;
+      // Expected whenever a PJRT plugin returns environments that this binary
+      // does not link. It can occur on every compilation, so log only once per
+      // process to avoid spamming.
+      LOG_FIRST_N(WARNING, 1)
+          << "Preserving unknown CompilationEnvironment message type "
+             "as opaque bytes: "
+          << fullname;
       continue;
     }
 

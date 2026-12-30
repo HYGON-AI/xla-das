@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -42,14 +46,6 @@ struct TritonXlaOpAsmDialectInterface : public mlir::OpAsmDialectInterface {
 };
 
 void XlaTritonDialect::initialize() {
-  addOperations<
-#define GET_OP_LIST
-#include "xla/backends/gpu/codegen/triton/ir/triton_xla_ops.cc.inc"
-      >();
-  addAttributes<
-#define GET_ATTRDEF_LIST
-#include "xla/backends/gpu/codegen/triton/ir/triton_xla_attrs.cc.inc"
-      >();
   addInterfaces<TritonXlaOpAsmDialectInterface>();
 }
 

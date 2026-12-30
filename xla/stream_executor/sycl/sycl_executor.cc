@@ -47,6 +47,7 @@ limitations under the License.
 #include "xla/stream_executor/dnn.h"
 #include "xla/stream_executor/generic_memory_allocation.h"
 #include "xla/stream_executor/generic_memory_allocator.h"
+#include "xla/stream_executor/gpu/gpu_executor.h"
 #include "xla/stream_executor/kernel.h"
 #include "xla/stream_executor/kernel_args.h"
 #include "xla/stream_executor/kernel_args_packing_spec.h"
@@ -308,6 +309,9 @@ absl::Status SyclSynchronousMemcpyD2H(SyclContext* context, void* host_dst,
   return absl::OkStatus();
 }
 
+static_assert(kUsmAlignBytes >= gpu::kDeviceMemoryAlignBytes,
+              "USM allocations must honor the GpuExecutor alignment contract");
+
 // Allocates memory on the GPU device.
 void* DeviceAllocate(SyclContext* context, uint64_t bytes) {
   if (bytes == 0) {
@@ -397,6 +401,24 @@ dnn::DnnSupport* SyclExecutor::AsDnn() {
   auto dnn = status.value()(this);
   dnn_.reset(dnn);
   return dnn_.get();
+}
+
+fft::FftSupport* SyclExecutor::AsFft() {
+  absl::MutexLock lock(mu_);
+  if (fft_ != nullptr) {
+    return fft_.get();
+  }
+  PluginRegistry* registry = PluginRegistry::Instance();
+  absl::StatusOr<PluginRegistry::FftFactory> status =
+      registry->GetFactory<PluginRegistry::FftFactory>(
+          stream_executor::sycl::kSyclPlatformId);
+  if (!status.ok()) {
+    LOG(ERROR) << "Unable to retrieve FFT factory: "
+               << status.status().message();
+    return nullptr;
+  }
+  fft_.reset(status.value()(this));
+  return fft_.get();
 }
 
 SyclExecutor::~SyclExecutor() {

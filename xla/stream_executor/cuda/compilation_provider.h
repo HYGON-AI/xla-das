@@ -36,15 +36,8 @@ namespace stream_executor::cuda {
 struct RelocatableModule {
   std::vector<uint8_t> cubin;
 
-  friend bool operator==(const RelocatableModule& lhs,
-                         const RelocatableModule& rhs) {
-    return lhs.cubin == rhs.cubin && lhs.compilation_log == rhs.compilation_log;
-  }
-
-  friend bool operator!=(const RelocatableModule& lhs,
-                         const RelocatableModule& rhs) {
-    return lhs.cubin != rhs.cubin && lhs.compilation_log != rhs.compilation_log;
-  }
+  friend bool operator==(const RelocatableModule&,
+                         const RelocatableModule&) = default;
 
   // An optional error/informational log of the compilation process that
   // produced this CUBIN.
@@ -58,13 +51,7 @@ struct RelocatableModule {
 struct Assembly {
   std::vector<uint8_t> cubin;
 
-  friend bool operator==(const Assembly& lhs, const Assembly& rhs) {
-    return lhs.cubin == rhs.cubin && lhs.compilation_log == rhs.compilation_log;
-  }
-
-  friend bool operator!=(const Assembly& lhs, const Assembly& rhs) {
-    return lhs.cubin != rhs.cubin && lhs.compilation_log != rhs.compilation_log;
-  }
+  friend bool operator==(const Assembly&, const Assembly&) = default;
 
   // An optional error/informational log of the compilation process that
   // produced this CUBIN.
@@ -78,13 +65,7 @@ struct Assembly {
 struct Ptx {
   std::string ptx;
 
-  friend bool operator==(const Ptx& lhs, const Ptx& rhs) {
-    return lhs.ptx == rhs.ptx;
-  }
-
-  friend bool operator!=(const Ptx& lhs, const Ptx& rhs) {
-    return lhs.ptx != rhs.ptx;
-  }
+  friend bool operator==(const Ptx&, const Ptx&) = default;
 };
 
 // Provides PTX compilation and linking facilities
@@ -113,6 +94,13 @@ class CompilationProvider {
   virtual absl::StatusOr<Assembly> Compile(
       const CudaComputeCapability& cc, absl::string_view ptx,
       const CompilationOptions& options) const = 0;
+
+  virtual absl::StatusOr<Assembly> Compile(
+      const CudaComputeCapability& cc, absl::string_view ptx,
+      absl::string_view kernel_fingerprint,
+      const CompilationOptions& options) const {
+    return Compile(cc, ptx, options);
+  }
 
   // Compiles the given PTX string into relocatable CUBIN for the given
   // architecture `cc`. This method is not supported by all compilation

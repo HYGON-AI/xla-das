@@ -17,6 +17,7 @@ limitations under the License.
 
 #include "xla/pjrt/cpu/cpu_client.h"
 #include "xla/pjrt/pjrt_client_test.h"
+#include "xla/pjrt/plugin/xla_cpu/cpu_client_options.h"
 
 namespace xla {
 namespace {

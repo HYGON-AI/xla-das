@@ -27,10 +27,11 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/bit.h"
+#include "xla/backends/gpu/core/launch_dimensions.h"
+#include "xla/backends/gpu/hlo/transforms/collectives/collective_ops_utils.h"
 #include "xla/backends/gpu/runtime/all_reduce.h"
 #include "xla/backends/gpu/runtime/collective_params.h"
-#include "xla/backends/gpu/transforms/collectives/collective_ops_utils.h"
+#include "xla/backends/gpu/runtime/gpu_constants.h"
 #include "xla/core/collectives/reduction_kind.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
@@ -39,8 +40,6 @@ limitations under the License.
 #include "xla/primitive_util.h"
 #include "xla/service/collective_ops_utils.h"
 #include "xla/service/device_assignment.h"
-#include "xla/service/gpu/gpu_constants.h"
-#include "xla/service/gpu/launch_dimensions.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
@@ -126,31 +125,9 @@ absl::Status IsReduceScatterKernelSupported(
     bool is_local,                                   //
     const std::vector<ReplicaGroup>& replica_groups  //
 ) {
-  if (!device_info.cuda_compute_capability().IsAtLeastHopper()) {
-    return absl::UnimplementedError(absl::StrFormat(
-        "Triton reduce-scatter requires CUDA compute capability >= 9.0. "
-        "Got: %s.",
-        device_info.gpu_compute_capability().ToString()));
-  }
-  if (replica_groups.empty()) {
-    return absl::UnimplementedError(
-        "Replica groups must be explicitly provided for collective kernels.");
-  }
-  if (!is_local) {
-    return absl::UnimplementedError(
-        "Cross-host symmetric memory collectives are not supported.");
-  }
-  if (num_devices == 1) {
-    return absl::UnimplementedError(
-        "Degenerate collectives with a single device per replica group are not "
-        "supported by collective kernels.");
-  }
-  if (!llvm::has_single_bit(static_cast<uint64_t>(num_devices))) {
-    return absl::UnimplementedError(absl::StrFormat(
-        "Collective kernels are only supported for power of 2 number of "
-        "devices. Got %d.",
-        num_devices));
-  }
+  ABSL_RETURN_IF_ERROR(ValidateCollectiveKernelDeviceAndGroup(
+      device_info, num_devices, is_local, replica_groups,
+      CollectiveKernelRocmSupport::kDisallowed));
   if (!reduction_kind.has_value()) {
     return absl::UnimplementedError(
         "Unsupported reduction computation for the reduce-scatter kernel.");
@@ -215,11 +192,6 @@ absl::StatusOr<ReduceScatterInfo> BuildReduceScatterInfo(
         "Reduce-scatter kernel supports at most %d operands. Got %d.",
         kReduceScatterMaxNumOperands, num_operands));
   }
-  if (device_info.device_interconnect_info().active_links <= 0) {
-    return absl::UnimplementedError(
-        "Collective kernels are only supported on devices with NVLink "
-        "support.");
-  }
   // A variadic reduce-scatter applies a single `to_apply` to all operands, so
   // every operand has the same element type.
   const PrimitiveType element_type =
@@ -257,7 +229,7 @@ absl::StatusOr<ReduceScatterInfo> BuildReduceScatterInfo(
 
 absl::StatusOr<CollectiveKernelSpec> CreateReduceScatterKernelSpec(
     const HloInstruction* instr, const LaunchDimensions& launch_dimensions,
-    SymmetricMemoryType scratch_memory_type) {
+    SymmetricMemoryType symmetric_memory_type) {
   int64_t group_size = instr->GetModule()->config().replica_count();
   if (!instr->replica_groups().empty() &&
       instr->replica_groups()[0].replica_ids_size() > 0) {
@@ -267,7 +239,10 @@ absl::StatusOr<CollectiveKernelSpec> CreateReduceScatterKernelSpec(
   TF_RET_CHECK(num_operands >= 1)
       << "reduce-scatter requires at least one operand";
 
-  const int64_t num_signal_flags = group_size * launch_dimensions.num_blocks();
+  // Reserve `world_size` barrier slots per block plus 1 trailing counter slot
+  // per block for the local launch epoch (`num_blocks * world_size + pid`).
+  const int64_t num_signal_flags =
+      (group_size + 1) * launch_dimensions.num_blocks();
   const int64_t signal_size = xla::RoundUpTo<uint64_t>(
       num_signal_flags * sizeof(int32_t), kXlaAllocatedBufferAlignBytes);
 
@@ -292,7 +267,7 @@ absl::StatusOr<CollectiveKernelSpec> CreateReduceScatterKernelSpec(
   }
   kernel_spec.scratch_buffers.push_back({signal_size,
                                          /*requires_multimem=*/false,
-                                         scratch_memory_type,
+                                         symmetric_memory_type,
                                          /*should_memzero=*/true,
                                          /*should_double_buffer=*/true});
   // One symmetric scratch buffer per operand that holds this rank's full input
@@ -306,7 +281,7 @@ absl::StatusOr<CollectiveKernelSpec> CreateReduceScatterKernelSpec(
         {KernelArgType::kScratchBuffer, /*index=*/1 + i});
     kernel_spec.scratch_buffers.push_back({remote_size,
                                            /*requires_multimem=*/false,
-                                           scratch_memory_type,
+                                           symmetric_memory_type,
                                            /*should_memzero=*/false,
                                            /*should_double_buffer=*/true});
   }

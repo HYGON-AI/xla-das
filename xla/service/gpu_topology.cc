@@ -60,7 +60,7 @@ GetHostTargetMachineOptions(absl::string_view platform_name) {
         "prefer-no-scatter,+prfchw,+rdpid,+rdrnd,+rdseed,+rtm,+sahf,+serialize,"
         "+sha,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+ssse3,+tsxldtrk,+vaes,+"
         "vpclmulqdq,+wbnoinvd,+xsave,+xsavec,+xsaveopt,+xsaves,-amx-avx512,-"
-        "amx-complex,-amx-fp16,-amx-fp8,-amx-movrs,-avx10.1,-avx10.2,-"
+        "amx-complex,-amx-fp16,-amx-fp8,-amx-movrs,-avx10.1,-avx10.2,-avx10.3,-"
         "avx10v2aux,-avx512bmm,-avx512vp2intersect,-avxifma,-avxneconvert,-"
         "avxvnniint16,-"
         "avxvnniint8,-ccmp,-cf,-clzero,-cmpccxadd,-egpr,-enqcmd,-fma4,-hreset,-"
@@ -68,11 +68,12 @@ GetHostTargetMachineOptions(absl::string_view platform_name) {
         "-ptwrite,-push2pop2,-raoint,-rdpru,-sgx,-sha512,-shstk,-sm3,-sm4,-"
         "sse4a,-tbm,-uintr,-usermsr,-waitpkg,-widekl,-xop,-zu"};
   }
-  if (platform_name == "oberon_b200" || platform_name == "oberon_b300") {
+  if (platform_name == "oberon_b200" || platform_name == "oberon_b300" ||
+      platform_name == "velorum_r200") {
     return cpu::TargetMachineOptions{
         "aarch64-unknown-linux-gnu", "neoverse-n1",
         "+aes,+crc,+fp-armv8,+lse,+neon,+sha2,+sha3,+sm4,+sve-aes,+sve-sha3,+"
-        "sve-sm4,-rand,-sve,-sve2"};
+        "sve-sm4,-rand,-sme,-sme2,-sve,-sve2"};
   }
   return std::nullopt;
 }

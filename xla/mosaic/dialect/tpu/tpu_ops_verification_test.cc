@@ -36,10 +36,12 @@ limitations under the License.
 #include "mlir/IR/BuiltinAttributeInterfaces.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/TypeRange.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Verifier.h"
@@ -978,6 +980,53 @@ TEST_F(TpuOpsVerificationTest, UnpackSubelementsInvalidIndex) {
           _, HasSubstr("Index must be between 0 and the packing factor (2)")));
 }
 
+TEST_F(TpuOpsVerificationTest, UnpackSubelementsContiguousPairing) {
+  Float8E4M3FNType f8_ty = Float8E4M3FNType::get(builder().getContext());
+  VectorType v64i4_ty = VectorType::get({64}, builder().getI4Type());
+  VectorType v32f8_ty = VectorType::get({32}, f8_ty);
+  VectorType v16i16_ty = VectorType::get({16}, builder().getI16Type());
+  VectorType v16bf16_ty = VectorType::get({16}, builder().getBF16Type());
+  VectorType v8i32_ty = VectorType::get({8}, i32());
+  Value src_i4 = Create<arith::ConstantOp>(
+      v64i4_ty,
+      DenseElementsAttr::get(
+          v64i4_ty, builder().getIntegerAttr(builder().getI4Type(), 0)));
+  Value src_i8 = ConstantI8Vector({32}, {0});
+  Value src_f8 = Create<arith::ConstantOp>(
+      v32f8_ty,
+      DenseElementsAttr::get(v32f8_ty, builder().getFloatAttr(f8_ty, 0.0)));
+
+  auto verify_contiguous = [&](Value src, VectorType result_ty,
+                               PackFormat format, bool integer_extended) {
+    return VerifyOp(
+        Create<UnpackSubelementsOp>(result_ty, src, 0, format, integer_extended,
+                                    false, SubelementPairing::kContiguous));
+  };
+
+  EXPECT_THAT(
+      verify_contiguous(src_i8, v16i16_ty, PackFormat::kInterleaved, true),
+      absl_testing::IsOk());
+  EXPECT_THAT(
+      verify_contiguous(src_f8, v16bf16_ty, PackFormat::kInterleaved, true),
+      absl_testing::IsOk());
+  EXPECT_THAT(
+      verify_contiguous(src_i8, v16i16_ty, PackFormat::kCompressed, true),
+      StatusIs(_,
+               HasSubstr("contiguous subelement_pairing is only supported")));
+  EXPECT_THAT(
+      verify_contiguous(src_i8, v8i32_ty, PackFormat::kInterleaved, true),
+      StatusIs(_,
+               HasSubstr("contiguous subelement_pairing is only supported")));
+  EXPECT_THAT(
+      verify_contiguous(src_i4, v16i16_ty, PackFormat::kInterleaved, true),
+      StatusIs(_,
+               HasSubstr("contiguous subelement_pairing is only supported")));
+  EXPECT_THAT(
+      verify_contiguous(src_i8, v16i16_ty, PackFormat::kInterleaved, false),
+      StatusIs(_,
+               HasSubstr("contiguous subelement_pairing is only supported")));
+}
+
 TEST_F(TpuOpsVerificationTest, VectorLoadIdxVerificationWorks) {
   Value memref = AllocaI32({8}, MemorySpace::kVmem);
   Value indices = ConstantI32Vector(/*shape=*/{8},
@@ -1189,6 +1238,161 @@ TEST_F(TpuOpsVerificationTest, VectorStoreIdxInvalidMaskShape) {
           _,
           HasSubstr(
               "Expected mask shape to match result shape: (8). Got: (4, 2).")));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddVerificationWorks) {
+  Value memref = AllocaI32({8}, MemorySpace::kVmem);
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{8},
+                                    /*values=*/{0, 1, 2, 3, 4, 5, 6, 7});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/nullptr);
+
+  ASSERT_OK(VerifyOp(op));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddValidMask) {
+  Value memref = AllocaI32({8}, MemorySpace::kVmem);
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{8}, /*values=*/{0});
+  Value mask = ConstantI1Vector(/*shape=*/{8}, /*values=*/{true});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/mask);
+
+  ASSERT_OK(VerifyOp(op));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddF32VerificationWorks) {
+  Value memref =
+      Create<memref::AllocaOp>(
+          GetMemRefType({8}, builder().getF32Type(), MemorySpace::kVmem))
+          .getMemref();
+  Value value_to_add = ConstantF32Vector(/*shape=*/{8}, /*values=*/{1.0f});
+  Value indices = ConstantI32Vector(/*shape=*/{8}, /*values=*/{0});
+  Value mask = ConstantI1Vector(/*shape=*/{8}, /*values=*/{true});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, builder().getF32Type()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/mask);
+
+  ASSERT_OK(VerifyOp(op));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddMismatchedResultType) {
+  Value memref = AllocaI32({8}, MemorySpace::kVmem);
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{8}, /*values=*/{0});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({16}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/nullptr);
+
+  ASSERT_THAT(
+      VerifyOp(op),
+      StatusIs(
+          _, HasSubstr(
+                 "failed to verify that all of {valueToAdd, result} have same "
+                 "type")));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddInvalidMemorySpace) {
+  Value memref = AllocaI32({8}, MemorySpace::kHbm);
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{8}, /*values=*/{0});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/nullptr);
+
+  ASSERT_THAT(VerifyOp(op),
+              StatusIs(_, HasSubstr("Expected base memref to be in VMEM.")));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddInvalidElementType) {
+  Value memref =
+      Create<memref::AllocaOp>(
+          GetMemRefType({8}, builder().getF32Type(), MemorySpace::kVmem))
+          .getMemref();
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{8}, /*values=*/{0});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/nullptr);
+
+  ASSERT_THAT(
+      VerifyOp(op),
+      StatusIs(_,
+               HasSubstr("Expected base and result element type to match.")));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddInvalidIndicesDimension) {
+  Value memref = AllocaI32({8}, MemorySpace::kVmem);
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{8}, /*values=*/{0});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices, indices},
+      /*mask=*/nullptr);
+
+  ASSERT_THAT(
+      VerifyOp(op),
+      StatusIs(_, HasSubstr("Expected one index vector for each dimension of "
+                            "the base memref with dimension: 1. Got: 2.")));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddInvalidIndicesShape) {
+  Value memref = AllocaI32({8}, MemorySpace::kVmem);
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{4, 2}, /*values=*/{0});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/nullptr);
+
+  ASSERT_THAT(
+      VerifyOp(op),
+      StatusIs(_, HasSubstr("Expected 8 elements in indices. Got 4, 2 in "
+                            "index #0.")));
+}
+
+TEST_F(TpuOpsVerificationTest, VectorLoadStoreIdxAddBroadcastMaskRejected) {
+  Value memref = AllocaI32({8}, MemorySpace::kVmem);
+  Value value_to_add = ConstantI32Vector(/*shape=*/{8}, /*values=*/{1});
+  Value indices = ConstantI32Vector(/*shape=*/{8}, /*values=*/{0});
+  Value mask = ConstantI1Vector(/*shape=*/{1}, /*values=*/{true});
+  auto op = Create<VectorLoadStoreIdxAddOp>(
+      /*result=*/VectorType::get({8}, i32()),
+      /*valueToAdd=*/value_to_add,
+      /*base=*/memref,
+      /*indices=*/ValueRange{indices},
+      /*mask=*/mask);
+
+  ASSERT_THAT(
+      VerifyOp(op),
+      StatusIs(
+          _, HasSubstr(
+                 "Expected mask shape to match result shape: (8). Got: (1).")));
 }
 
 TEST_F(TpuOpsVectorSubcoreVerificationTest, ScanVerificationWorksI32) {
@@ -1700,6 +1904,202 @@ TEST_F(TpuOpsVectorSubcoreVerificationTest,
 }
 
 TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaPrefixVectorGatherVerificationWorks) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({1024, 128}, MemorySpace::kHbm),
+      /*target=*/AllocaI32({5, 128}, MemorySpace::kVmem),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_OK(VerifyOp(dma));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaPrefixVectorScatterVerificationWorks) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({3, 128}, MemorySpace::kVmem),
+      /*target=*/AllocaI32({1024, 128}, MemorySpace::kHbm),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_OK(VerifyOp(dma));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaVectorGatherTargetRowsExceedOffsetsFailsVerification) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({1024, 128}, MemorySpace::kHbm),
+      /*target=*/AllocaI32({9, 128}, MemorySpace::kVmem),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_,
+               HasSubstr("Leading dimension of the target (gather result) "
+                         "must be static and in [1, 8], got 'memref<9x128")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaVectorScatterSourceRowsExceedOffsetsFailsVerification) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({9, 128}, MemorySpace::kVmem),
+      /*target=*/AllocaI32({1024, 128}, MemorySpace::kHbm),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_,
+               HasSubstr("Leading dimension of the source (scatter updates) "
+                         "must be static and in [1, 8], got 'memref<9x128")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaVectorGatherZeroRowsFailsVerification) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({1024, 128}, MemorySpace::kHbm),
+      /*target=*/AllocaI32({0, 128}, MemorySpace::kVmem),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_,
+               HasSubstr("Leading dimension of the target (gather result) "
+                         "must be static and in [1, 8], got 'memref<0x128")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaVectorGatherDynamicTargetLeadingDimFailsVerification) {
+  Value dyn_dim = Create<arith::ConstantIndexOp>(8).getResult();
+  Value dynamic_target =
+      Create<memref::AllocaOp>(
+          GetMemRefType({ShapedType::kDynamic, 128}, i32(), MemorySpace::kVmem),
+          ValueRange{dyn_dim})
+          .getMemref();
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({1024, 128}, MemorySpace::kHbm),
+      /*target=*/dynamic_target,
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_,
+               HasSubstr("Leading dimension of the target (gather result) "
+                         "must be static and in [1, 8], got 'memref<?x128")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaVectorScatterDynamicSourceLeadingDimFailsVerification) {
+  Value dyn_dim = Create<arith::ConstantIndexOp>(8).getResult();
+  Value dynamic_source =
+      Create<memref::AllocaOp>(
+          GetMemRefType({ShapedType::kDynamic, 128}, i32(), MemorySpace::kVmem),
+          ValueRange{dyn_dim})
+          .getMemref();
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/dynamic_source,
+      /*target=*/AllocaI32({1024, 128}, MemorySpace::kHbm),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_,
+               HasSubstr("Leading dimension of the source (scatter updates) "
+                         "must be static and in [1, 8], got 'memref<?x128")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaVectorGatherZeroRankTargetFailsVerification) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({1024}, MemorySpace::kHbm),
+      /*target=*/AllocaI32({}, MemorySpace::kVmem),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_, HasSubstr("Leading dimension of the target (gather result) "
+                            "must be static and in [1, 8], got 'memref<i32")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaVectorScatterZeroRankSourceFailsVerification) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({}, MemorySpace::kVmem),
+      /*target=*/AllocaI32({1024}, MemorySpace::kHbm),
+      /*offsets=*/
+      ConstantI32Vector(/*shape=*/{8}, /*values=*/{0, 1, 2, 3, 4, 5, 6, 7}),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_, HasSubstr("Leading dimension of the source (scatter updates) "
+                            "must be static and in [1, 8], got 'memref<i32")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaMemrefGatherZeroRankTargetFailsVerification) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({1024}, MemorySpace::kHbm),
+      /*target=*/AllocaI32({}, MemorySpace::kVmem),
+      /*offsets=*/AllocaI32({8}, MemorySpace::kVmem),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_, HasSubstr("Target (gather result) rank must be >= offsets "
+                            "rank, got target rank: 0, offsets rank: 1")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
+       IndirectDmaMemrefScatterZeroRankSourceFailsVerification) {
+  auto dma = Create<EnqueueIndirectDMAOp>(
+      /*source=*/AllocaI32({}, MemorySpace::kVmem),
+      /*target=*/AllocaI32({1024}, MemorySpace::kHbm),
+      /*offsets=*/AllocaI32({8}, MemorySpace::kVmem),
+      /*semaphore=*/AllocaDMASemaphore(),
+      /*offset_filter=*/nullptr,
+      /*add=*/false);
+
+  ASSERT_THAT(
+      VerifyOp(dma),
+      StatusIs(_, HasSubstr("Source (scatter updates) rank must be >= offsets "
+                            "rank, got source rank: 0, offsets rank: 1")));
+}
+
+TEST_F(TpuOpsVectorSubcoreVerificationTest,
        IndirectDmaScatterAddVerificationWorks) {
   auto dma = Create<EnqueueIndirectDMAOp>(
       /*source=*/AllocaI32({64, 128}, MemorySpace::kVmem),
@@ -1915,9 +2315,8 @@ TEST_F(TpuOpsVectorSubcoreVerificationTest,
 
   ASSERT_THAT(
       VerifyOp(dma),
-      StatusIs(
-          _, HasSubstr("Offsets shape (8) must match the majormost dimensions "
-                       "of the target (gather result) shape (512, 32, 128)")));
+      StatusIs(_, HasSubstr("Leading dimension of the target (gather result) "
+                            "must be static and in [1, 8], got 'memref<512")));
 }
 
 TEST_F(TpuOpsVectorSubcoreVerificationTest,
@@ -2142,6 +2541,17 @@ TEST_F(TpuOpsVerificationTest, ReduceIndexOpVerificationWorks) {
   Value input = ConstantF32Vector(/*shape=*/{100, 200}, /*values=*/{1.0f});
   auto reduce_index = Create<ReduceIndexOp>(
       /*output=*/VectorType::get({1, 200}, builder().getI32Type()),
+      /*input=*/input,
+      /*axis=*/builder().getI32IntegerAttr(0),
+      /*kind=*/
+      ReductionKindAttr::get(builder().getContext(), ReductionKind::kArgMax));
+  ASSERT_OK(VerifyOp(reduce_index));
+}
+
+TEST_F(TpuOpsVerificationTest, ReduceIndexOp1DVerificationWorks) {
+  Value input = ConstantF32Vector(/*shape=*/{200}, /*values=*/{1.0f});
+  auto reduce_index = Create<ReduceIndexOp>(
+      /*output=*/VectorType::get({1}, builder().getI32Type()),
       /*input=*/input,
       /*axis=*/builder().getI32IntegerAttr(0),
       /*kind=*/
@@ -2476,6 +2886,86 @@ TEST_F(TpuOpsVerificationTest, ConvOpSpatialOutputMismatch) {
   ASSERT_THAT(VerifyOp(conv),
               StatusIs(_, HasSubstr("Output spatial dimension 1 size mismatch: "
                                     "expected 6, got 5")));
+}
+
+TEST_F(TpuOpsVerificationTest, ConvOpSpatialExtentOverflow) {
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  Value lhs = ConstantF32Vector({1, 3, 128}, {1.0f});
+  Value rhs = ConstantF32Vector({3, 128, 128}, {1.0f});
+  Value acc = ConstantF32Vector({1, 1, 128}, {1.0f});
+  auto dnums = ConvDimensionNumbersAttr::get(
+      builder().getContext(),
+      /*input_batch_dimension=*/0, /*input_feature_dimension=*/2,
+      /*input_spatial_dimensions=*/{1},
+      /*kernel_input_feature_dimension=*/1,
+      /*kernel_output_feature_dimension=*/2,
+      /*kernel_spatial_dimensions=*/{0},
+      /*output_batch_dimension=*/0, /*output_feature_dimension=*/2,
+      /*output_spatial_dimensions=*/{1});
+  auto make_conv = [&](int64_t pad_low, int64_t pad_high, int64_t lhs_dil,
+                       int64_t rhs_dil) {
+    return Create<ConvOp>(acc.getType(), lhs, rhs, acc, dnums,
+                          /*window_strides=*/ArrayRef<int64_t>{1},
+                          /*padding=*/ArrayRef<int64_t>{pad_low, pad_high},
+                          /*lhs_dilation=*/ArrayRef<int64_t>{lhs_dil},
+                          /*rhs_dilation=*/ArrayRef<int64_t>{rhs_dil},
+                          /*window_reversal=*/ArrayRef<bool>{false},
+                          /*feature_group_count=*/1, /*batch_group_count=*/1,
+                          /*precision=*/nullptr);
+  };
+  EXPECT_THAT(
+      VerifyOp(make_conv(0, 0, kMax, 1)),
+      StatusIs(_, HasSubstr("Output spatial dimension 1 size mismatch")));
+  EXPECT_THAT(VerifyOp(make_conv(0, 0, 1, kMax)),
+              StatusIs(_, HasSubstr("Padded input spatial size")));
+  EXPECT_THAT(
+      VerifyOp(make_conv(kMax, 0, 1, 1)),
+      StatusIs(_, HasSubstr("Output spatial dimension 1 size mismatch")));
+  EXPECT_THAT(VerifyOp(make_conv(kMin, kMin, 1, 1)),
+              StatusIs(_, HasSubstr("Padded input spatial size")));
+  EXPECT_OK(VerifyOp(make_conv(kMax, -kMax, 1, 1)));
+}
+
+TEST_F(TpuOpsVerificationTest, ConvOpRejectsZerolessLhsElementType) {
+  auto e8m0_ty = builder().getType<Float8E8M0FNUType>();
+  auto e8m0_lhs_ty = VectorType::get({1, 3, 128}, e8m0_ty);
+  Value e8m0_lhs = Create<arith::ConstantOp>(
+      e8m0_lhs_ty, SplatElementsAttr::get(
+                       e8m0_lhs_ty, builder().getFloatAttr(e8m0_ty, 1.0)));
+  Value rhs = ConstantF32Vector({2, 128, 128}, {1.0f});
+  Value acc = ConstantF32Vector({1, 2, 128}, {1.0f});
+  auto dnums = ConvDimensionNumbersAttr::get(
+      builder().getContext(),
+      /*input_batch_dimension=*/0, /*input_feature_dimension=*/2,
+      /*input_spatial_dimensions=*/{1},
+      /*kernel_input_feature_dimension=*/1,
+      /*kernel_output_feature_dimension=*/2,
+      /*kernel_spatial_dimensions=*/{0},
+      /*output_batch_dimension=*/0, /*output_feature_dimension=*/2,
+      /*output_spatial_dimensions=*/{1});
+  auto make_conv = [&](Value lhs) {
+    return Create<ConvOp>(acc.getType(), lhs, rhs, acc, dnums,
+                          /*window_strides=*/ArrayRef<int64_t>{1},
+                          /*padding=*/ArrayRef<int64_t>{0, 0},
+                          /*lhs_dilation=*/ArrayRef<int64_t>{1},
+                          /*rhs_dilation=*/ArrayRef<int64_t>{1},
+                          /*window_reversal=*/ArrayRef<bool>{false},
+                          /*feature_group_count=*/1, /*batch_group_count=*/1,
+                          /*precision=*/nullptr);
+  };
+  EXPECT_THAT(
+      VerifyOp(make_conv(e8m0_lhs)),
+      StatusIs(
+          _,
+          HasSubstr(
+              "Expected lhs element type to support zero, got 'f8E8M0FNU'")));
+
+  auto fp6_exmy_ty = Float8EXMYType::get(builder().getContext(),
+                                         builder().getType<Float6E3M2FNType>());
+  Value fp6_lhs = Create<BitcastOp>(VectorType::get({1, 3, 128}, fp6_exmy_ty),
+                                    ConstantI8Vector({1, 3, 128}, {0}));
+  EXPECT_OK(VerifyOp(make_conv(fp6_lhs)));
 }
 
 TEST_F(TpuOpsVerificationTest, AnnotateOpVerification) {
@@ -2929,6 +3419,199 @@ TEST_F(TpuOpsVerificationTest, ConcatenateOpRankMismatch) {
       builder().getContext(), std::nullopt, ValueRange{vec_1d, vec_2d},
       DictionaryAttr(), higher_rank->getPropertiesStorage(), RegionRange{},
       inferred)));
+}
+
+TEST_F(TpuOpsVerificationTest, MatmulOpValid) {
+  Value lhs_2d = ConstantBF16Vector(/*shape=*/{8, 128}, /*value=*/1.0f);
+  Value rhs_2d = ConstantBF16Vector(/*shape=*/{128, 64}, /*value=*/1.0f);
+  Value rhs_2d_t = ConstantBF16Vector(/*shape=*/{64, 128}, /*value=*/1.0f);
+  Value acc_2d = ConstantF32Vector(/*shape=*/{8, 64}, /*values=*/{0.0f});
+
+  // Explicit dimension_numbers (2D).
+  auto dnums_2d = DotDimensionNumbersAttr::get(
+      builder().getContext(),
+      /*lhs_contracting_dims=*/{1}, /*rhs_contracting_dims=*/{0},
+      /*lhs_non_contracting_dims=*/{0}, /*rhs_non_contracting_dims=*/{1},
+      /*output_dim_order=*/{0, 0, 1, 1},
+      /*lhs_batch_dims=*/{}, /*rhs_batch_dims=*/{});
+  EXPECT_THAT(
+      VerifyOp(Create<MatmulOp>(acc_2d.getType(), lhs_2d, rhs_2d, acc_2d,
+                                /*transpose_lhs=*/false,
+                                /*transpose_rhs=*/false,
+                                /*precision=*/ContractPrecisionAttr(), dnums_2d,
+                                /*transpose_lhs_hint=*/false)),
+      absl_testing::IsOk());
+
+  // Explicit dimension_numbers (batched 3D with transposed LHS and RHS).
+  Value lhs_3d_t = ConstantBF16Vector(/*shape=*/{4, 128, 8}, /*value=*/1.0f);
+  Value rhs_3d_t = ConstantBF16Vector(/*shape=*/{4, 64, 128}, /*value=*/1.0f);
+  Value acc_3d = ConstantF32Vector(/*shape=*/{4, 8, 64}, /*values=*/{0.0f});
+  auto dnums_3d = DotDimensionNumbersAttr::get(
+      builder().getContext(),
+      /*lhs_contracting_dims=*/{1}, /*rhs_contracting_dims=*/{2},
+      /*lhs_non_contracting_dims=*/{2}, /*rhs_non_contracting_dims=*/{1},
+      /*output_dim_order=*/{0, 0, 0, 2, 1, 1},
+      /*lhs_batch_dims=*/{0}, /*rhs_batch_dims=*/{0});
+  EXPECT_THAT(VerifyOp(Create<MatmulOp>(
+                  acc_3d.getType(), lhs_3d_t, rhs_3d_t, acc_3d,
+                  /*transpose_lhs=*/false, /*transpose_rhs=*/false,
+                  /*precision=*/ContractPrecisionAttr(), dnums_3d,
+                  /*transpose_lhs_hint=*/false)),
+              absl_testing::IsOk());
+
+  // Legacy path without dimension_numbers (with and without transpose_rhs).
+  EXPECT_THAT(VerifyOp(Create<MatmulOp>(
+                  acc_2d.getType(), lhs_2d, rhs_2d, acc_2d,
+                  /*transpose_lhs=*/false, /*transpose_rhs=*/false,
+                  /*precision=*/ContractPrecisionAttr(),
+                  /*dimension_numbers=*/DotDimensionNumbersAttr(),
+                  /*transpose_lhs_hint=*/false)),
+              absl_testing::IsOk());
+  EXPECT_THAT(
+      VerifyOp(Create<MatmulOp>(acc_2d.getType(), lhs_2d, rhs_2d_t, acc_2d,
+                                /*transpose_lhs=*/false, /*transpose_rhs=*/true,
+                                /*precision=*/ContractPrecisionAttr(),
+                                /*dimension_numbers=*/DotDimensionNumbersAttr(),
+                                /*transpose_lhs_hint=*/false)),
+      absl_testing::IsOk());
+}
+
+TEST_F(TpuOpsVerificationTest, MatmulOpResultShapeMismatch) {
+  Value lhs = ConstantBF16Vector(/*shape=*/{256, 256}, /*value=*/1.0f);
+  Value rhs = ConstantBF16Vector(/*shape=*/{256, 256}, /*value=*/1.0f);
+  Value bad_acc = ConstantF32Vector(/*shape=*/{7, 13}, /*values=*/{0.0f});
+  auto dnums_2d = DotDimensionNumbersAttr::get(
+      builder().getContext(),
+      /*lhs_contracting_dims=*/{1}, /*rhs_contracting_dims=*/{0},
+      /*lhs_non_contracting_dims=*/{0}, /*rhs_non_contracting_dims=*/{1},
+      /*output_dim_order=*/{0, 0, 1, 1},
+      /*lhs_batch_dims=*/{}, /*rhs_batch_dims=*/{});
+
+  // Explicit dimension_numbers: wrong 2D shape.
+  EXPECT_THAT(
+      VerifyOp(Create<MatmulOp>(bad_acc.getType(), lhs, rhs, bad_acc,
+                                /*transpose_lhs=*/false,
+                                /*transpose_rhs=*/false,
+                                /*precision=*/ContractPrecisionAttr(), dnums_2d,
+                                /*transpose_lhs_hint=*/false)),
+      StatusIs(_, HasSubstr("matmul result shape [7, 13] does not match "
+                            "expected shape [256, 256]")));
+
+  // Explicit dimension_numbers: wrong rank.
+  Value bad_rank_acc =
+      ConstantF32Vector(/*shape=*/{1, 256, 256}, /*values=*/{0.0f});
+  EXPECT_THAT(
+      VerifyOp(Create<MatmulOp>(bad_rank_acc.getType(), lhs, rhs, bad_rank_acc,
+                                /*transpose_lhs=*/false,
+                                /*transpose_rhs=*/false,
+                                /*precision=*/ContractPrecisionAttr(), dnums_2d,
+                                /*transpose_lhs_hint=*/false)),
+      StatusIs(_, HasSubstr("matmul result shape [1, 256, 256] does not match "
+                            "expected shape [256, 256]")));
+
+  // Batched dimension_numbers: wrong batch/output shape.
+  Value lhs_3d = ConstantBF16Vector(/*shape=*/{4, 8, 128}, /*value=*/1.0f);
+  Value rhs_3d = ConstantBF16Vector(/*shape=*/{4, 128, 64}, /*value=*/1.0f);
+  Value bad_batch_acc =
+      ConstantF32Vector(/*shape=*/{2, 8, 64}, /*values=*/{0.0f});
+  auto dnums_3d = DotDimensionNumbersAttr::get(
+      builder().getContext(),
+      /*lhs_contracting_dims=*/{2}, /*rhs_contracting_dims=*/{1},
+      /*lhs_non_contracting_dims=*/{1}, /*rhs_non_contracting_dims=*/{2},
+      /*output_dim_order=*/{0, 0, 0, 1, 1, 2},
+      /*lhs_batch_dims=*/{0}, /*rhs_batch_dims=*/{0});
+  EXPECT_THAT(
+      VerifyOp(Create<MatmulOp>(bad_batch_acc.getType(), lhs_3d, rhs_3d,
+                                bad_batch_acc, /*transpose_lhs=*/false,
+                                /*transpose_rhs=*/false,
+                                /*precision=*/ContractPrecisionAttr(), dnums_3d,
+                                /*transpose_lhs_hint=*/false)),
+      StatusIs(_, HasSubstr("matmul result shape [2, 8, 64] does not match "
+                            "expected shape [4, 8, 64]")));
+
+  // Duplicate RHS dimension in dimension_numbers.
+  Value acc_256 = ConstantF32Vector(/*shape=*/{256, 256}, /*values=*/{0.0f});
+  auto dnums_dup_rhs = DotDimensionNumbersAttr::get(
+      builder().getContext(),
+      /*lhs_contracting_dims=*/{1}, /*rhs_contracting_dims=*/{0},
+      /*lhs_non_contracting_dims=*/{0}, /*rhs_non_contracting_dims=*/{0},
+      /*output_dim_order=*/{0, 0, 1, 0},
+      /*lhs_batch_dims=*/{}, /*rhs_batch_dims=*/{});
+  EXPECT_THAT(
+      VerifyOp(Create<MatmulOp>(acc_256.getType(), lhs, rhs, acc_256,
+                                /*transpose_lhs=*/false,
+                                /*transpose_rhs=*/false,
+                                /*precision=*/ContractPrecisionAttr(),
+                                dnums_dup_rhs, /*transpose_lhs_hint=*/false)),
+      StatusIs(_, HasSubstr("Dim 0 repeats in dimension numbers of rhs")));
+}
+
+TEST_F(TpuOpsVerificationTest, AllocaUnionOpVerification) {
+  MemRefType vmem_f32 =
+      GetMemRefType({16, 128}, builder().getF32Type(), MemorySpace::kVmem);
+  MemRefType vmem_bf16 =
+      GetMemRefType({8, 128}, builder().getBF16Type(), MemorySpace::kVmem);
+  MemRefType vmem_1d = GetMemRefType({256}, i32(), MemorySpace::kVmem);
+  MemRefType smem_i32 = GetMemRefType({4}, i32(), MemorySpace::kSmem);
+
+  auto smem_space =
+      MemorySpaceAttr::get(builder().getContext(), MemorySpace::kSmem);
+  EXPECT_THAT(
+      VerifyOp(Create<AllocaUnionOp>(TypeRange{vmem_f32, vmem_bf16, vmem_1d},
+                                     ArrayRef<int32_t>{1, 2})),
+      absl_testing::IsOk());
+  EXPECT_THAT(
+      VerifyOp(Create<AllocaUnionOp>(
+          TypeRange{smem_i32,
+                    MemRefType::get({4}, i32(),
+                                    TiledLayoutAttr::get(builder().getContext(),
+                                                         {xla::Tile({1})}, {1}),
+                                    smem_space)},
+          ArrayRef<int32_t>{1, 1})),
+      absl_testing::IsOk());
+
+  EXPECT_THAT(VerifyOp(Create<AllocaUnionOp>(TypeRange{vmem_f32},
+                                             ArrayRef<int32_t>{0, 1})),
+              StatusIs(_, HasSubstr("size must be positive")));
+  EXPECT_THAT(VerifyOp(Create<AllocaUnionOp>(TypeRange{vmem_f32, vmem_bf16},
+                                             ArrayRef<int32_t>{3})),
+              StatusIs(_, HasSubstr("sum of group_sizes")));
+  EXPECT_THAT(VerifyOp(Create<AllocaUnionOp>(
+                  TypeRange{GetMemRefType({ShapedType::kDynamic, 128}, i32(),
+                                          MemorySpace::kVmem)},
+                  ArrayRef<int32_t>{1})),
+              StatusIs(_, HasSubstr("must have a static shape")));
+  EXPECT_THAT(VerifyOp(Create<AllocaUnionOp>(
+                  TypeRange{GetMemRefType(
+                      {}, SemaphoreType::get(builder().getContext()),
+                      MemorySpace::kVmem)},
+                  ArrayRef<int32_t>{1})),
+              StatusIs(_, HasSubstr("must have int or float element type")));
+  EXPECT_THAT(
+      VerifyOp(Create<AllocaUnionOp>(
+          TypeRange{MemRefType::get({4}, i32(),
+                                    TiledLayoutAttr::get(builder().getContext(),
+                                                         {xla::Tile({1})}, {4}),
+                                    smem_space)},
+          ArrayRef<int32_t>{1})),
+      StatusIs(_, HasSubstr("must have contiguous tile strides")));
+  EXPECT_THAT(
+      VerifyOp(Create<AllocaUnionOp>(
+          TypeRange{MemRefType::get(
+              {4}, i32(),
+              StridedLayoutAttr::get(builder().getContext(), 0, {2}),
+              smem_space)},
+          ArrayRef<int32_t>{1})),
+      StatusIs(_,
+               HasSubstr("must have an identity or contiguous tiled layout")));
+  EXPECT_THAT(VerifyOp(Create<AllocaUnionOp>(
+                  TypeRange{GetMemRefType({8, 128}, i32(), MemorySpace::kHbm)},
+                  ArrayRef<int32_t>{1})),
+              StatusIs(_, HasSubstr("results must be in vmem or smem")));
+  EXPECT_THAT(
+      VerifyOp(Create<AllocaUnionOp>(TypeRange{vmem_f32, smem_i32},
+                                     ArrayRef<int32_t>{1, 1})),
+      StatusIs(_, HasSubstr("all results must share the same memory space")));
 }
 
 }  // namespace

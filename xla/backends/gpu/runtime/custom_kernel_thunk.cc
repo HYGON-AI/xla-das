@@ -33,6 +33,7 @@ limitations under the License.
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.h"
+#include "xla/backends/gpu/runtime/buffer_allocations.h"
 #include "xla/backends/gpu/runtime/command.h"
 #include "xla/backends/gpu/runtime/kernel_spec_table.h"
 #include "xla/backends/gpu/runtime/kernel_thunk_utils.h"
@@ -43,9 +44,7 @@ limitations under the License.
 #include "xla/backends/gpu/runtime/zeroed_outputs.h"
 #include "xla/codegen/emitters/kernel_arguments.h"
 #include "xla/runtime/buffer_use.h"
-#include "xla/service/buffer_assignment.h"
-#include "xla/service/gpu/buffer_allocations.h"
-#include "xla/service/gpu/launch_dimensions.h"
+#include "xla/service/buffer_allocation.h"
 #include "xla/service/shaped_slice.h"
 #include "xla/service/shaped_slice.pb.h"
 #include "xla/stream_executor/command_buffer.h"
@@ -78,12 +77,9 @@ CustomKernelThunk::CustomKernelThunk(
       device_states_(devices_in_process) {}
 
 std::string CustomKernelThunk::ToString(int indent) const {
-  return KernelThunkToString(custom_kernel_.name(),
-                             thunk_info().profile_annotation,
-                             LaunchDimensions(custom_kernel_.block_dims(),
-                                              custom_kernel_.thread_dims()),
-                             custom_kernel_.cluster_dims(),
-                             custom_kernel_.shared_memory_bytes(), use_pdl_);
+  return KernelThunkToString(
+      custom_kernel_.name(), thunk_info().profile_annotation,
+      launch_dimensions(), custom_kernel_.shared_memory_bytes(), use_pdl_);
 }
 
 absl::Status CustomKernelThunk::Initialize(const InitializeParams& params) {
@@ -275,8 +271,8 @@ absl::StatusOr<std::unique_ptr<CustomKernelThunk>> CustomKernelThunk::FromProto(
     KernelSpecTable* absl_nullable kernel_spec_table) {
   ABSL_ASSIGN_OR_RETURN(
       CustomKernel custom_kernel,
-      CustomKernel::FromProto(proto.custom_kernel(), symbol_resolver,
-                              kernel_spec_table));
+      CustomKernel::FromProto(proto.custom_kernel(), buffer_allocations,
+                              symbol_resolver, kernel_spec_table));
   std::vector<ShapedSlice> args;
   args.reserve(proto.args_size());
   for (const ShapedSliceProto& arg_proto : proto.args()) {

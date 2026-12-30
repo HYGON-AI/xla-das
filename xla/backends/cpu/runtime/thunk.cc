@@ -15,7 +15,10 @@ limitations under the License.
 
 #include "xla/backends/cpu/runtime/thunk.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -28,19 +31,26 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
-#include "tsl/profiler/lib/traceme.h"
 #include "tsl/profiler/lib/traceme_encode.h"
 #include "xla/backends/cpu/collectives/cpu_collectives.h"
 #include "xla/backends/cpu/collectives/in_process_collectives.h"
+#include "xla/backends/cpu/runtime/parallel_for_runner.h"
+#include "xla/backends/cpu/runtime/work_queue.h"
 #include "xla/executable_run_options.h"
 #include "xla/runtime/device_id.h"
+#include "xla/runtime/logical_device_id.h"
 #include "xla/service/cpu/cpu_executable_run_options.h"
+#include "xla/service/device_assignment.h"
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/concurrency/async_value_ref.h"
+#include "xla/tsl/concurrency/chain.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/logging.h"
 #include "xla/tsl/platform/statusor.h"
+
+#define EIGEN_USE_THREADS
+#include "unsupported/Eigen/CXX11/Tensor"
 
 namespace xla::cpu {
 
@@ -121,19 +131,27 @@ Thunk::CollectiveExecuteParams::Create(
           ? cpu_run_options->collectives()
           : in_process_collectives;
 
-  return CollectiveExecuteParams{run_options->run_id(), device_ordinal,
-                                 GlobalDeviceId(run_options->device_ordinal()),
-                                 run_options->device_assignment(), collectives};
+  return CollectiveExecuteParams{run_options->run_id(),
+                                 device_ordinal,
+                                 GlobalDeviceId(device_ordinal),
+                                 run_options->device_assignment(),
+                                 collectives,
+                                 run_options->logical_device_id()};
 }
 
 Thunk::CollectiveExecuteParams::CollectiveExecuteParams(
     RunId run_id, int64_t local_device_ordinal, GlobalDeviceId global_device_id,
-    const DeviceAssignment* device_assignment, CpuCollectives* collectives)
+    const DeviceAssignment* device_assignment, CpuCollectives* collectives,
+    std::optional<LogicalDeviceId> logical_id)
     : run_id(run_id),
       local_device_ordinal(local_device_ordinal),
       global_device_id(global_device_id),
       device_assignment(device_assignment),
-      collectives(collectives) {}
+      collectives(collectives) {
+  if (device_assignment != nullptr) {
+    device_placement.emplace(*device_assignment, global_device_id, logical_id);
+  }
+}
 
 absl::StatusOr<Thunk::CustomCallExecuteParams>
 Thunk::CustomCallExecuteParams::Create(
@@ -232,6 +250,31 @@ static absl::Status ForEach(const ThunkSequence& sequence,
 
 void ThunkSequence::ForEach(absl::FunctionRef<void(const Thunk&)> fn) const {
   xla::cpu::ForEach(*this, fn);
+}
+
+bool Thunk::ExecuteParams::HasIntraOpThreadPool() const {
+  return parallel_for_runner != nullptr ||
+         (intra_op_threadpool != nullptr &&
+          intra_op_threadpool->getPool() != nullptr);
+}
+
+int Thunk::ExecuteParams::NumIntraOpThreads() const {
+  if (parallel_for_runner != nullptr) {
+    return parallel_for_runner->NumThreads();
+  }
+  if (intra_op_threadpool != nullptr &&
+      intra_op_threadpool->getPool() != nullptr) {
+    return intra_op_threadpool->numThreadsInPool();
+  }
+  return 1;
+}
+
+tsl::AsyncValueRef<tsl::Chain> Thunk::ExecuteParams::ParallelizeWithEigenPool(
+    size_t num_tasks, std::function<void(size_t)> work) const {
+  size_t num_workers =
+      std::min<size_t>(num_tasks, intra_op_threadpool->numThreadsInPool());
+  return Worker::Parallelize(intra_op_threadpool->getPool(), num_workers,
+                             num_tasks, std::move(work));
 }
 
 absl::Status ThunkSequence::ForEachWithStatus(

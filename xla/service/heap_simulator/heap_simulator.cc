@@ -420,7 +420,7 @@ absl::Status HeapSimulator::RunComputation(
       VLOG(1) << "Start buffer: " << value->ToShortString();
       const HloBuffer* hlo_buffer =
           &alias_analysis.GetBufferContainingValue(*value);
-      if (first_allocated_value.count(hlo_buffer) != 0) {
+      if (first_allocated_value.contains(hlo_buffer)) {
         // We've already assigned an address for another value in this HloBuffer
         // (HloBuffer holds several aliased HloValues). All values in a buffer
         // should be assigned the same address. Find the one that's already
@@ -482,10 +482,7 @@ absl::Status HeapSimulator::RunComputation(
               // Remove the operand buffer right before sharing (allocating) a
               // new one.
               Free(operand_value, operand_value->instruction());
-              buffers_freed[i].erase(
-                  std::remove(buffers_freed[i].begin(), buffers_freed[i].end(),
-                              operand_value),
-                  buffers_freed[i].end());
+              std::erase(buffers_freed[i], operand_value);
               ShareBuffer(value, operand_value, value->instruction());
               // The live range of the operand buffer is now extended to the end
               // of the current instruction.
@@ -533,7 +530,7 @@ HeapSimulator::HeapSimulator(
   debug_trace_.set_whole_module_simulation(schedule_ != nullptr);
 }
 
-HeapSimulator::~HeapSimulator() {}
+HeapSimulator::~HeapSimulator() = default;
 
 bool HeapSimulator::IsHeapPressureImpacting(const HloValue* buffer) const {
   return HloBuffer::IsHeapPressureImpacting(*buffer, options_.alloc_constants,
@@ -792,7 +789,7 @@ void GlobalDecreasingSizeBestFitHeap<BufferType>::ShareWith(
     result_.chunk_map.emplace(buffer, Chunk::FromOffsetSize(0, 0));
     return;
   }
-  CHECK_NE(buffer_intervals_.count(share_with), 0);
+  CHECK(buffer_intervals_.contains(share_with));
   buffer_intervals_[share_with].colocations.push_back(buffer);
   auto emplace_result = buffer_intervals_.emplace(
       buffer, BufferInterval{buffer, size, current_time_, -1, {}, false});
@@ -3016,6 +3013,7 @@ ConstrainedGlobalDecreasingSizeBestFitHeap::FinishBestOfSpatialTemporal() {
 int64_t ConstrainedGlobalDecreasingSizeBestFitHeap::AllocateBuffersInSingleHeap(
     std::list<BufferInterval>& buffer_intervals_in_order) {
   int64_t max_end = 0;
+  uint64_t heap_limit = size_limit_per_heap_;
   // Place buffers into the currently processed heap as many as possible.
   for (auto it = buffer_intervals_in_order.begin();
        it != buffer_intervals_in_order.end();) {
@@ -3029,13 +3027,26 @@ int64_t ConstrainedGlobalDecreasingSizeBestFitHeap::AllocateBuffersInSingleHeap(
     }
     BufferInterval buffer_interval = *it;
     Chunk chunk_candidate = FindChunkCandidate(buffer_interval);
-    if (chunk_candidate.chunk_end() <= size_limit_per_heap_ ||
+    const int64_t effective_size = GetMaxColocationSize(buffer_interval);
+    const int64_t chunk_end = chunk_candidate.offset + effective_size;
+    // A rounded up heap only takes buffers that need all of its limit.
+    const bool fits_in_heap =
+        chunk_end <= heap_limit && (heap_limit == size_limit_per_heap_ ||
+                                    static_cast<uint64_t>(effective_size) >
+                                        heap_limit - size_limit_per_heap_);
+    // Alloc places 0 byte buffers into result_.chunk_map before Finish(), so
+    // check chunk_map to keep oversized buffers out of that first heap.
+    const bool is_empty_heap = result_.chunk_map.empty();
+    if (fits_in_heap ||
         // Commit the chunk as long as the heap is empty. We do this because
         // we want the size constraint to be soft, meaning that results are
         // successfully generated even if there are some buffer sizes larger
         // than the given constraint size.
-        result_.heap_size == 0) {
-      max_end = std::max(max_end, chunk_candidate.chunk_end());
+        is_empty_heap) {
+      if (size_limit_per_heap_ > 0 && is_empty_heap && chunk_end > heap_limit) {
+        heap_limit = RoundUpTo<uint64_t>(chunk_end, size_limit_per_heap_);
+      }
+      max_end = std::max(max_end, chunk_end);
       CommitChunkAndInterval(buffer_interval, chunk_candidate);
       it = buffer_intervals_in_order.erase(it);
       continue;

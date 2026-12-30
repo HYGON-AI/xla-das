@@ -22,12 +22,17 @@ limitations under the License.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
 #include <variant>
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include "absl/algorithm/container.h"
 #include "absl/base/call_once.h"
@@ -93,6 +98,7 @@ limitations under the License.
 #include "xla/stream_executor/generic_memory_allocator.h"
 #include "xla/stream_executor/gpu/context.h"
 #include "xla/stream_executor/gpu/core_info.h"
+#include "xla/stream_executor/gpu/dma_buf.h"
 #include "xla/stream_executor/gpu/gpu_executor.h"
 #include "xla/stream_executor/gpu/multicast_memory.h"
 #include "xla/stream_executor/gpu/read_numa_node.h"
@@ -335,10 +341,10 @@ absl::StatusOr<int> GetDeviceAttribute(CUdevice_attribute attribute,
 absl::StatusOr<std::string> GetDeviceName(CUdevice device) {
   std::array<char, 64> chars;
   ABSL_RETURN_IF_ERROR(
-      cuda::ToStatus(cuDeviceGetName(chars.begin(), chars.size() - 1, device),
+      cuda::ToStatus(cuDeviceGetName(chars.data(), chars.size() - 1, device),
                      "Failed to get device name"));
   chars[chars.size() - 1] = '\0';
-  return chars.begin();
+  return std::string(chars.data());
 }
 
 // Returns the compute capability for the device; i.e (3, 5).
@@ -609,11 +615,12 @@ class ScopedPushContext final {
   absl::Status status_;
 };
 
-// If true, host memory is registered in a context shared by all executors (see
-// GetHostMemoryRegisterContext) instead of the primary contexts. Off by
-// default: the shared context costs device memory (a few hundred MiB), and it's
-// only needed to avoid deadlocks when host memory is unregistered while
-// collectives are in flight.
+// If true (the default), host memory is registered in a context shared by all
+// executors (see GetHostMemoryRegisterContext) instead of the primary contexts.
+// This avoids deadlocks when host memory is unregistered while collectives are
+// in flight. The shared context costs device memory (about 400 MiB on the
+// device it's created on), so set this to false to register host memory in
+// the primary contexts instead.
 constexpr absl::string_view kRegisterHostMemoryInSharedContextEnvVar =
     "XLA_CUDA_REGISTER_HOST_MEMORY_IN_SHARED_CONTEXT";
 
@@ -666,12 +673,12 @@ absl::StatusOr<CUcontext> CreateHostMemoryRegisterContext(CUdevice device) {
 // Returns the context that host memory is registered in, or nullptr to register
 // it in the calling executor's primary context.
 //
-// If kRegisterHostMemoryInSharedContextEnvVar is set, the first call creates
-// the shared context, which all executors then use for the life of the process.
-// One context is enough: the memory is registered as portable, so every context
-// treats it as pinned, and unregistering it only waits for the shared context,
-// whichever context the caller has current. If the shared context can't be
-// created, all executors use their primary contexts.
+// Unless kRegisterHostMemoryInSharedContextEnvVar is false, the first call
+// creates the shared context, which all executors then use for the life of the
+// process. One context is enough: the memory is registered as portable, so
+// every context treats it as pinned, and unregistering it only waits for the
+// shared context, whichever context the caller has current. If the shared
+// context can't be created, all executors use their primary contexts.
 //
 // The shared context is created on `device`, the device of the executor making
 // the first call. In PjRt that is always the client's first device, since
@@ -681,14 +688,13 @@ absl::StatusOr<CUcontext> CreateHostMemoryRegisterContext(CUdevice device) {
 // never a GPU that this process doesn't use.
 CUcontext GetHostMemoryRegisterContext(CUdevice device) {
   static const CUcontext context = [device]() -> CUcontext {
-    bool enabled = false;
+    bool enabled = true;
     if (absl::Status status =
             tsl::ReadBoolFromEnvVar(kRegisterHostMemoryInSharedContextEnvVar,
-                                    /*default_val=*/false, &enabled);
+                                    /*default_val=*/true, &enabled);
         !status.ok()) {
       LOG(WARNING) << "Ignoring " << kRegisterHostMemoryInSharedContextEnvVar
                    << ": " << status;
-      return nullptr;
     }
     if (!enabled) {
       return nullptr;
@@ -756,6 +762,38 @@ absl::StatusOr<bool> IsMulticastSupported(CUdevice device) {
       cuDeviceGetAttribute(&is_multicast_supported,
                            CU_DEVICE_ATTRIBUTE_MULTICAST_SUPPORTED, device)));
   return is_multicast_supported;
+}
+
+absl::StatusOr<bool> IsDmaBufSupported(CUdevice device) {
+#if defined(__linux__)
+  constexpr bool kIsLinux = true;
+#else
+  constexpr bool kIsLinux = false;
+#endif
+  if constexpr (!kIsLinux) {
+    return false;
+  }
+  int is_supported = 0;
+  CUresult result = cuDeviceGetAttribute(
+      &is_supported, CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED, device);
+  if (result == CUDA_ERROR_NOT_SUPPORTED ||
+      result == CUDA_ERROR_INVALID_VALUE) {
+    return false;
+  }
+  ABSL_RETURN_IF_ERROR(cuda::ToStatus(result));
+  return is_supported != 0;
+}
+
+absl::StatusOr<uint64_t> GetHostPageSize() {
+#if defined(__linux__)
+  const int64_t page_size_raw = sysconf(_SC_PAGESIZE);
+  if (page_size_raw <= 0) {
+    return absl::InternalError("Failed to query host page size.");
+  }
+  return static_cast<uint64_t>(page_size_raw);
+#else
+  return absl::UnimplementedError("dma-buf export is only supported on Linux.");
+#endif
 }
 
 absl::StatusOr<CUmulticastObjectProp> CreateMulticastObjectProperties(
@@ -1006,6 +1044,7 @@ CudaExecutor::VmmMemoryHandle& CudaExecutor::VmmMemoryHandle::operator=(
 
 absl::StatusOr<CudaExecutor::VmmMemoryHandle>
 CudaExecutor::RetainVmmMemoryHandle(void* ptr) const {
+  ScopedActivateContext activation(cuda_context_);
   CUmemGenericAllocationHandle handle;
   ABSL_RETURN_IF_ERROR(
       cuda::ToStatus(cuMemRetainAllocationHandle(&handle, ptr)));
@@ -1053,6 +1092,7 @@ absl::StatusOr<std::string> CudaExecutor::ExportFabricHandle(void* ptr) const {
         "ExportFabricHandle requires CUDA driver 12.3 or newer");
   }
 
+  ScopedActivateContext activation(cuda_context_);
   ABSL_ASSIGN_OR_RETURN(VmmMemoryHandle handle, RetainVmmMemoryHandle(ptr));
 
   FabricHandle fabric_handle;
@@ -1088,6 +1128,7 @@ absl::StatusOr<DeviceAddressBase> CudaExecutor::ImportFabricHandle(
   FabricHandle fabric_handle;
   memcpy(&fabric_handle, serialized.data(), sizeof(FabricHandle));
 
+  std::unique_ptr<ActivateContext> activation = Activate();
   CUmemGenericAllocationHandle handle;
   ABSL_RETURN_IF_ERROR(cuda::ToStatus(cuMemImportFromShareableHandle(
       &handle, &fabric_handle.handle, CU_MEM_HANDLE_TYPE_FABRIC)));
@@ -1140,6 +1181,48 @@ absl::StatusOr<DeviceAddressBase> CudaExecutor::ImportFabricHandle(
   return allocation_tracker_.Track(std::make_unique<CudaDeviceMemoryAllocation>(
       this, reinterpret_cast<void*>(ptr), fabric_handle.size, padded_size,
       handle));
+}
+
+absl::StatusOr<DmaBuf> CudaExecutor::ExportDmaBuf(
+    const DeviceAddressBase& address) const {
+  if (!is_dma_buf_supported_) {
+    return absl::UnimplementedError(
+        "dma-buf export is not supported on this CUDA device.");
+  }
+  if (address.opaque() == nullptr || address.size() == 0) {
+    return absl::InvalidArgumentError(
+        "Cannot export dma-buf for empty device address range.");
+  }
+
+  ABSL_ASSIGN_OR_RETURN(const uint64_t page_size, GetHostPageSize());
+  const uint64_t addr =
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(address.opaque()));
+  const uint64_t aligned_addr = xla::RoundDownTo<uint64_t>(addr, page_size);
+  const uint64_t offset = addr - aligned_addr;
+  if (address.size() >
+      std::numeric_limits<uint64_t>::max() - offset - (page_size - 1)) {
+    return absl::InvalidArgumentError("Device address range size overflow.");
+  }
+  const uint64_t aligned_size =
+      xla::RoundUpTo<uint64_t>(offset + address.size(), page_size);
+
+  ScopedActivateContext activation(cuda_context_);
+  int fd = -1;
+  CUresult result = cuMemGetHandleForAddressRange(
+      &fd, static_cast<CUdeviceptr>(aligned_addr), aligned_size,
+      CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, /*flags=*/0);
+  if (result == CUDA_ERROR_NOT_SUPPORTED) {
+    return absl::UnimplementedError(
+        absl::StrCat("cuMemGetHandleForAddressRange not supported: ",
+                     cuda::ToStatus(result).message()));
+  }
+  if (result == CUDA_ERROR_INVALID_VALUE) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("cuMemGetHandleForAddressRange invalid value: ",
+                     cuda::ToStatus(result).message()));
+  }
+  ABSL_RETURN_IF_ERROR(cuda::ToStatus(result));
+  return DmaBuf(fd, offset, aligned_size);
 }
 
 absl::StatusOr<std::unique_ptr<MemoryAllocator>>
@@ -1216,6 +1299,7 @@ absl::Status CudaExecutor::Init() {
   }
 
   ABSL_ASSIGN_OR_RETURN(is_multicast_supported_, IsMulticastSupported(device_));
+  ABSL_ASSIGN_OR_RETURN(is_dma_buf_supported_, IsDmaBufSupported(device_));
   ABSL_ASSIGN_OR_RETURN(CudaContext * context,
                         CudaContext::Create(device_ordinal(), device_));
   cuda_context_ = context;
@@ -1506,9 +1590,6 @@ absl::Status CudaExecutor::UpdateMaxDynamicSharedMemoryBytes(
                            CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
                            shared_memory_bytes),
         "Failed to set CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES"));
-    ABSL_RETURN_IF_ERROR(cuda::ToStatus(
-        cuFuncSetCacheConfig(gpu_function, CU_FUNC_CACHE_PREFER_SHARED),
-        "Failed to set CU_FUNC_CACHE_PREFER_SHARED"));
     *current_max_bytes = shared_memory_bytes;
   }
   return absl::OkStatus();
@@ -1831,8 +1912,9 @@ absl::StatusOr<std::unique_ptr<Stream>> CudaExecutor::CreateStream(
 
 absl::StatusOr<std::unique_ptr<CudaStream>> CudaExecutor::CreateStream(
     std::optional<std::variant<StreamPriority, int>> priority,
-    CudaStreamType type) {
-  ABSL_ASSIGN_OR_RETURN(auto stream, CudaStream::Create(this, priority, type));
+    CudaStreamType type, const GreenContext* green_context) {
+  ABSL_ASSIGN_OR_RETURN(
+      auto stream, CudaStream::Create(this, priority, type, green_context));
   absl::MutexLock l(alive_gpu_streams_mu_);
   alive_gpu_streams_[stream->stream_handle()] = stream.get();
   return std::move(stream);
@@ -2003,6 +2085,11 @@ CudaExecutor::CreateDeviceDescription(int device_ordinal) {
       GetDeviceAttribute(CU_DEVICE_ATTRIBUTE_MEMORY_CLOCK_RATE, device_ordinal);
   absl::StatusOr<int> mem_bus_width_bits = GetDeviceAttribute(
       CU_DEVICE_ATTRIBUTE_GLOBAL_MEMORY_BUS_WIDTH, device_ordinal);
+  // Keep the reported width, including zero, independently of clock discovery
+  // and the bandwidth workaround below.
+  if (mem_bus_width_bits.ok()) {
+    desc.set_memory_bus_width(*mem_bus_width_bits);
+  }
   if (mem_clock_khz.ok() && mem_bus_width_bits.ok()) {
     // Temporary fix when driver reports 0.
     // Affected CUDA 13.1, driver r590, should be fixed in later releases.
@@ -2414,6 +2501,7 @@ CudaExecutor::CreateMulticastMemory(uint64_t size, int num_devices) const {
 
 CudaExecutor::CudaMulticastMemory::~CudaMulticastMemory() {
   if (handle_ != 0) {
+    ScopedActivateContext activation(context_);
     for (auto const& [device_ordinal, mapped_memory_ptr] : mapped_devices_) {
       XLA_VLOG_DEVICE(3, device_ordinal) << "Unbind multicast: " << handle_;
       CHECK_OK(cuda::ToStatus(cuMulticastUnbind(handle_, device_ordinal,
@@ -2450,6 +2538,8 @@ absl::Status CudaExecutor::CudaMulticastMemory::Initialize(
                      num_devices, "."));
   }
 
+  context_ = cuda_executor->cuda_context_;
+  ScopedActivateContext activation(context_);
   CUmemAllocationProp properties = BuildVmmAllocationProp(
       cuda_executor->device_, cuda_executor->device_allocator_options_);
   ABSL_RETURN_IF_ERROR(cuda::ToStatus(cuMemGetAllocationGranularity(
@@ -2481,6 +2571,7 @@ absl::Status CudaExecutor::CudaMulticastMemory::SubscribeDevice(
   }
 
   XLA_VLOG_DEVICE(3, device_number) << "Subscribe to multicast: " << handle_;
+  ScopedActivateContext activation(context_);
   ABSL_RETURN_IF_ERROR(
       cuda::ToStatus(cuMulticastAddDevice(handle_, device_number)));
   subscribed_devices_++;
@@ -2508,6 +2599,7 @@ absl::StatusOr<void*> CudaExecutor::CudaMulticastMemory::MapMemory(
     return absl::FailedPreconditionError("All devices should be subscribed.");
   }
 
+  ScopedActivateContext activation(cuda_executor->cuda_context_);
   ABSL_ASSIGN_OR_RETURN(
       CudaExecutor::VmmMemoryHandle memory_handle,
       cuda_executor->RetainVmmMemoryHandle(location.opaque()));

@@ -17,7 +17,6 @@ limitations under the License.
 
 #include <cstdint>
 #include <cstdlib>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -50,6 +49,7 @@ limitations under the License.
 #include "xla/backends/gpu/collectives/rccl_communicator.h"
 #include "xla/backends/gpu/collectives/rccl_errors.h"
 #include "xla/backends/gpu/collectives/rccl_group.h"
+#include "xla/backends/gpu/runtime/gpu_executable_run_options.h"
 #include "xla/core/collectives/clique_id.h"
 #include "xla/core/collectives/clique_key.h"
 #include "xla/core/collectives/collectives.h"
@@ -59,7 +59,6 @@ limitations under the License.
 #include "xla/pjrt/distributed/key_value_store_interface.h"
 #include "xla/runtime/device_id.h"
 #include "xla/runtime/process_id.h"
-#include "xla/service/gpu/gpu_executable_run_options.h"
 #include "xla/status_macros.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/platform/env.h"
@@ -171,25 +170,13 @@ absl::Status RcclCollectives::GroupLaunch(
 }
 
 static absl::StatusOr<ncclConfig_t> AsRcclConfig(
-    const GpuCollectives::Config& config,
-    const se::StreamExecutor* stream_executor) {
+    const GpuCollectives::Config& config) {
   ncclConfig_t comm_config = NCCL_CONFIG_INITIALIZER;
   comm_config.blocking = config.blocking_communicators ? 1 : 0;
   comm_config.splitShare = config.split_share;
-  int nccl_version;
-  XLA_RCCL_RETURN_IF_ERROR(ncclGetVersion(&nccl_version));
   if (config.max_nchannels > 0) {
     VLOG(1) << "Maximum number of channels is set to: " << comm_config.maxCTAs;
     comm_config.maxCTAs = config.max_nchannels;
-  } else if (stream_executor->GetDeviceDescription()
-                 .cuda_compute_capability()
-                 .IsBlackwell() &&
-             nccl_version >= NCCL_VERSION(2, 28, 0)) {
-    // Future NCCL versions will reduce the default max number of channels on
-    // Blackwell to 16. We need to manually set it to 32 here to avoid surprise
-    // perf regressions.
-    VLOG(1) << "Setting max number of channels to 32 on Blackwell.";
-    comm_config.maxCTAs = 32;
   }
   return comm_config;
 }
@@ -215,15 +202,6 @@ RcclCollectives::CreateCommunicatorsWithCancel(
   if (!clique_ids.has_value() || clique_ids->data().empty()) {
     return InvalidArgument("CliqueId is required to create NCCL communicators");
   }
-  int rccl_version;
-  XLA_RCCL_RETURN_IF_ERROR(ncclGetVersion(&rccl_version));
-  if (clique_ids->data().size() != 1 && rccl_version < NCCL_VERSION(2, 23, 0)) {
-    return InvalidArgument(
-        "CliqueIds size must be 1 for communicator initialization for RCCL "
-        "version "
-        " lower than 2.23 (the linked RCCL version is %d.%d.%d).",
-        rccl_version / 10000, (rccl_version / 100) % 100, rccl_version % 100);
-  }
   VLOG(1) << "Initialize NCCL communicator for " << ranks.size() << " devices"
           << "; fingerprint(id)=" << clique_ids->fingerprint();
 
@@ -246,8 +224,7 @@ RcclCollectives::CreateCommunicatorsWithCancel(
     TF_RET_CHECK(device != nullptr);
     auto activate_context = device->stream_executor()->Activate();
 
-    ABSL_ASSIGN_OR_RETURN(ncclConfig_t comm_config,
-                          AsRcclConfig(gpu_config, device->stream_executor()));
+    ABSL_ASSIGN_OR_RETURN(ncclConfig_t comm_config, AsRcclConfig(gpu_config));
 
     std::vector<ncclUniqueId> rccl_unique_ids;
     rccl_unique_ids.reserve(clique_ids->data().size());
@@ -279,8 +256,8 @@ RcclCollectives::CreateCommunicatorsWithCancel(
     for (size_t i = 0; i < ranks.size(); ++i) {
       pool.Schedule([&, i]() {
         absl::StatusOr<std::unique_ptr<RcclCommunicator>> comm =
-            RcclCommunicator::Create(std::bind(make_comm, i), cancel,
-                                     gpu_config.async_execution);
+            RcclCommunicator::Create([&make_comm, i] { return make_comm(i); },
+                                     cancel, gpu_config.async_execution);
         if (!comm.ok()) {
           absl::call_once(once, [&] { status = comm.status(); });
           return;
@@ -320,8 +297,7 @@ RcclCollectives::SplitCommunicatorsWithCancel(
     auto* device = absl::down_cast<GpuCollectives::Device*>(ranks[i].device);
     TF_RET_CHECK(device != nullptr);
 
-    ABSL_ASSIGN_OR_RETURN(ncclConfig_t comm_config,
-                          AsRcclConfig(gpu_config, device->stream_executor()));
+    ABSL_ASSIGN_OR_RETURN(ncclConfig_t comm_config, AsRcclConfig(gpu_config));
 
     VLOG(1) << "Split NCCL communicator " << comms[i] << " with color " << color
             << " and key " << keys[i];
@@ -340,8 +316,8 @@ RcclCollectives::SplitCommunicatorsWithCancel(
     for (size_t i = 0; i < comms.size(); ++i) {
       pool.Schedule([&, i]() {
         absl::StatusOr<std::unique_ptr<RcclCommunicator>> comm =
-            RcclCommunicator::Create(std::bind(make_comm, i), cancel,
-                                     gpu_config.async_execution);
+            RcclCommunicator::Create([&make_comm, i] { return make_comm(i); },
+                                     cancel, gpu_config.async_execution);
         if (!comm.ok()) {
           absl::call_once(once, [&] { status = comm.status(); });
           return;

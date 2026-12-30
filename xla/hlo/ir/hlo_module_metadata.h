@@ -47,8 +47,7 @@ namespace xla {
 // Strong typedef for stack frame IDs.
 struct StackFrameId {
   int value = 0;  // 0 is reserved for "not present".
-  bool operator==(StackFrameId other) const { return value == other.value; }
-  bool operator!=(StackFrameId other) const { return value != other.value; }
+  friend bool operator==(StackFrameId, StackFrameId) = default;
   bool valid() const { return value > 0; }
 
   template <typename Sink>
@@ -193,6 +192,7 @@ class HloModuleMetadata {
 
  private:
   void CopyFrom(const HloModuleMetadata& other) {
+    running_passes_.clear();
     module_metadata_ = other.module_metadata_;
     env_ = other.env_;
     next_pass_id_ = other.next_pass_id_;
