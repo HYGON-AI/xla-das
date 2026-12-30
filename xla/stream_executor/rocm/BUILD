@@ -653,7 +653,7 @@ cc_library(
 xla_test(
     name = "rocm_fft_test",
     srcs = ["rocm_fft_test.cc"],
-    backends = ["gpu"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
     tags = ["rocm-only"],
     deps = [
         ":hipfft_plugin",

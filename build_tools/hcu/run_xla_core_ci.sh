@@ -17,29 +17,29 @@ fi
 # Tier 1 -- GPU compiler / HLO pass tests.
 # ---------------------------------------------------------------------------
 TIER_PASS=(
-    //xla/backends/gpu/transforms:async_wrapper_test_amdgpu_any
-    //xla/backends/gpu/transforms:conv_fusion_rewriter_test_amdgpu_any
-    //xla/backends/gpu/transforms:dot_dimension_sorter_test_amdgpu_any
-    //xla/backends/gpu/transforms:gemm_broadcast_folding_rewriter_test_amdgpu_any
-    //xla/backends/gpu/transforms:gemm_rewriter_allocation_test_amdgpu_any
-    //xla/backends/gpu/transforms:gemm_rewriter_fp8_test_amdgpu_any
-    //xla/backends/gpu/transforms:gemm_rewriter_test_amdgpu_any
-    //xla/backends/gpu/transforms:reduction_layout_normalizer_test_amdgpu_any
-    //xla/backends/gpu/transforms:scatter_determinism_expander_test_amdgpu_any
-    //xla/backends/gpu/transforms:sort_rewriter_test_amdgpu_any
-    //xla/backends/gpu/transforms:topk_splitter_test_amdgpu_any
-    //xla/backends/gpu/transforms:topk_specializer_test_amdgpu_any
-    //xla/service/gpu:conv_layout_normalization_test_amdgpu_any
-    //xla/service/gpu:custom_call_test_amdgpu_any
-    //xla/service/gpu:gpu_compiler_legacy_hlo_runner_test_amdgpu_any
-    //xla/service/gpu:gpu_compiler_test_amdgpu_any
-    //xla/service/gpu:gpu_offloading_test_amdgpu_any
-    //xla/service:batchnorm_expander_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:async_wrapper_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms/fusion:conv_fusion_rewriter_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:dot_dimension_sorter_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:gemm_broadcast_folding_rewriter_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:gemm_rewriter_allocation_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:gemm_rewriter_fp8_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:gemm_rewriter_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:reduction_layout_normalizer_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:scatter_determinism_expander_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:sort_rewriter_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:topk_splitter_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:topk_specializer_test_amdgpu_any
+    //xla/backends/gpu/hlo/transforms:layout_normalization_test
+    //xla/backends/gpu/tests:custom_call_test_amdgpu_any
+    //xla/backends/gpu:gpu_compiler_legacy_hlo_runner_test_amdgpu_any
+    //xla/backends/gpu:gpu_compiler_test_amdgpu_any
+    //xla/backends/gpu/tests:gpu_offloading_test_amdgpu_any
+    //xla/tests:batchnorm_expander_test_amdgpu_any
     //xla/service:compiler_test_amdgpu_any
     //xla/service:dynamic_padder_ir_test_amdgpu_any
     //xla/service:dynamic_update_slice_test_amdgpu_any
     //xla/service:elemental_ir_emitter_test_amdgpu_any
-    //xla/service:hlo_execution_profile_test_amdgpu_any
+    //xla/service:hlo_profiling_utils_test
 )
 
 # ---------------------------------------------------------------------------
