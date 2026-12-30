@@ -44,6 +44,12 @@ namespace xla::gpu {
 // Load the MLIR dialects required for Triton IR generation.
 void LoadMlirDialectsForTriton(mlir::MLIRContext& mlir_context);
 
+// Parses a Triton MLIR module from `ir` and renames the function `call_name` to
+// `kernel_name`.
+absl::StatusOr<TritonKernelSource> ParseTritonModule(
+    absl::string_view ir, absl::string_view call_name,
+    absl::string_view kernel_name, mlir::MLIRContext& mlir_context);
+
 // Generate Triton IR by running the provided generator and compile it into LLVM
 // IR.
 absl::StatusOr<TritonWrapperResult> TritonWrapper(
@@ -77,9 +83,6 @@ absl::StatusOr<TritonKernelSource> LowerTritonToLlvmDialect(
     const xla::xtile::BlockLevelParameters& block_level_parameters,
     TritonKernelSource triton_source, mlir::MLIRContext& mlir_context,
     bool is_xla_fusion);
-
-std::string GetLibdevicePath(const HloModuleConfig& hlo_config,
-                             const se::DeviceDescription& device_info);
 
 // TODO(b/406472229): Move the contents of this namespace to a helpers file
 // to avoid polluting `fusion_emitter.h`.

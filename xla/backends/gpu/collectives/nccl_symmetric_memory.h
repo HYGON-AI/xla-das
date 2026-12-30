@@ -21,6 +21,7 @@ limitations under the License.
 
 #include "absl/status/statusor.h"
 #include "third_party/nccl/nccl.h"
+#include "xla/backends/gpu/collectives/cancellation_token.h"
 #include "xla/backends/gpu/collectives/nccl_types.h"
 #include "xla/core/collectives/rank_id.h"
 #include "xla/core/collectives/symmetric_memory.h"
@@ -41,7 +42,7 @@ class NcclSymmetricMemory final : public SymmetricMemory {
       stream_executor::DeviceAddressBase addr,
       std::shared_ptr<tsl::Executor> executor,
       stream_executor::StreamExecutor* stream_executor,
-      bool symmetric_window = false);
+      bool symmetric_window = false, const CancellationToken* cancel = nullptr);
 
   stream_executor::DeviceAddressBase addr() const final;
   absl::StatusOr<stream_executor::DeviceAddressBase> multimem_addr()
@@ -49,6 +50,10 @@ class NcclSymmetricMemory final : public SymmetricMemory {
 
   absl::StatusOr<stream_executor::DeviceAddressBase> peer_addr(
       RankId peer) const final;
+
+  absl::StatusOr<CftHandle> multimem_cft_handle() const final;
+
+  absl::StatusOr<CftHandle> peer_cft_handle(RankId peer) const final;
 
   ncclWindow_t win() const { return win_; }
 

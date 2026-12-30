@@ -75,10 +75,18 @@ struct PointwiseShardingRuleOpInterface
   }
 };
 
+// Attaches default PartitioningOpInterface (all hooks return std::nullopt) so
+// Shardy's generic pad-for-divisibility and global-to-local patterns apply to
+// MHLO ops whose shapes can be padded and localized generically.
+template <typename OpTy>
+struct GenericPartitioningOpInterface
+    : public mlir::sdy::PartitioningOpInterface::ExternalModel<
+          GenericPartitioningOpInterface<OpTy>, OpTy> {};
+
 template <typename... OpTys>
-void attachPointwiseShardingRule(mlir::MLIRContext* ctx) {
-  (OpTys::template attachInterface<PointwiseShardingRuleOpInterface<OpTys>>(
-       *ctx),
+void attachPointwiseInterfaces(mlir::MLIRContext* ctx) {
+  (OpTys::template attachInterface<PointwiseShardingRuleOpInterface<OpTys>,
+                                   GenericPartitioningOpInterface<OpTys>>(*ctx),
    ...);
 }
 
@@ -90,6 +98,31 @@ enum RaggedDotMode {
   // Ragged batch (b):           [b,m,k], [b,k,n],   [g]   -> [b,m,n].
   kBatch,
 };
+
+RaggedDotMode getRaggedDotMode(mhlo::RaggedDotOp raggedDot) {
+  mhlo::RaggedDotDimensionNumbersAttr raggedDotDimNumbers =
+      raggedDot.getRaggedDotDimensionNumbers();
+  mhlo::DotDimensionNumbersAttr dotDimNumbers =
+      raggedDotDimNumbers.getDotDimensionNumbers();
+  ArrayRef<int64_t> lhsRaggedDims =
+      raggedDotDimNumbers.getLhsRaggedDimensions();
+  CHECK_EQ(lhsRaggedDims.size(), 1);
+  int64_t lhsRaggedDim = lhsRaggedDims.front();
+  ArrayRef<int64_t> rhsGroupDims = raggedDotDimNumbers.getRhsGroupDimensions();
+
+  if (llvm::is_contained(dotDimNumbers.getLhsContractingDimensions(),
+                         lhsRaggedDim)) {
+    CHECK(rhsGroupDims.empty());
+    return RaggedDotMode::kContracting;
+  }
+  if (llvm::is_contained(dotDimNumbers.getLhsBatchingDimensions(),
+                         lhsRaggedDim)) {
+    CHECK(rhsGroupDims.empty());
+    return RaggedDotMode::kBatch;
+  }
+  CHECK_EQ(rhsGroupDims.size(), 1);
+  return RaggedDotMode::kNonContracting;
+}
 
 struct RaggedDotShardingRuleOpInterface
     : public mlir::sdy::ShardingRuleOpInterface::ExternalModel<
@@ -110,30 +143,19 @@ struct RaggedDotShardingRuleOpInterface
     ArrayRef<int64_t> rhsContractingDims =
         dotDimNumbers.getRhsContractingDimensions();
 
-    ArrayRef<int64_t> lhsRaggedDims =
-        raggedDotDimNumbers.getLhsRaggedDimensions();
-    CHECK_EQ(lhsRaggedDims.size(), 1);
-    int64_t lhsRaggedDim = lhsRaggedDims.front();
+    RaggedDotMode mode = getRaggedDotMode(raggedDot);
+    int64_t lhsRaggedDim = raggedDotDimNumbers.getLhsRaggedDimensions().front();
     ArrayRef<int64_t> rhsGroupDims =
         raggedDotDimNumbers.getRhsGroupDimensions();
-
-    RaggedDotMode mode;
-    if (llvm::is_contained(lhsContractingDims, lhsRaggedDim)) {
-      CHECK(rhsGroupDims.empty());
-      mode = RaggedDotMode::kContracting;
-    } else if (llvm::is_contained(lhsBatchingDims, lhsRaggedDim)) {
-      CHECK(rhsGroupDims.empty());
-      mode = RaggedDotMode::kBatch;
-    } else {
-      CHECK_EQ(rhsGroupDims.size(), 1);
-      mode = RaggedDotMode::kNonContracting;
-    }
 
     OpShardingRuleBuilder builder(raggedDot);
 
     mlir::RankedTensorType lhsType = raggedDot.getLhs().getType();
     mlir::RankedTensorType rhsType = raggedDot.getRhs().getType();
     mlir::RankedTensorType groupSizesType = raggedDot.getGroupSizes().getType();
+    // group_sizes may be 1D [g] (broadcast across all prefix dimensions) or
+    // [prefix..., g].
+    bool hasGroupSizesPrefix = groupSizesType.getRank() > 1;
 
     int64_t groupSizesDim = 0;
     int64_t outputDim = (mode == RaggedDotMode::kContracting) ? 1 : 0;
@@ -141,15 +163,16 @@ struct RaggedDotShardingRuleOpInterface
     // batching dimensions
     for (auto [lhsDim, rhsDim] :
          llvm::zip_equal(lhsBatchingDims, rhsBatchingDims)) {
-      builder.addFactor(
-          {lhsDim, rhsDim,
-           mode != RaggedDotMode::kBatch ? groupSizesDim++ : kNullDim},
-          outputDim++, lhsType.getDimSize(lhsDim));
+      builder.addFactor({lhsDim, rhsDim,
+                         (hasGroupSizesPrefix && mode != RaggedDotMode::kBatch)
+                             ? groupSizesDim++
+                             : kNullDim},
+                        outputDim++, lhsType.getDimSize(lhsDim));
     }
 
     // lhs non-contracting dimensions
     bool addLhsNonContractingDimsInGroupSizes =
-        mode == RaggedDotMode::kNonContracting;
+        hasGroupSizesPrefix && mode == RaggedDotMode::kNonContracting;
     for (int64_t i = 0; i < lhsType.getRank(); i++) {
       if (!llvm::is_contained(lhsContractingDims, i) &&
           !llvm::is_contained(lhsBatchingDims, i)) {
@@ -178,7 +201,8 @@ struct RaggedDotShardingRuleOpInterface
     }
 
     // contracting dimensions
-    bool addContractingDimsInGroupSizes = mode == RaggedDotMode::kContracting;
+    bool addContractingDimsInGroupSizes =
+        hasGroupSizesPrefix && mode == RaggedDotMode::kContracting;
     for (auto [lhsDim, rhsDim] :
          llvm::zip_equal(lhsContractingDims, rhsContractingDims)) {
       FactorType factorType = FactorType::kReduction;
@@ -211,6 +235,14 @@ struct RaggedDotShardingRuleOpInterface
         break;
       }
       case RaggedDotMode::kBatch: {
+        // group_sizes is unused by batch-mode lowering (lowered to
+        // dot_general), so require replication on every dimension explicitly
+        // rather than leaving it unmapped.
+        for (int64_t dim = 0; dim < groupSizesType.getRank(); ++dim) {
+          builder.addFactor({kNullDim, kNullDim, dim}, kNullDim,
+                            groupSizesType.getDimSize(dim),
+                            FactorType::kNeedReplication);
+        }
         break;
       }
     }
@@ -219,17 +251,229 @@ struct RaggedDotShardingRuleOpInterface
   }
 };
 
+mlir::sdy::TensorShardingAttr getShardingOrWhileOperandSharding(
+    mlir::Value value) {
+  if (mlir::sdy::TensorShardingAttr sharding = mlir::sdy::getSharding(value)) {
+    return sharding;
+  }
+  if (auto blockArg = llvm::dyn_cast<mlir::BlockArgument>(value)) {
+    if (auto whileOp = llvm::dyn_cast_or_null<mlir::stablehlo::WhileOp>(
+            blockArg.getOwner()->getParentOp())) {
+      unsigned idx = blockArg.getArgNumber();
+      if (auto sharding =
+              getShardingOrWhileOperandSharding(whileOp->getOperand(idx))) {
+        return sharding;
+      }
+      return mlir::sdy::getSharding(whileOp->getResult(idx));
+    }
+  }
+  return {};
+}
+
+// Masks elements outside origType bounds along dimsToZero to zero.
+mlir::Value ensureZeroPaddingOnDims(mlir::Location loc, mlir::Value paddedVal,
+                                    mlir::RankedTensorType origType,
+                                    ArrayRef<int64_t> dimsToZero,
+                                    mlir::OpBuilder& builder) {
+  auto paddedType = llvm::cast<mlir::RankedTensorType>(paddedVal.getType());
+  if (origType == paddedType) {
+    return paddedVal;
+  }
+  mlir::sdy::TensorShardingAttr sharding =
+      getShardingOrWhileOperandSharding(paddedVal);
+  mlir::Type indexElemType = mlir::sdy::getIndexOrOffsetType(
+      builder, mlir::sdy::requires64BitIndex(paddedType));
+  auto indexType =
+      mlir::RankedTensorType::get(paddedType.getShape(), indexElemType);
+  mlir::Value validDataMask;
+  for (int64_t dim : dimsToZero) {
+    int64_t origSize = origType.getDimSize(dim);
+    if (origSize == paddedType.getDimSize(dim)) {
+      continue;
+    }
+    mlir::Value iota =
+        mlir::stablehlo::IotaOp::create(builder, loc, indexType, dim);
+    if (sharding) {
+      mlir::sdy::setSharding(iota, sharding);
+    }
+    mlir::Value limit = mlir::sdy::createScalarIntConstant(loc, indexElemType,
+                                                           origSize, builder);
+    mlir::Value broadcastLimit = mlir::stablehlo::BroadcastInDimOp::create(
+        builder, loc, indexType, limit, builder.getDenseI64ArrayAttr({}));
+    if (sharding) {
+      mlir::sdy::setSharding(broadcastLimit, sharding);
+    }
+    mlir::Value mask = mlir::stablehlo::CompareOp::create(
+        builder, loc, iota, broadcastLimit,
+        mlir::stablehlo::ComparisonDirection::LT);
+    if (sharding) {
+      mlir::sdy::setSharding(mask, sharding);
+    }
+    if (validDataMask) {
+      validDataMask =
+          mlir::stablehlo::AndOp::create(builder, loc, validDataMask, mask);
+      if (sharding) {
+        mlir::sdy::setSharding(validDataMask, sharding);
+      }
+    } else {
+      validDataMask = mask;
+    }
+  }
+  if (!validDataMask) {
+    return paddedVal;
+  }
+  mlir::Value zeroScalar = mlir::sdy::createZeroConstant(
+      loc, mlir::RankedTensorType::get({}, paddedType.getElementType()),
+      builder);
+  mlir::Value broadcastZero = mlir::stablehlo::BroadcastInDimOp::create(
+      builder, loc, paddedType, zeroScalar, builder.getDenseI64ArrayAttr({}));
+  if (sharding) {
+    mlir::sdy::setSharding(broadcastZero, sharding);
+  }
+  mlir::Value select = mlir::stablehlo::SelectOp::create(
+      builder, loc, validDataMask, paddedVal, broadcastZero);
+  if (sharding) {
+    mlir::sdy::setSharding(select, sharding);
+  }
+  return select;
+}
+
+mlir::ArrayAttr convertPrecisionConfig(
+    std::optional<mlir::ArrayAttr> precisionConfig, mlir::MLIRContext* ctx) {
+  if (!precisionConfig.has_value()) {
+    return nullptr;
+  }
+  mlir::SmallVector<mlir::stablehlo::Precision> precisions;
+  for (mhlo::PrecisionAttr attr :
+       precisionConfig->getAsRange<mhlo::PrecisionAttr>()) {
+    switch (attr.getValue()) {
+      case mhlo::Precision::DEFAULT:
+        precisions.push_back(mlir::stablehlo::Precision::DEFAULT);
+        break;
+      case mhlo::Precision::HIGH:
+        precisions.push_back(mlir::stablehlo::Precision::HIGH);
+        break;
+      case mhlo::Precision::HIGHEST:
+        precisions.push_back(mlir::stablehlo::Precision::HIGHEST);
+        break;
+    }
+  }
+  return mlir::stablehlo::PrecisionConfigAttr::get(ctx, precisions);
+}
+
+// Lowers a batch-mode (kBatch) mhlo.ragged_dot to stablehlo.dot_general,
+// dropping group_sizes, matching SpmdPartitioningVisitor::HandleRaggedDot.
+mlir::LogicalResult replaceBatchRaggedDotWithDotGeneral(
+    mhlo::RaggedDotOp raggedDot, mlir::Value lhs, mlir::Value rhs,
+    const mlir::TypeConverter& typeConverter,
+    mlir::ConversionPatternRewriter& rewriter) {
+  mlir::SmallVector<mlir::Type> newResultTypes;
+  if (mlir::failed(typeConverter.convertTypes(raggedDot->getResults(),
+                                              newResultTypes))) {
+    return mlir::failure();
+  }
+  mlir::MLIRContext* ctx = rewriter.getContext();
+  mhlo::DotDimensionNumbersAttr mhloDotDims =
+      raggedDot.getRaggedDotDimensionNumbers().getDotDimensionNumbers();
+  auto stablehloDotDims = mlir::stablehlo::DotDimensionNumbersAttr::get(
+      ctx, mhloDotDims.getLhsBatchingDimensions(),
+      mhloDotDims.getRhsBatchingDimensions(),
+      mhloDotDims.getLhsContractingDimensions(),
+      mhloDotDims.getRhsContractingDimensions());
+  mlir::ArrayAttr precisionConfig =
+      convertPrecisionConfig(raggedDot.getPrecisionConfig(), ctx);
+  auto dotGeneral = mlir::stablehlo::DotGeneralOp::create(
+      rewriter, raggedDot.getLoc(), newResultTypes.front(), lhs, rhs,
+      stablehloDotDims, precisionConfig,
+      /*algorithm=*/mlir::stablehlo::DotAlgorithmAttr());
+  mlir::NamedAttrList discardableAttrs(
+      raggedDot->getDiscardableAttrDictionary());
+  discardableAttrs.erase(mlir::sdy::kShardingRuleAttr);
+  dotGeneral->setDiscardableAttrs(discardableAttrs.getAttrs());
+  rewriter.replaceOp(raggedDot, dotGeneral->getResults());
+  return mlir::success();
+}
+
+struct RaggedDotPartitioningOpInterface
+    : public mlir::sdy::PartitioningOpInterface::ExternalModel<
+          RaggedDotPartitioningOpInterface, mhlo::RaggedDotOp> {
+  std::optional<mlir::LogicalResult> padForDivisibility(
+      mlir::Operation* op, mlir::ValueRange operands,
+      mlir::ConversionPatternRewriter& rewriter,
+      const mlir::TypeConverter& typeConverter,
+      const mlir::SymbolTable& /*symbolTable*/) const {
+    auto raggedDot = llvm::cast<mhlo::RaggedDotOp>(op);
+    mhlo::DotDimensionNumbersAttr dotDimNums =
+        raggedDot.getRaggedDotDimensionNumbers().getDotDimensionNumbers();
+    mlir::Location loc = raggedDot.getLoc();
+    mlir::Value paddedLhs = ensureZeroPaddingOnDims(
+        loc, operands[0], raggedDot.getLhs().getType(),
+        dotDimNums.getLhsContractingDimensions(), rewriter);
+    mlir::Value paddedRhs = ensureZeroPaddingOnDims(
+        loc, operands[1], raggedDot.getRhs().getType(),
+        dotDimNums.getRhsContractingDimensions(), rewriter);
+    if (getRaggedDotMode(raggedDot) == RaggedDotMode::kBatch) {
+      // Lower kBatch directly to stablehlo.dot_general so group_sizes (whose
+      // prefix dims are not mapped in kBatch mode and remain unpadded) cannot
+      // violate mhlo.ragged_dot shape verification.
+      return replaceBatchRaggedDotWithDotGeneral(
+          raggedDot, paddedLhs, paddedRhs, typeConverter, rewriter);
+    }
+    mlir::RankedTensorType origGroupSizesType =
+        raggedDot.getGroupSizes().getType();
+    mlir::SmallVector<int64_t> groupSizesPrefixDims;
+    for (int64_t dim = 0; dim + 1 < origGroupSizesType.getRank(); ++dim) {
+      groupSizesPrefixDims.push_back(dim);
+    }
+    mlir::Value paddedGroupSizes = ensureZeroPaddingOnDims(
+        loc, operands[2], origGroupSizesType, groupSizesPrefixDims, rewriter);
+    if (paddedLhs == operands[0] && paddedRhs == operands[1] &&
+        paddedGroupSizes == operands[2]) {
+      return std::nullopt;
+    }
+    mlir::SmallVector<mlir::Type> newResultTypes;
+    if (mlir::failed(
+            typeConverter.convertTypes(op->getResults(), newResultTypes))) {
+      return mlir::failure();
+    }
+    mlir::NamedAttrList discardableAttrs(
+        raggedDot->getDiscardableAttrDictionary());
+    discardableAttrs.erase(mlir::sdy::kShardingRuleAttr);
+    auto newRaggedDot = mhlo::RaggedDotOp::create(
+        rewriter, loc, newResultTypes,
+        mlir::ValueRange{paddedLhs, paddedRhs, paddedGroupSizes},
+        raggedDot.getProperties(), discardableAttrs.getAttrs());
+    rewriter.replaceOp(op, newRaggedDot->getResults());
+    return mlir::success();
+  }
+
+  std::optional<mlir::LogicalResult> convertGlobalToLocal(
+      mlir::Operation* op, mlir::ValueRange operands,
+      mlir::ConversionPatternRewriter& rewriter,
+      const mlir::TypeConverter& typeConverter,
+      const mlir::SymbolTable& /*symbolTable*/) const {
+    auto raggedDot = llvm::cast<mhlo::RaggedDotOp>(op);
+    if (getRaggedDotMode(raggedDot) == RaggedDotMode::kBatch) {
+      return replaceBatchRaggedDotWithDotGeneral(
+          raggedDot, operands[0], operands[1], typeConverter, rewriter);
+    }
+    return std::nullopt;
+  }
+};
+
 struct TopKShardingRuleOpInterface
     : public mlir::sdy::ShardingRuleOpInterface::ExternalModel<
           TopKShardingRuleOpInterface, mhlo::TopKOp> {
   mlir::sdy::OpShardingRuleAttr getShardingRule(mlir::Operation* op) const {
     mhlo::TopKOp topK = llvm::cast<mhlo::TopKOp>(op);
-    return OpShardingRuleBuilder(topK)
-        .addPointwiseWithDiffTypeForMismatch(getTensorShape(topK.getOperand()),
-                                             getTensorShape(topK.getResult(0)),
-                                             FactorType::kNeedReplication,
-                                             /*mismatchFactorIsBlocked=*/true)
-        .build();
+    mlir::ArrayRef<int64_t> inShape = getTensorShape(topK.getOperand());
+    OpShardingRuleBuilder builder(topK);
+    if (!inShape.empty()) {
+      builder.addPointwise(inShape.drop_back())
+          .addFactor(inShape.size() - 1, inShape.back(),
+                     FactorType::kNeedReplication, /*isBlocked=*/true);
+    }
+    return builder.build();
   }
 };
 
@@ -309,6 +553,7 @@ bool isShapePreservingScan(mhlo::ScanOp scan) {
   mlir::ValueRange inputs = scan.getInputs();
   mlir::ValueRange inits = scan.getInits();
   mlir::ValueRange outputs = scan.getOutputs();
+  mlir::ValueRange carries = scan.getCarries();
   int64_t numInputs = inputs.size();
   int64_t numInits = inits.size();
   if (numInputs == 0) {
@@ -319,7 +564,9 @@ bool isShapePreservingScan(mhlo::ScanOp scan) {
   if (!representative || scanDim < 0 || scanDim >= representative.getRank()) {
     return false;
   }
-  if (numInputs != outputs.size() || numInputs != numInits) {
+  if (numInputs != static_cast<int64_t>(outputs.size()) ||
+      numInputs != numInits ||
+      numInits != static_cast<int64_t>(carries.size())) {
     return false;
   }
   for (int64_t i = 0; i < numInputs; ++i) {
@@ -335,8 +582,10 @@ bool isShapePreservingScan(mhlo::ScanOp scan) {
   }
   for (int64_t j = 0; j < numInits; ++j) {
     auto initT = llvm::dyn_cast<mlir::RankedTensorType>(inits[j].getType());
+    auto carryT = llvm::dyn_cast<mlir::RankedTensorType>(carries[j].getType());
     auto inT = llvm::dyn_cast<mlir::RankedTensorType>(inputs[j].getType());
-    if (!initT || !inT || inT.getRank() != initT.getRank() + 1) {
+    if (!initT || !carryT || !inT || initT.getShape() != carryT.getShape() ||
+        inT.getRank() != initT.getRank() + 1) {
       return false;
     }
     for (int64_t d = 0, m = 0; d < inT.getRank(); ++d) {
@@ -542,43 +791,57 @@ mlir::Value createSliceAlongDim(mlir::IRRewriter& rewriter, mlir::Location loc,
 // slices and scalars); for other bodies the non-scan dimensions are marked
 // `kNeedReplication` and Shardy inserts the reshards up front.
 //
-// For shape-changing scans, we fall back to a conservative rule that only
-// constrains the scan dim and blocks propagation through every other dim.
+// For shape-changing scans, we fall back to a conservative rule that requires
+// replication on the scan dim and on every non-scan dim of every operand and
+// result.
 struct ScanShardingRuleOpInterface
     : public mlir::sdy::ShardingRuleOpInterface::ExternalModel<
           ScanShardingRuleOpInterface, mhlo::ScanOp> {
   mlir::sdy::OpShardingRuleAttr getShardingRule(mlir::Operation* op) const {
     mhlo::ScanOp scan = llvm::cast<mhlo::ScanOp>(op);
-    OpShardingRuleBuilder builder(scan);
 
-    // The `mhlo.scan` verifier rejects the both-empty case
-    // (`inputs.empty() && outputs.empty()`); defensively bail out with an
-    // empty (no-factor) rule for malformed IR rather than crashing on
-    // `.front()`.
+    // OpShardingRuleAttr requires at least one operand and one result, and
+    // static ranked tensor shapes. Bail out with a null rule for 0-operand,
+    // 0-result, malformed, or dynamically shaped scans rather than crashing or
+    // synthesizing invalid rules.
     mlir::ValueRange inputs = scan.getInputs();
     mlir::ValueRange outputs = scan.getOutputs();
-    if (inputs.empty() && outputs.empty()) {
-      return builder.build();
+    if ((inputs.empty() && outputs.empty()) || scan->getNumOperands() == 0 ||
+        scan->getNumResults() == 0) {
+      return mlir::sdy::OpShardingRuleAttr();
     }
+    int64_t scanDim = scan.getDimension();
+    if (scanDim < 0) {
+      return mlir::sdy::OpShardingRuleAttr();
+    }
+    auto isStaticRankedTensor = [](mlir::Type type) {
+      auto rankedType = llvm::dyn_cast<mlir::RankedTensorType>(type);
+      return rankedType && rankedType.hasStaticShape();
+    };
+    if (!llvm::all_of(scan->getOperandTypes(), isStaticRankedTensor) ||
+        !llvm::all_of(scan->getResultTypes(), isStaticRankedTensor)) {
+      return mlir::sdy::OpShardingRuleAttr();
+    }
+    auto hasScanDim = [scanDim](mlir::Type type) {
+      return llvm::cast<mlir::RankedTensorType>(type).getRank() > scanDim;
+    };
+    if (!llvm::all_of(inputs.getTypes(), hasScanDim) ||
+        !llvm::all_of(outputs.getTypes(), hasScanDim)) {
+      return mlir::sdy::OpShardingRuleAttr();
+    }
+
     mlir::ValueRange inits = scan.getInits();
     mlir::ValueRange carries = scan.getCarries();
-    int64_t scanDim = scan.getDimension();
     int64_t numInputs = inputs.size();
     int64_t numInits = inits.size();
+    int64_t numOutputs = outputs.size();
+    if (static_cast<int64_t>(carries.size()) != numInits) {
+      return mlir::sdy::OpShardingRuleAttr();
+    }
     bool isAssociative = scan.getIsAssociative().value_or(false);
 
-    // Pick a representative input/output tensor to derive the rank and the
-    // scan dim size. Bail out with an empty (no-factor) rule if the
-    // representative is not a ranked tensor; in well-formed `mhlo.scan` IR
-    // it always is.
-    auto representative = llvm::dyn_cast<mlir::RankedTensorType>(
+    auto representative = llvm::cast<mlir::RankedTensorType>(
         (!inputs.empty() ? inputs.front() : outputs.front()).getType());
-    if (!representative) {
-      return builder.build();
-    }
-    if (scanDim < 0 || scanDim >= representative.getRank()) {
-      return builder.build();
-    }
     int64_t rank = representative.getRank();
     int64_t scanDimSize = representative.getDimSize(scanDim);
     bool isShapePreserving = isShapePreservingScan(scan);
@@ -597,19 +860,52 @@ struct ScanShardingRuleOpInterface
     //   operandDims = [input_0, ..., input_{N-1}, init_0, ..., init_{M-1}]
     //   resultDims  = [output_0, ..., output_{N-1}, carry_0, ..., carry_{M-1}]
     int64_t numOperands = numInputs + numInits;
-    int64_t numResults = outputs.size() + carries.size();
+    int64_t numResults = numOutputs + carries.size();
     mlir::SmallVector<int64_t> operandDims(numOperands, kNullDim);
     mlir::SmallVector<int64_t> resultDims(numResults, kNullDim);
+    OpShardingRuleBuilder builder(scan);
 
     if (!isShapePreserving) {
-      // Conservative fallback: only model the scan dim factor (which we know
-      // is shared across all inputs and outputs at position `scanDim`), and
-      // leave every other dim unmapped. Unmapped dims are treated as needing
-      // replication by Shardy, which is safe for arbitrary body shapes.
+      // Conservative fallback: model the shared scan dimension across all
+      // inputs and outputs, and explicitly require replication on every
+      // non-scan dimension of every operand and result so propagation and
+      // explicit reshard insertion replicate them safely for arbitrary body
+      // shapes.
       std::fill_n(operandDims.begin(), numInputs, scanDim);
-      std::fill_n(resultDims.begin(), outputs.size(), scanDim);
+      std::fill_n(resultDims.begin(), numOutputs, scanDim);
       builder.addFactor(operandDims, resultDims, scanDimSize,
                         scanDimFactorType);
+
+      llvm::fill(operandDims, kNullDim);
+      llvm::fill(resultDims, kNullDim);
+      for (auto [opIdx, operandType] :
+           llvm::enumerate(scan->getOperandTypes())) {
+        auto type = llvm::cast<mlir::RankedTensorType>(operandType);
+        bool isInput = static_cast<int64_t>(opIdx) < numInputs;
+        for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+          if (isInput && dim == scanDim) {
+            continue;
+          }
+          operandDims[opIdx] = dim;
+          builder.addFactor(operandDims, resultDims, type.getDimSize(dim),
+                            FactorType::kNeedReplication);
+        }
+        operandDims[opIdx] = kNullDim;
+      }
+      for (auto [resIdx, resultType] :
+           llvm::enumerate(scan->getResultTypes())) {
+        auto type = llvm::cast<mlir::RankedTensorType>(resultType);
+        bool isOutput = static_cast<int64_t>(resIdx) < numOutputs;
+        for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+          if (isOutput && dim == scanDim) {
+            continue;
+          }
+          resultDims[resIdx] = dim;
+          builder.addFactor(operandDims, resultDims, type.getDimSize(dim),
+                            FactorType::kNeedReplication);
+        }
+        resultDims[resIdx] = kNullDim;
+      }
       return builder.build();
     }
 
@@ -751,8 +1047,10 @@ void maybePadScanInputsAndCreateGlobalIdx(ScanLoweringContext& ctx,
     return;
   }
   int64_t paddedGlobalScanSize = ctx.numPartitions * ctx.localScanSize;
-  auto globalIdxType = mlir::RankedTensorType::get({paddedGlobalScanSize},
-                                                   rewriter.getI32Type());
+  mlir::Type idxElemType = mlir::sdy::getIndexOrOffsetType(
+      rewriter, mlir::sdy::requires64BitOffset(paddedGlobalScanSize));
+  auto globalIdxType =
+      mlir::RankedTensorType::get({paddedGlobalScanSize}, idxElemType);
   auto globalIdxOp = mlir::stablehlo::IotaOp::create(
       rewriter, ctx.loc, globalIdxType, rewriter.getI64IntegerAttr(0));
   mlir::Attribute meshOrRef = ctx.inShardings[0].getMeshOrRef();
@@ -913,22 +1211,22 @@ std::pair<mlir::Value, mlir::Value> splitIntoLocalInitAndRest(
   return {localInit, restInput};
 }
 
-// Compares the last element of 1D `localIdx` (`tensor<Lxi32>`) against
-// `ctx.globalScanSize` (`GE`) to produce a scalar `tensor<i1>` predicate that
-// is true only on the last shard (`P - 1`).
+// Compares the last element of 1D `localIdx` (`tensor<Lxi32>` or
+// `tensor<Lxi64>`) against `ctx.globalScanSize` (`GE`) to produce a scalar
+// `tensor<i1>` predicate that is true only on the last shard (`P - 1`).
 mlir::Value createIsLastShardPred(const ScanLoweringContext& ctx,
                                   mlir::Value localIdx,
                                   mlir::IRRewriter& rewriter) {
   mlir::Value lastIdxSlice = createSliceAlongDim(
       rewriter, ctx.loc, localIdx, /*scanDim=*/0, ctx.localScanSize - 1,
       ctx.localScanSize, ctx.localIdxSharding);
-  auto scalarI32Type = mlir::RankedTensorType::get({}, rewriter.getI32Type());
+  mlir::Type idxElemType =
+      llvm::cast<mlir::RankedTensorType>(localIdx.getType()).getElementType();
+  auto scalarIdxType = mlir::RankedTensorType::get({}, idxElemType);
   auto lastIdx = mlir::stablehlo::ReshapeOp::create(
-      rewriter, ctx.loc, scalarI32Type, lastIdxSlice);
-  auto limitConst = mlir::stablehlo::ConstantOp::create(
-      rewriter, ctx.loc,
-      mlir::DenseIntElementsAttr::get(
-          scalarI32Type, {static_cast<int32_t>(ctx.globalScanSize)}));
+      rewriter, ctx.loc, scalarIdxType, lastIdxSlice);
+  mlir::Value limitConst = mlir::sdy::createScalarIntConstant(
+      ctx.loc, scalarIdxType, ctx.globalScanSize, rewriter);
   auto isLastShard = mlir::stablehlo::CompareOp::create(
       rewriter, ctx.loc, lastIdx, limitConst,
       mlir::stablehlo::ComparisonDirection::GE);
@@ -1038,7 +1336,7 @@ mlir::sdy::ManualComputationOp buildLocalScanReduction(
   }
   if (ctx.needsScanPadding) {
     phaseOneBlock.addArgument(
-        mlir::RankedTensorType::get({ctx.localScanSize}, rewriter.getI32Type()),
+        withDimSize(ctx.globalIdx.getType(), /*dim=*/0, ctx.localScanSize),
         ctx.loc);
   }
 
@@ -1173,7 +1471,7 @@ mlir::sdy::ManualComputationOp buildFinalLocalScan(
   }
   if (needsReverseShift) {
     phaseThreeBlock.addArgument(
-        mlir::RankedTensorType::get({ctx.localScanSize}, rewriter.getI32Type()),
+        withDimSize(ctx.globalIdx.getType(), /*dim=*/0, ctx.localScanSize),
         ctx.loc);
   }
 
@@ -1249,7 +1547,8 @@ struct ScanPartitioningOpInterface
           ScanPartitioningOpInterface, mhlo::ScanOp> {
   std::optional<mlir::LogicalResult> resolvePermutationFactors(
       mlir::Operation* op, mlir::sdy::OpShardingRuleAttr shardingRule,
-      mlir::IRRewriter& rewriter, const mlir::SymbolTable& symbolTable) const {
+      mlir::IRRewriter& rewriter, mlir::SymbolTable& symbolTable,
+      int64_t& /*nextChannelId*/) const {
     rewriter.setInsertionPoint(op);
     auto scan = llvm::cast<mhlo::ScanOp>(op);
     if (scan.getInputs().empty() || !isScanDimSharded(scan)) {
@@ -1310,14 +1609,17 @@ struct ScanPartitioningOpInterface
 
 void registerMhloExtensions(mlir::DialectRegistry& registry) {
   registry.addExtension(+[](mlir::MLIRContext* ctx, mhlo::MhloDialect*) {
-    attachPointwiseShardingRule<mhlo::AcosOp, mhlo::AcoshOp, mhlo::AsinOp,
-                                mhlo::AsinhOp, mhlo::AtanhOp, mhlo::CopyOp,
-                                mhlo::CoshOp, mhlo::ErfOp, mhlo::MulhiOp,
-                                mhlo::SinhOp, mhlo::StochasticConvertOp>(ctx);
-    mhlo::RaggedDotOp::attachInterface<RaggedDotShardingRuleOpInterface>(*ctx);
+    attachPointwiseInterfaces<mhlo::AcosOp, mhlo::AcoshOp, mhlo::AsinOp,
+                              mhlo::AsinhOp, mhlo::AtanhOp, mhlo::CopyOp,
+                              mhlo::CoshOp, mhlo::ErfOp, mhlo::MulhiOp,
+                              mhlo::SinhOp, mhlo::StochasticConvertOp>(ctx);
+    mhlo::RaggedDotOp::attachInterface<RaggedDotShardingRuleOpInterface,
+                                       RaggedDotPartitioningOpInterface>(*ctx);
     mhlo::ScanOp::attachInterface<ScanShardingRuleOpInterface,
                                   ScanPartitioningOpInterface>(*ctx);
-    mhlo::TopKOp::attachInterface<TopKShardingRuleOpInterface>(*ctx);
+    mhlo::TopKOp::attachInterface<TopKShardingRuleOpInterface,
+                                  GenericPartitioningOpInterface<mhlo::TopKOp>>(
+        *ctx);
   });
 }
 

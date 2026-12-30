@@ -15,13 +15,17 @@ limitations under the License.
 
 #include "xla/backends/profiler/plugin/plugin_tracer_impl.h"
 
+#include <any>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "tsl/profiler/lib/profiler_factory.h"
 #include "tsl/profiler/lib/profiler_interface.h"
+#include "tsl/profiler/lib/profiler_lock.h"
 #include "tsl/profiler/protobuf/profiler_options.pb.h"
 #include "tsl/profiler/protobuf/xplane.pb.h"
 #include "xla/backends/profiler/plugin/plugin_tracer.h"
@@ -67,6 +71,20 @@ class PluginTracerImpl : public ProfilerInterface {
     metadata->set_name("ProfileOptions");
 
     builder.AddStatValue(*metadata, options_.SerializeAsString());
+    space->add_errors("plugin error");
+    space->add_warnings("plugin warning");
+    return absl::OkStatus();
+  }
+
+  // The data is a placeholder; Serialize does not read it.
+  absl::StatusOr<tsl::profiler::ConsumeResult> Consume() override {
+    return tsl::profiler::ConsumeResult{std::any(true)};
+  }
+
+  absl::Status Serialize(std::any data,
+                         tensorflow::profiler::XSpace* space) override {
+    space->add_errors("plugin error");
+    space->add_warnings("plugin warning");
     return absl::OkStatus();
   }
 
@@ -84,8 +102,8 @@ static auto register_test_tracer = [] {
   return 0;
 }();
 
-TEST(PluginTracerTest, TestPluginWithPluginTracer) {
-  PLUGIN_Profiler_Api api;
+static PLUGIN_Profiler_Api CreateProfilerApi() {
+  PLUGIN_Profiler_Api api{};
   api.create = &PLUGIN_Profiler_Create;
   api.start = &PLUGIN_Profiler_Start;
   api.stop = &PLUGIN_Profiler_Stop;
@@ -98,6 +116,11 @@ TEST(PluginTracerTest, TestPluginWithPluginTracer) {
   api.error_message = &PLUGIN_Profiler_Error_Message;
   api.error_get_code = &PLUGIN_Profiler_Error_GetCode;
   api.struct_size = PLUGIN_Profiler_Api_STRUCT_SIZE;
+  return api;
+}
+
+TEST(PluginTracerTest, TestPluginWithPluginTracer) {
+  PLUGIN_Profiler_Api api = CreateProfilerApi();
 
   // The options would be emmited by the tracer in the XPlane Stat which can be
   // checked to see if they are the same. This ensures that the tracer is
@@ -109,6 +132,8 @@ TEST(PluginTracerTest, TestPluginWithPluginTracer) {
   PluginTracer tracer(&api, options);
 
   tensorflow::profiler::XSpace xspace;
+  xspace.add_errors("host error");
+  xspace.add_warnings("host warning");
   EXPECT_TRUE(tracer.Start().ok());
   EXPECT_TRUE(tracer.Stop().ok());
 
@@ -130,6 +155,73 @@ TEST(PluginTracerTest, TestPluginWithPluginTracer) {
   ASSERT_TRUE(stat.has_value());
   EXPECT_EQ(stat->Name(), "ProfileOptions");
   EXPECT_EQ(stat->StrOrRefValue(), options.SerializeAsString());
+
+  EXPECT_THAT(xspace.errors(),
+              testing::ElementsAre("host error", "plugin error"));
+  EXPECT_THAT(xspace.warnings(),
+              testing::ElementsAre("host warning", "plugin warning"));
+}
+
+TEST(PluginTracerTest, SerializeKeepsPluginErrorsAndWarnings) {
+  PLUGIN_Profiler_Api api = CreateProfilerApi();
+  PluginTracer tracer(&api, ProfileOptions());
+  ASSERT_OK(tracer.Start());
+
+  ASSERT_OK_AND_ASSIGN(tsl::profiler::ConsumeResult result, tracer.Consume());
+  tensorflow::profiler::XSpace xspace;
+  xspace.add_errors("host error");
+  xspace.add_warnings("host warning");
+  ASSERT_OK(tracer.Serialize(std::move(result.data), &xspace));
+  ASSERT_OK(tracer.Stop());
+
+  EXPECT_THAT(xspace.errors(),
+              testing::ElementsAre("host error", "plugin error"));
+  EXPECT_THAT(xspace.warnings(),
+              testing::ElementsAre("host warning", "plugin warning"));
+}
+
+TEST(PluginTracerTest, StartHoldsProfilerLockUntilStop) {
+  PLUGIN_Profiler_Api api = CreateProfilerApi();
+  PluginTracer tracer(&api, ProfileOptions());
+
+  EXPECT_FALSE(tsl::profiler::ProfilerLock::HasActiveSession());
+  ASSERT_TRUE(tracer.Start().ok());
+  EXPECT_TRUE(tsl::profiler::ProfilerLock::HasActiveSession());
+  ASSERT_TRUE(tracer.Stop().ok());
+  EXPECT_FALSE(tsl::profiler::ProfilerLock::HasActiveSession());
+}
+
+TEST(PluginTracerTest, DestroyReleasesProfilerLock) {
+  PLUGIN_Profiler_Api api = CreateProfilerApi();
+  {
+    PluginTracer tracer(&api, ProfileOptions());
+    ASSERT_TRUE(tracer.Start().ok());
+    EXPECT_TRUE(tsl::profiler::ProfilerLock::HasActiveSession());
+  }
+  EXPECT_FALSE(tsl::profiler::ProfilerLock::HasActiveSession());
+}
+
+TEST(PluginTracerTest, StartWorksWhileAnotherSessionHoldsTheLock) {
+  absl::StatusOr<tsl::profiler::ProfilerLock> lock =
+      tsl::profiler::ProfilerLock::Acquire();
+  ASSERT_TRUE(lock.ok());
+  PLUGIN_Profiler_Api api = CreateProfilerApi();
+  PluginTracer tracer(&api, ProfileOptions());
+
+  ASSERT_TRUE(tracer.Start().ok());
+  EXPECT_TRUE(tsl::profiler::ProfilerLock::HasActiveSession());
+  ASSERT_TRUE(tracer.Stop().ok());
+  // Stop must not release a lock the tracer does not own.
+  EXPECT_TRUE(tsl::profiler::ProfilerLock::HasActiveSession());
+
+  // A profiler cannot be restarted (ProfilerController), so use a new one.
+  lock->ReleaseIfActive();
+  EXPECT_FALSE(tsl::profiler::ProfilerLock::HasActiveSession());
+  PluginTracer second_tracer(&api, ProfileOptions());
+  ASSERT_TRUE(second_tracer.Start().ok());
+  EXPECT_TRUE(tsl::profiler::ProfilerLock::HasActiveSession());
+  ASSERT_TRUE(second_tracer.Stop().ok());
+  EXPECT_FALSE(tsl::profiler::ProfilerLock::HasActiveSession());
 }
 
 }  // namespace profiler

@@ -18,6 +18,7 @@ limitations under the License.
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -25,6 +26,7 @@ limitations under the License.
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "xla/comparison_util.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -186,9 +188,11 @@ HloInstruction* GetCorrectionFactor(HloInstruction* hlo, int64_t num_partitions,
     return b->AddInstruction(std::move(to_add));
   };
   int64_t per_replica_size = hlo->shape().dimensions().back();
-  auto constant_factor = CreateR0WithType(
-      hlo->shape().element_type(),
-      complex128(0, -2.0 * M_PI / (num_partitions * per_replica_size)), b);
+  auto constant_factor =
+      CreateR0WithType(hlo->shape().element_type(),
+                       complex128(0, -2.0 * std::numbers::pi /
+                                         (num_partitions * per_replica_size)),
+                       b);
   constant_factor = add_hlo(HloInstruction::CreateBroadcast(
       hlo->shape(), constant_factor, /*broadcast_dimensions=*/{}));
   auto converted_partition_id = add_hlo(HloInstruction::CreateConvert(
@@ -265,9 +269,9 @@ HloInstruction* GetFinalFftUsingCollectivePermute(
     num_partitions) dest_transform += factor * source_transform
     where dtype matches the FFT element type.
   */
-  auto constant_factor =
-      CreateR0WithType(hlo->shape().element_type(),
-                       complex128(0, -2.0 * M_PI / num_partitions), &body_b);
+  auto constant_factor = CreateR0WithType(
+      hlo->shape().element_type(),
+      complex128(0, -2.0 * std::numbers::pi / num_partitions), &body_b);
 
   constant_factor = body_b.AddInstruction(HloInstruction::CreateBinary(
       constant_factor->shape(), HloOpcode::kMultiply, constant_factor,
@@ -417,6 +421,25 @@ absl::Status SpmdPartitioningVisitor::HandleFft(HloInstruction* hlo) {
   auto partitioned_input =
       GetPartitionedHlo(hlo->operand(0))
           .PadWithValue(CreateR0WithType(hlo->shape().element_type(), 0, &b_));
+
+  const int64_t padded_size_per_partition =
+      CeilOfRatio(partitioned_input.hlo()->shape().dimensions().back(),
+                  num_partitions_) *
+      num_partitions_;
+  // TODO(b/597452430): Replace ShuffleWithinEachPartitionUsingOneHot with
+  // Reshape + Transpose + Reshape to avoid materializing the O(N^2) shuffle
+  // matrix.
+  // FftType::FFT uses C64 or C128, both strictly wider than S32, so a valid
+  // {N, N} matrix shape also keeps the S32 index matrix and S32 iota indices in
+  // bounds.
+  if (!ShapeUtil::MakeValidatedShape(
+           partitioned_input.hlo()->shape().element_type(),
+           {padded_size_per_partition, padded_size_per_partition})
+           .ok()) {
+    return fallback_to_replicated(
+        "the per-partition one-hot shuffle matrix exceeds the maximum "
+        "supported shape size");
+  }
 
   // 1.a. Use right halo exchange to shuffle data first and slice with
   // valid data. Data shuffling ensures an in-order transform that the sequences

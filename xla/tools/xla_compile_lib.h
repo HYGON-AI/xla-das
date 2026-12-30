@@ -26,8 +26,10 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/service/compiler.h"
+#include "xla/service/gpu_topology.h"
 #include "xla/service/symbol_repository.h"
 #include "xla/service/xla_compile_result.pb.h"
+#include "xla/tools/xla_cpu_compile_lib.h"
 #include "xla/util.h"
 
 namespace xla {
@@ -40,6 +42,8 @@ namespace xla {
 
 // When compiling for CPU, the compilation will always be AOT. If a result is
 // provided, the post-optimization module will be stored in it.
+// `cpu_sanitizer_options` selects sanitizer instrumentation of the generated
+// CPU code.
 //
 // This is the expected entry point to the compilation functionality.
 absl::StatusOr<std::string> CompileExecutable(
@@ -48,7 +52,9 @@ absl::StatusOr<std::string> CompileExecutable(
     std::optional<Compiler::CpuTargetConfig> cpu_target_config,
     int32_t num_partitions, int32_t num_replicas, CompilationResult& result,
     absl::string_view target_platform_version = "",
-    bool use_attached_device = false);
+    bool use_attached_device = false,
+    const CpuSanitizerOptions& cpu_sanitizer_options = {},
+    std::optional<GpuTopology> gpu_topology = std::nullopt);
 
 // Merges the measured duration into compilation_result and writes
 // compilation_result to result_output_file in the wire format.
@@ -86,6 +92,11 @@ struct XlaCompileOptions {
     bool use_attached_device = false;
     std::string autotune_results_path;
     std::string target_platform_version;
+    // Target GPU topology for AOT compilation, as accepted by
+    // ParseGpuTopology: an inline spec
+    // `[<platform>:]<slices>x<hosts_per_slice>x<gpus_per_host>` or a
+    // GpuTopologyProto file. A slice is a fast-interconnect(NVlink) domain.
+    std::string gpu_topology;
   };
 
   // CPU-specific options.
@@ -94,6 +105,7 @@ struct XlaCompileOptions {
     std::string target_features;
     std::string target_triple;
     std::string cpu_target_config_path;
+    CpuSanitizerOptions sanitizer_options;
   };
 
   SymbolRepoOptions repo_options;
@@ -106,15 +118,6 @@ struct XlaCompileOptions {
 // correspond to fields in XlaCompileOptions.
 absl::Status XlaCompileMain(const XlaCompileOptions& compile_options);
 
-namespace internal {
-
-// Loads autotuning data if autotuning is enabled and autotuning results are
-// present. Returns true if data was present and successfully loaded, false
-// otherwise.
-absl::StatusOr<bool> LoadAutotuneDataFromModule(HloModuleAndMetadata* mod,
-                                                BackendType backend);
-
-}  // namespace internal
 }  // namespace xla
 
 #endif  // XLA_TOOLS_XLA_COMPILE_LIB_H_

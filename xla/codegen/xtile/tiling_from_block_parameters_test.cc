@@ -27,10 +27,10 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/IR/MLIRContext.h"
-#include "xla/codegen/tiling/tiling_space.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/codegen/xtile/xtile_config.pb.h"
 #include "xla/hlo/analysis/symbolic_expr.h"
+#include "xla/hlo/analysis/tiling/tiling_space.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
@@ -69,7 +69,7 @@ class GetTileTilingSpaceConcreteSizesTest
     auto fusion_adaptor = HloFusionAdaptor::ForInstruction(fusion);
     ABSL_ASSIGN_OR_RETURN(
         auto tiling_space,
-        ::xla::gpu::TilingSpace::Create(*fusion_adaptor, &mlir_context_));
+        ::xla::TilingSpace::Create(*fusion_adaptor, &mlir_context_));
     return GetTilingSpaceConcreteSizes(
         *tiling_space, block_level_parameters,
         GetDebugOptionsForTest()
@@ -160,6 +160,45 @@ ENTRY entry {
   ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
                        ComputeConcreteTileSizesOfFusion(root));
   EXPECT_THAT(tile_sizes, ElementsAre(16, 128, 256));
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesTest,
+       VariadicReductionWithBackendConfig) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+add_pair {
+  acc0 = f32[] parameter(0)
+  acc1 = s32[] parameter(1)
+  x0 = f32[] parameter(2)
+  x1 = s32[] parameter(3)
+  sum0 = f32[] add(acc0, x0)
+  sum1 = s32[] add(acc1, x1)
+  ROOT pair = (f32[], s32[]) tuple(sum0, sum1)
+}
+
+f {
+  p0 = f32[64,128] parameter(0)
+  p1 = s32[64,128] parameter(1)
+  c0 = f32[] constant(0)
+  c1 = s32[] constant(0)
+  ROOT reduce = (f32[64], s32[64]) reduce(p0, p1, c0, c1),
+    dimensions={1}, to_apply=add_pair, backend_config={sizes:[32]}
+}
+
+ENTRY entry {
+  param_0 = f32[64,128] parameter(0)
+  param_1 = s32[64,128] parameter(1)
+  ROOT fusion = (f32[64], s32[64]) fusion(param_0, param_1),
+    kind=kCustom, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{
+      output_tiles:[{sizes:[16]}]
+    }}}
+}
+)hlo"));
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
+                       ComputeConcreteTileSizesOfFusion(root));
+  EXPECT_THAT(tile_sizes, ElementsAre(16, 32));
 }
 
 TEST_F(GetTileTilingSpaceConcreteSizesTest,
@@ -267,14 +306,14 @@ f {
   p0 = f32[64,128] parameter(0)
   p1 = f32[64,128] parameter(1)
   add = f32[64,128] add(p0, p1)
-  mul = f32[64,128] multiply(p0, p1)
-  ROOT t = (f32[64,128], f32[64,128]) tuple(add, mul)
+  slice = f32[64,64] slice(add), slice={[0:64], [0:64]}
+  ROOT t = (f32[64,128], f32[64,64]) tuple(add, slice)
 }
 
 ENTRY entry {
   param_0 = f32[64,128] parameter(0)
   param_1 = f32[64,128] parameter(1)
-  ROOT fusion = (f32[64,128], f32[64,128]) fusion(param_0, param_1),
+  ROOT fusion = (f32[64,128], f32[64,64]) fusion(param_0, param_1),
     kind=kLoop, calls=f,
     backend_config={fusion_backend_config:{block_level_fusion_config:{output_tiles:[
       {sizes:[8, 16]},
@@ -292,7 +331,7 @@ ENTRY entry {
 }
 
 TEST_F(GetTileTilingSpaceConcreteSizesTest,
-       FailsOnSameShapeMultiOutputFusionsByDefault) {
+       FailsOnSameShapeMultiOutputFusionsWhenFlagDisabled) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
                        ParseAndReturnVerifiedModule(R"hlo(
 f {
@@ -313,6 +352,9 @@ ENTRY entry {
     ]}}}
 }
 )hlo"));
+  module->mutable_config()
+      .mutable_debug_options()
+      .set_xla_gpu_experimental_enable_same_shape_multi_output_fusion(false);
   const HloInstruction* root = module->entry_computation()->root_instruction();
   EXPECT_THAT(
       ComputeConcreteTileSizesOfFusion(root),
@@ -433,6 +475,38 @@ ENTRY entry {
   ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
                        ComputeConcreteTileSizesOfFusion(root));
   EXPECT_THAT(tile_sizes, ElementsAre(1, 128));
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesTest,
+       ReduceWindowUsesParallelOutputTileSizesOnly) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+add {
+  lhs = f32[] parameter(0)
+  rhs = f32[] parameter(1)
+  ROOT sum = f32[] add(lhs, rhs)
+}
+
+f {
+  p0 = f32[8,16,32] parameter(0)
+  c0 = f32[] constant(0)
+  ROOT rw = f32[8,8,16] reduce-window(p0, c0),
+    window={size=1x3x2 stride=1x2x2 pad=0_0x1_0x0_0}, to_apply=add
+}
+
+ENTRY entry {
+  param_0 = f32[8,16,32] parameter(0)
+  ROOT fusion = f32[8,8,16] fusion(param_0),
+    kind=kCustom, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{
+      output_tiles:[{sizes:[1, 4, 16]}]
+    }}}
+}
+)hlo"));
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
+                       ComputeConcreteTileSizesOfFusion(root));
+  EXPECT_THAT(tile_sizes, ElementsAre(1, 4, 16));
 }
 
 }  // namespace

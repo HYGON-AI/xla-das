@@ -22,6 +22,7 @@ limitations under the License.
 #include <cstdint>
 
 #include "absl/status/status.h"
+#include "xla/backends/gpu/hlo/analysis/hlo_fusion_analysis.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
@@ -50,12 +51,17 @@ CodegenDecision IsTritonSupportedDataType(
 // is supported by the Triton emitters for the given compute capability. Note
 // that this function makes no assumption about what happens if
 // `FloatNormalization` is run, unlike the legacy Triton utils.
-//
-// Note: this function is entirely dissociated from the legacy Triton emitters.
-// If you intend to add a feature to the legacy Triton emitters (which you
-// probably shouldn't), use `legacy_triton::IsTritonSupportedInstruction`
-// instead.
 CodegenDecision IsTritonSupportedInstruction(
+    const HloInstruction& instr, const se::GpuComputeCapability& gpu_version);
+
+// Same as `IsTritonSupportedInstruction`, except used during fusion decisions
+// to temporarily disallow instructions that cause compile-time regressions in
+// PriorityFusion while keeping them supported in ConfigAssigner / codegen.
+//
+// TODO(b/593322743): Remove this function and use
+// `IsTritonSupportedInstruction` directly once PriorityFusion handles expanded
+// Triton fusion support without severe compile-time regressions.
+CodegenDecision IsTritonSupportedInstructionForFusion(
     const HloInstruction& instr, const se::GpuComputeCapability& gpu_version);
 
 // Returns `CodegenDecision`'s equivalent of `true` if all the instructions in

@@ -33,12 +33,16 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/pass/hlo_pass_pipeline.h"
+#include "xla/hlo/transforms/expanders/batchnorm_expander.h"
 #include "xla/hlo/transforms/expanders/cholesky_expander.h"
 #include "xla/hlo/transforms/expanders/convolution_type_canonicalizer.h"
 #include "xla/hlo/transforms/expanders/dynamic_index_splitter.h"
 #include "xla/hlo/transforms/expanders/eigh_expander.h"
 #include "xla/hlo/transforms/expanders/qr_expander.h"
+#include "xla/hlo/transforms/expanders/triangular_solve_expander.h"
+#include "xla/hlo/transforms/layout_assignment.h"
 #include "xla/hlo/transforms/simplifiers/conditional_canonicalizer.h"
+#include "xla/hlo/transforms/topk_rewriter.h"
 #include "xla/layout.h"
 #include "xla/layout_util.h"
 #include "xla/pjrt/interpreter/interpreter_topology_description.h"
@@ -50,16 +54,13 @@ limitations under the License.
 #include "xla/pjrt/proto/compile_options.pb.h"
 #include "xla/pjrt/proto/topology_description.pb.h"
 #include "xla/pjrt/utils.h"
-#include "xla/service/batchnorm_expander.h"
 #include "xla/service/dynamic_dimension_inference.h"
 #include "xla/service/hlo.pb.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/service/hlo_module_util.h"
 #include "xla/service/hlo_verifier.h"
-#include "xla/service/layout_assignment.h"
-#include "xla/service/topk_rewriter.h"
-#include "xla/service/triangular_solve_expander.h"
 #include "xla/shape.h"
+#include "xla/tsl/concurrency/ref_count.h"
 #include "xla/tsl/lib/strings/proto_serialization.h"
 #include "xla/util.h"
 #include "xla/xla.pb.h"
@@ -158,7 +159,7 @@ absl::StatusOr<std::string> InterpreterExecutable::SerializeExecutable() const {
   return serialized_proto;
 }
 
-/*static*/ absl::StatusOr<std::unique_ptr<InterpreterExecutable>>
+/*static*/ absl::StatusOr<tsl::RCReference<InterpreterExecutable>>
 InterpreterExecutable::Deserialize(
     absl::string_view serialized,
     std::optional<InterpreterTopologyDescription> topology,
@@ -205,7 +206,7 @@ InterpreterExecutable::Deserialize(
             return OpDynamismSupport::kOptional;
           }));
 
-  return std::make_unique<InterpreterExecutable>(
+  return tsl::MakeRef<InterpreterExecutable>(
       std::move(hlo_module), std::move(dynamic_dimension_inference),
       std::move(compile_options),
       topology.has_value() ? *std::move(topology)
@@ -245,7 +246,7 @@ absl::StatusOr<Shape> ChooseCompactLayoutForShape(const Shape& shape) {
   return LayoutUtil::GetWithDefaultLayout(shape);
 }
 
-absl::StatusOr<std::unique_ptr<InterpreterExecutable>>
+absl::StatusOr<tsl::RCReference<InterpreterExecutable>>
 CompileInterpreterExecutableInternal(
     const XlaComputation& computation,
     const std::vector<const Shape*>& argument_shapes,
@@ -302,14 +303,14 @@ CompileInterpreterExecutableInternal(
             return OpDynamismSupport::kOptional;
           }));
 
-  return std::make_unique<InterpreterExecutable>(
+  return tsl::MakeRef<InterpreterExecutable>(
       std::move(hlo_module), std::move(dynamic_dimension_inference),
       std::move(options), topology);
 }
 
 }  // namespace
 
-absl::StatusOr<std::unique_ptr<InterpreterExecutable>>
+absl::StatusOr<tsl::RCReference<InterpreterExecutable>>
 CompileInterpreterExecutable(const XlaComputation& computation,
                              CompileOptions options,
                              const InterpreterTopologyDescription& topology) {
@@ -335,7 +336,7 @@ CompileInterpreterExecutable(const XlaComputation& computation,
       topology);
 }
 
-absl::StatusOr<std::unique_ptr<InterpreterExecutable>>
+absl::StatusOr<tsl::RCReference<InterpreterExecutable>>
 CompileInterpreterExecutable(MaybeOwningMlirModule module,
                              CompileOptions options,
                              const InterpreterTopologyDescription& topology) {

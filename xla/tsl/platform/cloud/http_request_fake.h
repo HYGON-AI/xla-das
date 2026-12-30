@@ -131,8 +131,7 @@ class FakeHttpRequest : public CurlHttpRequest {
     EXPECT_EQ(expected_request_, actual_request())
         << "Unexpected HTTP request.";
     if (buffer_) {
-      buffer_->insert(buffer_->begin(), response_.data(),
-                      response_.data() + response_.size());
+      buffer_->insert(buffer_->begin(), response_.begin(), response_.end());
     } else if (direct_result_buffer_ != nullptr) {
       size_t bytes_to_copy =
           std::min<size_t>(direct_result_buffer_size_, response_.size());
@@ -162,7 +161,7 @@ class FakeHttpRequest : public CurlHttpRequest {
     return header != response_headers_.end() ? header->second : "";
   }
 
-  virtual uint64_t GetResponseCode() const override { return response_code_; }
+  uint64_t GetResponseCode() const override { return response_code_; }
 
   void SetTimeouts(uint32_t connection, uint32_t inactivity,
                    uint32_t total) override {
@@ -198,7 +197,7 @@ class FakeHttpRequestFactory : public HttpRequest::Factory {
   FakeHttpRequestFactory(const std::vector<HttpRequest*>* requests)
       : requests_(requests) {}
 
-  ~FakeHttpRequestFactory() {
+  ~FakeHttpRequestFactory() override {
     EXPECT_EQ(current_index_, requests_->size())
         << "Not all expected requests were made.";
   }

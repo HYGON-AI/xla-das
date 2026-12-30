@@ -31,6 +31,7 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "xla/backends/gpu/runtime/buffer_allocations.h"
 #include "xla/backends/gpu/runtime/command.h"
 #include "xla/backends/gpu/runtime/command_buffer_requests.h"
 #include "xla/backends/gpu/runtime/command_state.h"
@@ -39,8 +40,8 @@ limitations under the License.
 #include "xla/runtime/buffer_use.h"
 #include "xla/runtime/execution_graph.h"
 #include "xla/runtime/resource_use.h"
-#include "xla/service/buffer_assignment.h"
-#include "xla/service/gpu/buffer_allocations.h"
+#include "xla/service/buffer_allocation.h"
+#include "xla/service/service_executable_run_options.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/command_buffer.h"
@@ -96,6 +97,41 @@ class FakeCmd : public Command {
   bool requires_update_on_initialize_;
   bool requires_update_on_execute_;
   bool requires_warmup_;
+};
+
+class FakeRecordedCommand final : public se::CommandBuffer::Command {};
+
+class DependencyRecordingCmd final : public Command {
+ public:
+  explicit DependencyRecordingCmd(
+      std::vector<std::vector<const se::CommandBuffer::Command*>>*
+          recorded_dependencies,
+      Command::BufferUses uses = {})
+      : recorded_dependencies_(recorded_dependencies), uses_(std::move(uses)) {}
+
+  absl::StatusOr<const se::CommandBuffer::Command*> Record(
+      const Thunk::ExecuteParams&, const RecordParams&, RecordAction action,
+      se::CommandBuffer*) override {
+    const auto* create = std::get_if<RecordCreate>(&action);
+    if (create == nullptr) {
+      return absl::InternalError("Expected command-buffer create action");
+    }
+    recorded_dependencies_->emplace_back(create->dependencies.begin(),
+                                         create->dependencies.end());
+    return &recorded_command_;
+  }
+
+  const se::CommandBuffer::Command* recorded_command() const {
+    return &recorded_command_;
+  }
+
+  BufferUses buffer_uses() const override { return uses_; }
+
+ private:
+  std::vector<std::vector<const se::CommandBuffer::Command*>>*
+      recorded_dependencies_;
+  Command::BufferUses uses_;
+  FakeRecordedCommand recorded_command_;
 };
 
 // Convenience aliases for synchronization modes.
@@ -182,27 +218,283 @@ TEST(CommandExecutorTest, RequiresWarmupWithCommandBufferRequests) {
   EXPECT_TRUE(executor.requires_warmup(requests));
 }
 
+TEST(CommandExecutorTest, SerializeRecordUsesLinearPredecessorChain) {
+  std::vector<std::vector<const se::CommandBuffer::Command*>>
+      recorded_dependencies;
+  CommandSequence commands;
+  auto first = std::make_unique<DependencyRecordingCmd>(&recorded_dependencies);
+  const se::CommandBuffer::Command* first_recorded = first->recorded_command();
+  commands.Append(std::move(first));
+  auto second =
+      std::make_unique<DependencyRecordingCmd>(&recorded_dependencies);
+  const se::CommandBuffer::Command* second_recorded =
+      second->recorded_command();
+  commands.Append(std::move(second));
+  commands.Emplace<DependencyRecordingCmd>(&recorded_dependencies);
+
+  ASSERT_OK_AND_ASSIGN(
+      CommandExecutor executor,
+      CommandExecutor::Create(std::move(commands), kSerialize));
+  BufferAllocations allocations({}, /*device_ordinal=*/0,
+                                /*memory_allocator=*/nullptr);
+  ServiceExecutableRunOptions run_options;
+  Thunk::ExecuteParams execute_params = Thunk::ExecuteParams::Create(
+      run_options, allocations, /*stream=*/nullptr,
+      /*command_buffer_trace_stream=*/nullptr,
+      /*collective_params=*/nullptr, /*collective_cliques=*/nullptr,
+      /*collective_memory=*/nullptr);
+  CommandStateManager state_manager;
+  Command::RecordParams record_params{state_manager};
+  ::testing::NiceMock<se::MockCommandBuffer> command_buffer;
+  ON_CALL(command_buffer, state())
+      .WillByDefault(::testing::Return(se::CommandBuffer::State::kCreate));
+  ON_CALL(command_buffer, mode())
+      .WillByDefault(::testing::Return(se::CommandBuffer::Mode::kPrimary));
+
+  ASSERT_OK(executor
+                .RecordCreate(execute_params, record_params, &command_buffer,
+                              /*dependencies=*/{})
+                .status());
+  ASSERT_EQ(recorded_dependencies.size(), 3);
+  EXPECT_THAT(recorded_dependencies[0], ::testing::IsEmpty());
+  EXPECT_THAT(recorded_dependencies[1], ::testing::ElementsAre(first_recorded));
+  EXPECT_THAT(recorded_dependencies[2],
+              ::testing::ElementsAre(second_recorded));
+}
+
+TEST(CommandExecutorTest, EmptyExecutorRecordCreateForwardsDependencies) {
+  for (auto mode : {kSerialize, kConcurrent}) {
+    ASSERT_OK_AND_ASSIGN(CommandExecutor executor,
+                         CommandExecutor::Create({}, mode));
+    BufferAllocations allocations({}, /*device_ordinal=*/0,
+                                  /*memory_allocator=*/nullptr);
+    ServiceExecutableRunOptions run_options;
+    Thunk::ExecuteParams execute_params = Thunk::ExecuteParams::Create(
+        run_options, allocations, /*stream=*/nullptr,
+        /*command_buffer_trace_stream=*/nullptr,
+        /*collective_params=*/nullptr, /*collective_cliques=*/nullptr,
+        /*collective_memory=*/nullptr);
+    CommandStateManager state_manager;
+    Command::RecordParams record_params{state_manager};
+    ::testing::NiceMock<se::MockCommandBuffer> command_buffer;
+    ON_CALL(command_buffer, state())
+        .WillByDefault(::testing::Return(se::CommandBuffer::State::kCreate));
+
+    FakeRecordedCommand dep0;
+    FakeRecordedCommand dep1;
+    std::vector<const se::CommandBuffer::Command*> dependencies = {&dep0,
+                                                                   &dep1};
+    ASSERT_OK_AND_ASSIGN(std::vector<const se::CommandBuffer::Command*> sinks,
+                         executor.RecordCreate(execute_params, record_params,
+                                               &command_buffer, dependencies));
+    EXPECT_THAT(sinks, ::testing::ElementsAre(&dep0, &dep1));
+  }
+}
+
+TEST(CommandExecutorTest, NoOpCommandsForwardDependencies) {
+  BufferAllocations allocations({}, /*device_ordinal=*/0,
+                                /*memory_allocator=*/nullptr);
+  ServiceExecutableRunOptions run_options;
+  Thunk::ExecuteParams execute_params = Thunk::ExecuteParams::Create(
+      run_options, allocations, /*stream=*/nullptr,
+      /*command_buffer_trace_stream=*/nullptr,
+      /*collective_params=*/nullptr, /*collective_cliques=*/nullptr,
+      /*collective_memory=*/nullptr);
+  CommandStateManager state_manager;
+  auto make_command_buffer = [] {
+    auto cb = std::make_unique<::testing::NiceMock<se::MockCommandBuffer>>();
+    ON_CALL(*cb, state())
+        .WillByDefault(::testing::Return(se::CommandBuffer::State::kCreate));
+    ON_CALL(*cb, mode())
+        .WillByDefault(::testing::Return(se::CommandBuffer::Mode::kPrimary));
+    return cb;
+  };
+
+  FakeRecordedCommand ext_dep;
+  std::vector<const se::CommandBuffer::Command*> external_deps = {&ext_dep};
+
+  // Source no-op followed by a command that records a real command.
+  {
+    auto command_buffer = make_command_buffer();
+    std::vector<std::vector<const se::CommandBuffer::Command*>>
+        recorded_dependencies;
+    CommandSequence commands;
+    commands.Emplace<FakeCmd>();
+    auto second =
+        std::make_unique<DependencyRecordingCmd>(&recorded_dependencies);
+    const se::CommandBuffer::Command* second_recorded =
+        second->recorded_command();
+    commands.Append(std::move(second));
+
+    ASSERT_OK_AND_ASSIGN(
+        CommandExecutor executor,
+        CommandExecutor::Create(std::move(commands), kSerialize));
+    Command::RecordParams record_params{state_manager};
+    ASSERT_OK_AND_ASSIGN(
+        std::vector<const se::CommandBuffer::Command*> sinks,
+        executor.RecordCreate(execute_params, record_params,
+                              command_buffer.get(), external_deps));
+    ASSERT_EQ(recorded_dependencies.size(), 1);
+    EXPECT_THAT(recorded_dependencies[0], ::testing::ElementsAre(&ext_dep));
+    EXPECT_THAT(sinks, ::testing::ElementsAre(second_recorded));
+  }
+
+  // Single no-op sink forwards external dependencies.
+  {
+    auto command_buffer = make_command_buffer();
+    CommandSequence commands;
+    commands.Emplace<FakeCmd>();
+    ASSERT_OK_AND_ASSIGN(
+        CommandExecutor executor,
+        CommandExecutor::Create(std::move(commands), kSerialize));
+    Command::RecordParams record_params{state_manager};
+    ASSERT_OK_AND_ASSIGN(
+        std::vector<const se::CommandBuffer::Command*> sinks,
+        executor.RecordCreate(execute_params, record_params,
+                              command_buffer.get(), external_deps));
+    EXPECT_THAT(sinks, ::testing::ElementsAre(&ext_dep));
+  }
+
+  // Real command followed by a no-op sink forwards the real command.
+  {
+    auto command_buffer = make_command_buffer();
+    std::vector<std::vector<const se::CommandBuffer::Command*>>
+        recorded_dependencies;
+    CommandSequence commands;
+    auto first =
+        std::make_unique<DependencyRecordingCmd>(&recorded_dependencies);
+    const se::CommandBuffer::Command* first_recorded =
+        first->recorded_command();
+    commands.Append(std::move(first));
+    commands.Emplace<FakeCmd>();
+
+    ASSERT_OK_AND_ASSIGN(
+        CommandExecutor executor,
+        CommandExecutor::Create(std::move(commands), kSerialize));
+    Command::RecordParams record_params{state_manager};
+    ASSERT_OK_AND_ASSIGN(
+        std::vector<const se::CommandBuffer::Command*> sinks,
+        executor.RecordCreate(execute_params, record_params,
+                              command_buffer.get(), external_deps));
+    EXPECT_THAT(sinks, ::testing::ElementsAre(first_recorded));
+  }
+}
+
+TEST(CommandExecutorTest, NoOpCommandsDeduplicateDependencies) {
+  BufferAllocation alloc0(/*index=*/0, /*size=*/1024, /*color=*/0);
+  BufferAllocation alloc1(/*index=*/1, /*size=*/1024, /*color=*/0);
+  Shape shape = ShapeUtil::MakeShape(U8, {100});
+  auto slice0 = BufferAllocation::Slice(&alloc0, 0, 100);
+  auto slice1 = BufferAllocation::Slice(&alloc1, 0, 100);
+
+  BufferAllocations allocations({}, /*device_ordinal=*/0,
+                                /*memory_allocator=*/nullptr);
+  ServiceExecutableRunOptions run_options;
+  Thunk::ExecuteParams execute_params = Thunk::ExecuteParams::Create(
+      run_options, allocations, /*stream=*/nullptr,
+      /*command_buffer_trace_stream=*/nullptr,
+      /*collective_params=*/nullptr, /*collective_cliques=*/nullptr,
+      /*collective_memory=*/nullptr);
+  CommandStateManager state_manager;
+  auto make_command_buffer = [] {
+    auto cb = std::make_unique<::testing::NiceMock<se::MockCommandBuffer>>();
+    ON_CALL(*cb, state())
+        .WillByDefault(::testing::Return(se::CommandBuffer::State::kCreate));
+    ON_CALL(*cb, mode())
+        .WillByDefault(::testing::Return(se::CommandBuffer::Mode::kPrimary));
+    return cb;
+  };
+
+  FakeRecordedCommand ext_dep0;
+  FakeRecordedCommand ext_dep1;
+  std::vector<const se::CommandBuffer::Command*> external_deps = {&ext_dep0,
+                                                                  &ext_dep1};
+
+  // Parallel no-op sinks forwarding the same external dependencies deduplicate
+  // the returned sink list while preserving order.
+  {
+    auto command_buffer = make_command_buffer();
+    CommandSequence commands;
+    commands.Emplace<FakeCmd>(
+        Command::BufferUses{BufferUse::Write(slice0, shape)});
+    commands.Emplace<FakeCmd>(
+        Command::BufferUses{BufferUse::Write(slice1, shape)});
+    ASSERT_OK_AND_ASSIGN(
+        CommandExecutor executor,
+        CommandExecutor::Create(std::move(commands), kConcurrent));
+    Command::RecordParams record_params{state_manager};
+    ASSERT_OK_AND_ASSIGN(
+        std::vector<const se::CommandBuffer::Command*> sinks,
+        executor.RecordCreate(execute_params, record_params,
+                              command_buffer.get(), external_deps));
+    EXPECT_THAT(sinks, ::testing::ElementsAre(&ext_dep0, &ext_dep1));
+  }
+
+  // Parallel no-op predecessors converging on a downstream command deduplicate
+  // the resolved dependency list while preserving order.
+  {
+    auto command_buffer = make_command_buffer();
+    std::vector<std::vector<const se::CommandBuffer::Command*>>
+        recorded_dependencies;
+    CommandSequence commands;
+    commands.Emplace<FakeCmd>(
+        Command::BufferUses{BufferUse::Write(slice0, shape)});
+    commands.Emplace<FakeCmd>(
+        Command::BufferUses{BufferUse::Write(slice1, shape)});
+    auto downstream = std::make_unique<DependencyRecordingCmd>(
+        &recorded_dependencies,
+        Command::BufferUses{BufferUse::Read(slice0, shape),
+                            BufferUse::Read(slice1, shape)});
+    const se::CommandBuffer::Command* downstream_recorded =
+        downstream->recorded_command();
+    commands.Append(std::move(downstream));
+
+    ASSERT_OK_AND_ASSIGN(
+        CommandExecutor executor,
+        CommandExecutor::Create(std::move(commands), kConcurrent));
+    Command::RecordParams record_params{state_manager};
+    ASSERT_OK_AND_ASSIGN(
+        std::vector<const se::CommandBuffer::Command*> sinks,
+        executor.RecordCreate(execute_params, record_params,
+                              command_buffer.get(), external_deps));
+    ASSERT_EQ(recorded_dependencies.size(), 1);
+    EXPECT_THAT(recorded_dependencies[0],
+                ::testing::ElementsAre(&ext_dep0, &ext_dep1));
+    EXPECT_THAT(sinks, ::testing::ElementsAre(downstream_recorded));
+  }
+}
+
 class CommandExecutorUpdateTest : public ::testing::Test {
  protected:
   void ExpectUpdateCount(
       std::optional<std::vector<BufferAllocation::Index>> updated_allocs,
       std::vector<BufferAllocation::Index> persistent_alloc_indices,
       bool is_initialization, bool requires_update_on_initialize,
-      bool requires_update_on_execute, int expected_update_count) {
-    BufferAllocation allocation(/*index=*/0, /*size=*/1024, /*color=*/0);
+      bool requires_update_on_execute, int expected_update_count,
+      std::vector<BufferAllocation::Index> command_alloc_indices = {0}) {
     Shape shape = ShapeUtil::MakeShape(U8, {100});
-    BufferAllocation::Slice slice(&allocation, /*offset=*/0, /*size=*/100);
+    std::vector<BufferAllocation> command_allocations;
+    command_allocations.reserve(command_alloc_indices.size());
+    Command::BufferUses uses;
+    for (BufferAllocation::Index index : command_alloc_indices) {
+      command_allocations.emplace_back(index, /*size=*/1024, /*color=*/0);
+      uses.push_back(BufferUse::Read(
+          BufferAllocation::Slice(&command_allocations.back(), /*offset=*/0,
+                                  /*size=*/100),
+          shape));
+    }
 
     int update_count = 0;
     CommandSequence commands;
-    commands.Emplace<FakeCmd>(
-        Command::BufferUses{BufferUse::Read(slice, shape)}, &update_count,
-        requires_update_on_initialize, requires_update_on_execute);
+    commands.Emplace<FakeCmd>(std::move(uses), &update_count,
+                              requires_update_on_initialize,
+                              requires_update_on_execute);
     ASSERT_OK_AND_ASSIGN(
         CommandExecutor executor,
         CommandExecutor::Create(std::move(commands), kSerialize));
 
-    std::vector<se::DeviceAddressBase> buffers(2);
+    std::vector<se::DeviceAddressBase> buffers(
+        command_alloc_indices.empty() ? 2 : command_alloc_indices.back() + 2);
     BufferAllocations allocations(buffers, /*device_ordinal=*/0,
                                   /*memory_allocator=*/nullptr);
     TestThunkParams thunk_params;
@@ -282,6 +574,39 @@ TEST_F(CommandExecutorUpdateTest, UpdatedAllocationIntersectionControlsUpdate) {
                     /*requires_update_on_initialize=*/false,
                     /*requires_update_on_execute=*/false,
                     /*expected_update_count=*/0);
+}
+
+TEST_F(CommandExecutorUpdateTest,
+       MultipleAllocationIntersectionControlsUpdate) {
+  using Index = BufferAllocation::Index;
+  const std::vector<std::pair<std::vector<Index>, int>> cases = {
+      {{1, 3, 5, 7, 9}, 0},  // Interleaved, disjoint lists.
+      {{0}, 1},              // First referenced allocation.
+      {{4}, 1},              // Middle referenced allocation.
+      {{8}, 1},              // Last referenced allocation.
+      {{0, 2, 4, 6, 8}, 1},  // Multiple shared allocations.
+      {{1, 8, 9}, 1},        // Shared allocation after a nonmatch.
+      {{8, 8, 9}, 1},        // Duplicate updated allocation indices.
+  };
+  int case_index = 0;
+  for (const auto& [updated_allocs, expected_count] : cases) {
+    SCOPED_TRACE(case_index++);
+    ExpectUpdateCount(updated_allocs, /*persistent_alloc_indices=*/{9},
+                      /*is_initialization=*/false,
+                      /*requires_update_on_initialize=*/false,
+                      /*requires_update_on_execute=*/false, expected_count,
+                      /*command_alloc_indices=*/{0, 2, 4, 6, 8});
+  }
+}
+
+TEST_F(CommandExecutorUpdateTest, NoBufferUsesSkipRegularCommand) {
+  ExpectUpdateCount(/*updated_allocs=*/std::vector<BufferAllocation::Index>{0},
+                    /*persistent_alloc_indices=*/{1},
+                    /*is_initialization=*/false,
+                    /*requires_update_on_initialize=*/false,
+                    /*requires_update_on_execute=*/false,
+                    /*expected_update_count=*/0,
+                    /*command_alloc_indices=*/{});
 }
 
 TEST_F(CommandExecutorUpdateTest,

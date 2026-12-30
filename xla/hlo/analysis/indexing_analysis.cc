@@ -55,7 +55,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
-#include "xla/hlo/transforms/simplifiers/gather_simplifier.h"
+#include "xla/hlo/utils/hlo_invariants.h"
 #include "xla/hlo/utils/hlo_traversal.h"
 #include "xla/layout.h"
 #include "xla/permutation_util.h"
@@ -101,10 +101,6 @@ struct HLORTVar {
 bool operator==(const HLORTVar& lhs, const HLORTVar& rhs) {
   return lhs.feasible_values == rhs.feasible_values && lhs.hlo == rhs.hlo &&
          lhs.map == rhs.map;
-}
-
-inline bool operator!=(const HLORTVar& lhs, const HLORTVar& rhs) {
-  return !(lhs == rhs);
 }
 
 std::optional<int64_t> GetIntOrSplatIntValue(mlir::Attribute attr) {
@@ -533,7 +529,7 @@ HloInstructionIndexing ComputeOutputToInputDynamicUpdateSliceOpIndexing(
 
 HloInstructionIndexing ComputeOutputToInputGatherOpIndexing(
     const HloGatherInstruction* gather, MLIRContext* mlir_context) {
-  CHECK(GatherSimplifier::IsSimplifiedGather(gather))
+  CHECK(IsSimplifiedGather(gather))
       << "Non-simplified HLO Gather is not supported.";
   const Shape& operand_shape = gather->operand(0)->shape();
   const Shape& indices_shape = gather->operand(1)->shape();
@@ -1906,10 +1902,6 @@ void OperandIndexing::VerifyOrDie() const {
 
 bool operator==(const OperandIndexing& lhs, const OperandIndexing& rhs) {
   return lhs.map_ == rhs.map_ && absl::c_equal(lhs.rt_vars_, rhs.rt_vars_);
-}
-
-bool operator==(const RuntimeVarIndexing& lhs, const RuntimeVarIndexing& rhs) {
-  return lhs.map == rhs.map && lhs.instruction_ref == rhs.instruction_ref;
 }
 
 OperandIndexing ComposeOperandIndexing(const OperandIndexing& first,

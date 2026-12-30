@@ -89,6 +89,16 @@ TEST(DebugOptions, CommandBufferUpdateModeDefaultsToAlwaysUpdate) {
       DebugOptions::ALWAYS_UPDATE);
 }
 
+TEST(DebugOptions, CommandBufferKeepCollectivesOutOfOutputsIsUnsetByDefault) {
+  // Unset lets the GPU compiler enable it only with collective command buffers
+  // and the SKIP_TEMP or SKIP_PROFILED update mode.
+  DebugOptions options = DefaultDebugOptionsIgnoringFlags();
+  EXPECT_FALSE(
+      options.has_xla_gpu_command_buffer_keep_collectives_out_of_outputs());
+  EXPECT_FALSE(
+      options.xla_gpu_command_buffer_keep_collectives_out_of_outputs());
+}
+
 TEST(DebugOptions,
      SchedulerMemoryFencingDefaultsToAutomaticWithOneSlackWindow) {
   EXPECT_EQ(
@@ -118,6 +128,67 @@ TEST(DebugOptions, CommandBufferUpdateModesParseFromFlags) {
 
     EXPECT_EQ(options.xla_gpu_command_buffer_update_mode(), expected);
   }
+}
+
+TEST(DebugOptions, TempBufferModeDefaultsToIsolateTempsFromNonDonatedOutputs) {
+  EXPECT_EQ(DefaultDebugOptionsIgnoringFlags()
+                .xla_gpu_experimental_temp_buffer_mode(),
+            DebugOptions::ISOLATE_TEMPS_FROM_NON_DONATED_OUTPUTS);
+}
+
+struct TempBufferModeFlagTestParam {
+  std::string name;
+  std::string flag_value;
+  DebugOptions::TempBufferMode expected;
+};
+
+class TempBufferModeFlagTest
+    : public ::testing::TestWithParam<TempBufferModeFlagTestParam> {};
+
+TEST_P(TempBufferModeFlagTest, ParsesFromFlags) {
+  int* pargc;
+  std::vector<char*>* pargv;
+  ResetFlagsFromEnvForTesting("XLA_FLAGS", &pargc, &pargv);
+  std::string flag =
+      "--xla_gpu_experimental_temp_buffer_mode=" + GetParam().flag_value;
+  tsl::setenv("XLA_FLAGS", flag.c_str(), 1);
+
+  DebugOptions proto_options;
+  DebugOptions options = GetDebugOptionsFromProtoAndFlags(&proto_options);
+
+  EXPECT_EQ(options.xla_gpu_experimental_temp_buffer_mode(),
+            GetParam().expected);
+  tsl::unsetenv("XLA_FLAGS");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    DebugOptions, TempBufferModeFlagTest,
+    ::testing::Values(
+        TempBufferModeFlagTestParam{"TempsMayShareOutputs",
+                                    "TEMPS_MAY_SHARE_OUTPUTS",
+                                    DebugOptions::TEMPS_MAY_SHARE_OUTPUTS},
+        TempBufferModeFlagTestParam{
+            "IsolateTempsFromAllOutputs", "ISOLATE_TEMPS_FROM_ALL_OUTPUTS",
+            DebugOptions::ISOLATE_TEMPS_FROM_ALL_OUTPUTS},
+        TempBufferModeFlagTestParam{
+            "IsolateTempsFromNonDonatedOutputs",
+            "ISOLATE_TEMPS_FROM_NON_DONATED_OUTPUTS",
+            DebugOptions::ISOLATE_TEMPS_FROM_NON_DONATED_OUTPUTS},
+        TempBufferModeFlagTestParam{
+            "IsolateTempsFromNonDonatedOutputsLowercase",
+            "isolate_temps_from_non_donated_outputs",
+            DebugOptions::ISOLATE_TEMPS_FROM_NON_DONATED_OUTPUTS}),
+    [](const ::testing::TestParamInfo<TempBufferModeFlagTestParam>& info) {
+      return info.param.name;
+    });
+
+TEST(DebugOptions, TempBufferModeUnspecifiedRejectedByFlags) {
+  DebugOptions opts = DefaultDebugOptionsIgnoringFlags();
+  std::vector<tsl::Flag> flags;
+  MakeDebugOptionsFlags(&flags, &opts);
+  std::vector<std::string> args = {
+      "--xla_gpu_experimental_temp_buffer_mode=TEMP_BUFFER_MODE_UNSPECIFIED"};
+  EXPECT_FALSE(tsl::Flags::Parse(args, flags));
 }
 
 TEST(DebugOptions, RemovedCommandBufferUpdateModesRejectedByTextProto) {
@@ -178,33 +249,32 @@ TEST(DebugOptions, EnableNcclSymmetricBuffersForCollectives) {
               1);
 
   DebugOptions options = GetDebugOptionsFromProtoAndFlags(&empty_options);
-  ASSERT_EQ(options.xla_enable_nccl_symmetric_buffers_for_collectives_size(),
-            4);
+  ASSERT_EQ(options.xla_gpu_use_symmetric_memory_for_collectives_size(), 4);
 
   {
     const auto& filter =
-        options.xla_enable_nccl_symmetric_buffers_for_collectives(0);
+        options.xla_gpu_use_symmetric_memory_for_collectives(0);
     EXPECT_EQ(filter.collective(), DebugOptions::ALLREDUCE);
     EXPECT_EQ(filter.max_size_bytes(), 1024);
     EXPECT_EQ(filter.op_type(), xla::F32);
   }
   {
     const auto& filter =
-        options.xla_enable_nccl_symmetric_buffers_for_collectives(1);
+        options.xla_gpu_use_symmetric_memory_for_collectives(1);
     EXPECT_EQ(filter.collective(), DebugOptions::ALLGATHER);
     EXPECT_EQ(filter.max_size_bytes(), 2048);
     EXPECT_EQ(filter.op_type(), xla::S32);
   }
   {
     const auto& filter =
-        options.xla_enable_nccl_symmetric_buffers_for_collectives(2);
+        options.xla_gpu_use_symmetric_memory_for_collectives(2);
     EXPECT_EQ(filter.collective(), DebugOptions::REDUCESCATTER);
     EXPECT_FALSE(filter.has_max_size_bytes());
     EXPECT_FALSE(filter.has_op_type());
   }
   {
     const auto& filter =
-        options.xla_enable_nccl_symmetric_buffers_for_collectives(3);
+        options.xla_gpu_use_symmetric_memory_for_collectives(3);
     EXPECT_EQ(filter.collective(), DebugOptions::ALLCOLLECTIVES);
     EXPECT_FALSE(filter.has_max_size_bytes());
     EXPECT_FALSE(filter.has_op_type());
@@ -345,6 +415,17 @@ TEST(DebugOptions, CollectiveKernelsFlagIncrementalRemove) {
   }
   EXPECT_THAT(opts.xla_gpu_experimental_use_collective_kernels(),
               ElementsAre(DebugOptions::COLLECTIVE_KERNEL_ALL_GATHER));
+}
+
+TEST(DebugOptions, CollectivePeerOpRewritesFlagDefaultAndParsing) {
+  DebugOptions opts = DefaultDebugOptionsIgnoringFlags();
+  EXPECT_FALSE(opts.xla_gpu_experimental_collective_peer_op_rewrites());
+  std::vector<tsl::Flag> flags;
+  MakeDebugOptionsFlags(&flags, &opts);
+  std::vector<std::string> flag_args = {
+      "--xla_gpu_experimental_collective_peer_op_rewrites=true"};
+  EXPECT_TRUE(tsl::Flags::Parse(flag_args, flags));
+  EXPECT_TRUE(opts.xla_gpu_experimental_collective_peer_op_rewrites());
 }
 
 TEST(DebugOptions, CollectiveKernelsFlagNoDuplicates) {
@@ -587,9 +668,188 @@ TEST(DebugOptions, ResetFlagValuesPreservesCudaDataDirFromEnv) {
   ResetFlagValues();
   ParseDebugOptionFlagsFromEnv(/*reset_envvar=*/true);
 }
-
 TEST(DebugOptions, XlaCpuMaxIsaDefaultIsEmpty) {
   EXPECT_EQ(DefaultDebugOptionsIgnoringFlags().xla_cpu_max_isa(), "");
+}
+
+TEST(DebugOptions, ExecutionWarnStuckTimeoutFlagsParsing) {
+  DebugOptions opts = DefaultDebugOptionsIgnoringFlags();
+  EXPECT_EQ(opts.xla_gpu_execution_warn_stuck_timeout(), "");
+  EXPECT_EQ(opts.xla_gpu_device_execution_warn_stuck_timeout(), "");
+
+  std::vector<tsl::Flag> flags;
+  MakeDebugOptionsFlags(&flags, &opts);
+  std::vector<std::string> flag_args = {
+      "--xla_gpu_execution_warn_stuck_timeout=15s",
+      "--xla_gpu_device_execution_warn_stuck_timeout=30s"};
+  EXPECT_TRUE(tsl::Flags::Parse(flag_args, flags));
+  EXPECT_EQ(opts.xla_gpu_execution_warn_stuck_timeout(), "15s");
+  EXPECT_EQ(opts.xla_gpu_device_execution_warn_stuck_timeout(), "30s");
+
+  std::vector<std::string> inf_args = {
+      "--xla_gpu_execution_warn_stuck_timeout=inf",
+      "--xla_gpu_device_execution_warn_stuck_timeout=inf"};
+  EXPECT_TRUE(tsl::Flags::Parse(inf_args, flags));
+  EXPECT_EQ(opts.xla_gpu_execution_warn_stuck_timeout(), "inf");
+  EXPECT_EQ(opts.xla_gpu_device_execution_warn_stuck_timeout(), "inf");
+
+  std::vector<std::string> empty_args = {
+      "--xla_gpu_execution_warn_stuck_timeout=",
+      "--xla_gpu_device_execution_warn_stuck_timeout="};
+  EXPECT_TRUE(tsl::Flags::Parse(empty_args, flags));
+  EXPECT_EQ(opts.xla_gpu_execution_warn_stuck_timeout(), "");
+  EXPECT_EQ(opts.xla_gpu_device_execution_warn_stuck_timeout(), "");
+
+  std::vector<std::string> zero_args = {
+      "--xla_gpu_execution_warn_stuck_timeout=0s",
+      "--xla_gpu_device_execution_warn_stuck_timeout=0s"};
+  EXPECT_TRUE(tsl::Flags::Parse(zero_args, flags));
+  EXPECT_EQ(opts.xla_gpu_execution_warn_stuck_timeout(), "0s");
+  EXPECT_EQ(opts.xla_gpu_device_execution_warn_stuck_timeout(), "0s");
+
+  for (const std::string& invalid : {"not_a_duration", "-5s", "-inf"}) {
+    std::vector<std::string> invalid_warn_args = {
+        "--xla_gpu_device_execution_warn_stuck_timeout=" + invalid};
+    EXPECT_FALSE(tsl::Flags::Parse(invalid_warn_args, flags)) << invalid;
+    std::vector<std::string> invalid_terminate_args = {
+        "--xla_gpu_execution_terminate_timeout=" + invalid};
+    EXPECT_FALSE(tsl::Flags::Parse(invalid_terminate_args, flags)) << invalid;
+  }
+}
+
+TEST(DebugOptions, DefaultToAlgDotBf16ExplicitlySetIndicator) {
+  int* pargc;
+  std::vector<char*>* pargv;
+  ResetFlagsFromEnvForTesting("XLA_FLAGS", &pargc, &pargv);
+  tsl::unsetenv("XLA_FLAGS");
+
+  DebugOptions default_opts = DefaultDebugOptionsIgnoringFlags();
+  EXPECT_FALSE(default_opts.xla_gpu_default_to_alg_dot_bf16_bf16_f32());
+  EXPECT_FALSE(default_opts.has_xla_gpu_unsupported_explicit_bf16_default());
+  EXPECT_FALSE(default_opts.xla_gpu_unsupported_explicit_bf16_default());
+
+  {
+    ResetFlagsFromEnvForTesting("XLA_FLAGS", &pargc, &pargv);
+    tsl::setenv("XLA_FLAGS", "--xla_gpu_default_to_alg_dot_bf16_bf16_f32=true",
+                1);
+    DebugOptions proto_opts = DefaultDebugOptionsIgnoringFlags();
+    DebugOptions opts = GetDebugOptionsFromProtoAndFlags(&proto_opts);
+    EXPECT_TRUE(opts.xla_gpu_default_to_alg_dot_bf16_bf16_f32());
+    EXPECT_TRUE(opts.has_xla_gpu_unsupported_explicit_bf16_default());
+    EXPECT_TRUE(opts.xla_gpu_unsupported_explicit_bf16_default());
+  }
+
+  {
+    ResetFlagsFromEnvForTesting("XLA_FLAGS", &pargc, &pargv);
+    tsl::setenv("XLA_FLAGS", "--xla_gpu_default_to_alg_dot_bf16_bf16_f32=false",
+                1);
+    DebugOptions proto_opts = DefaultDebugOptionsIgnoringFlags();
+    DebugOptions opts = GetDebugOptionsFromProtoAndFlags(&proto_opts);
+    EXPECT_FALSE(opts.xla_gpu_default_to_alg_dot_bf16_bf16_f32());
+    EXPECT_TRUE(opts.has_xla_gpu_unsupported_explicit_bf16_default());
+    EXPECT_TRUE(opts.xla_gpu_unsupported_explicit_bf16_default());
+  }
+
+  tsl::unsetenv("XLA_FLAGS");
+  ResetFlagsFromEnvForTesting("XLA_FLAGS", &pargc, &pargv);
+}
+
+TEST(DebugOptions, ApplyLoadTimeDebugOptionsOverrides) {
+  DebugOptions target = DefaultDebugOptionsIgnoringFlags();
+  target.set_xla_llvm_enable_alias_scope_metadata(false);
+  target.set_xla_dump_to("/compile/dump");
+  target.set_xla_gpu_experimental_nccl_window_symmetric(false);
+  target.set_xla_gpu_experimental_explicit_launch_ordering(false);
+  target.set_xla_gpu_execution_warn_stuck_timeout("45s");
+  target.set_xla_gpu_execution_terminate_timeout("123s");
+  target.set_xla_gpu_device_execution_warn_stuck_timeout("90s");
+  target.set_xla_gpu_device_execution_terminate_timeout("456s");
+  target.set_xla_gpu_execution_progress_tracking(7);
+  target.set_xla_gpu_executable_warn_stuck_timeout_seconds(99);
+  target.set_xla_gpu_executable_terminate_timeout_seconds(199);
+
+  // Bare DebugOptions leaves every target field untouched.
+  ApplyLoadTimeDebugOptionsOverrides(DebugOptions(), target);
+  EXPECT_FALSE(target.xla_llvm_enable_alias_scope_metadata());
+  EXPECT_EQ(target.xla_dump_to(), "/compile/dump");
+  EXPECT_FALSE(target.xla_gpu_experimental_nccl_window_symmetric());
+  EXPECT_FALSE(target.xla_gpu_experimental_explicit_launch_ordering());
+  EXPECT_EQ(target.xla_gpu_execution_warn_stuck_timeout(), "45s");
+  EXPECT_EQ(target.xla_gpu_execution_terminate_timeout(), "123s");
+  EXPECT_EQ(target.xla_gpu_device_execution_warn_stuck_timeout(), "90s");
+  EXPECT_EQ(target.xla_gpu_device_execution_terminate_timeout(), "456s");
+  EXPECT_EQ(target.xla_gpu_execution_progress_tracking(), 7);
+  EXPECT_EQ(target.xla_gpu_executable_warn_stuck_timeout_seconds(), 99);
+  EXPECT_EQ(target.xla_gpu_executable_terminate_timeout_seconds(), 199);
+
+  // Explicit values overwrite all 10 load-time fields without touching others.
+  DebugOptions load_time;
+  load_time.set_xla_llvm_enable_alias_scope_metadata(true);
+  load_time.set_xla_dump_to("/serve/dump");
+  load_time.set_xla_gpu_experimental_nccl_window_symmetric(true);
+  load_time.set_xla_gpu_experimental_explicit_launch_ordering(true);
+  load_time.set_xla_gpu_execution_warn_stuck_timeout("150s");
+  load_time.set_xla_gpu_execution_terminate_timeout("300s");
+  load_time.set_xla_gpu_device_execution_warn_stuck_timeout("450s");
+  load_time.set_xla_gpu_device_execution_terminate_timeout("600s");
+  load_time.set_xla_gpu_execution_progress_tracking(5);
+  load_time.set_xla_gpu_executable_warn_stuck_timeout_seconds(15);
+  load_time.set_xla_gpu_executable_terminate_timeout_seconds(45);
+  ApplyLoadTimeDebugOptionsOverrides(load_time, target);
+
+  EXPECT_FALSE(target.xla_llvm_enable_alias_scope_metadata());
+  EXPECT_EQ(target.xla_dump_to(), "/serve/dump");
+  EXPECT_TRUE(target.xla_gpu_experimental_nccl_window_symmetric());
+  EXPECT_TRUE(target.xla_gpu_experimental_explicit_launch_ordering());
+  EXPECT_EQ(target.xla_gpu_execution_warn_stuck_timeout(), "150s");
+  EXPECT_EQ(target.xla_gpu_execution_terminate_timeout(), "300s");
+  EXPECT_EQ(target.xla_gpu_device_execution_warn_stuck_timeout(), "450s");
+  EXPECT_EQ(target.xla_gpu_device_execution_terminate_timeout(), "600s");
+  EXPECT_EQ(target.xla_gpu_execution_progress_tracking(), 5);
+  EXPECT_EQ(target.xla_gpu_executable_warn_stuck_timeout_seconds(), 15);
+  EXPECT_EQ(target.xla_gpu_executable_terminate_timeout_seconds(), 45);
+
+  // Sticky-enable flags are copied only when true (explicit `false` does not
+  // clear `true`).
+  DebugOptions disable_sticky;
+  disable_sticky.set_xla_gpu_experimental_nccl_window_symmetric(false);
+  disable_sticky.set_xla_gpu_experimental_explicit_launch_ordering(false);
+  ApplyLoadTimeDebugOptionsOverrides(disable_sticky, target);
+  EXPECT_TRUE(target.xla_gpu_experimental_nccl_window_symmetric());
+  EXPECT_TRUE(target.xla_gpu_experimental_explicit_launch_ordering());
+
+  // DefaultDebugOptionsIgnoringFlags() populates the 7 timeout/progress fields
+  // (replacing target values with defaults) while leaving `xla_dump_to` unset
+  // and sticky-enable flags unchanged when false.
+  const DebugOptions defaults = DefaultDebugOptionsIgnoringFlags();
+  ApplyLoadTimeDebugOptionsOverrides(defaults, target);
+  EXPECT_EQ(target.xla_dump_to(), "/serve/dump");
+  EXPECT_TRUE(target.xla_gpu_experimental_nccl_window_symmetric());
+  EXPECT_TRUE(target.xla_gpu_experimental_explicit_launch_ordering());
+  EXPECT_EQ(target.xla_gpu_execution_warn_stuck_timeout(),
+            defaults.xla_gpu_execution_warn_stuck_timeout());
+  EXPECT_EQ(target.xla_gpu_execution_terminate_timeout(),
+            defaults.xla_gpu_execution_terminate_timeout());
+  EXPECT_EQ(target.xla_gpu_device_execution_warn_stuck_timeout(),
+            defaults.xla_gpu_device_execution_warn_stuck_timeout());
+  EXPECT_EQ(target.xla_gpu_device_execution_terminate_timeout(),
+            defaults.xla_gpu_device_execution_terminate_timeout());
+  EXPECT_EQ(target.xla_gpu_execution_progress_tracking(),
+            defaults.xla_gpu_execution_progress_tracking());
+  EXPECT_EQ(target.xla_gpu_executable_warn_stuck_timeout_seconds(),
+            defaults.xla_gpu_executable_warn_stuck_timeout_seconds());
+  EXPECT_EQ(target.xla_gpu_executable_terminate_timeout_seconds(),
+            defaults.xla_gpu_executable_terminate_timeout_seconds());
+
+  // When target leaves `xla_gpu_experimental_nccl_window_symmetric` unset,
+  // defaults keep it unset while an explicit `false` at load time sets it.
+  DebugOptions unset_target = DefaultDebugOptionsIgnoringFlags();
+  EXPECT_FALSE(unset_target.has_xla_gpu_experimental_nccl_window_symmetric());
+  ApplyLoadTimeDebugOptionsOverrides(defaults, unset_target);
+  EXPECT_FALSE(unset_target.has_xla_gpu_experimental_nccl_window_symmetric());
+  ApplyLoadTimeDebugOptionsOverrides(disable_sticky, unset_target);
+  EXPECT_TRUE(unset_target.has_xla_gpu_experimental_nccl_window_symmetric());
+  EXPECT_FALSE(unset_target.xla_gpu_experimental_nccl_window_symmetric());
 }
 }  // namespace
 }  // namespace xla

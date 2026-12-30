@@ -13,8 +13,8 @@
 # limitations under the License.
 # ==============================================================================
 
+load("@xla//third_party/rules_python/python:py_library.bzl", "py_library")
 load("@xla//third_party/rules_python/python:py_test.bzl", "py_test")
-load("//xla:pytype.bzl", "pytype_strict_library")
 load("//xla/tsl:tsl.default.bzl", "tsl_pybind_extension")
 load("//xla/tsl/platform:rules_cc.bzl", "cc_library")
 
@@ -56,6 +56,8 @@ tsl_pybind_extension(
     deps = [
         ":kernel_runner",
         # placeholder for index annotation deps  # buildcleaner: keep
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
@@ -83,13 +85,14 @@ tsl_pybind_extension(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "testlib",
     testonly = 1,
     srcs = [
         "__init__.py",
         "utilities.py",
     ],
+    type_checking = True,
     deps = [
         ":_extension",
         "//third_party/py/numpy",
@@ -106,6 +109,7 @@ py_test(
     tags = [
         "no_oss",
     ],
+    type_checking = False,
     deps = [
         ":_extension",  # buildcleaner: keep
         ":testlib",

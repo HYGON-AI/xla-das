@@ -19,7 +19,6 @@ limitations under the License.
 
 #include "xla/debug_options_flags.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -53,7 +52,7 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "google/protobuf/descriptor.h"
 #include "google/protobuf/text_format.h"
-#include "xla/backends/autotuner/backends.pb.h"
+#include "xla/core/autotuner/backends.pb.h"
 #include "xla/debug_options_parsers.h"
 #include "xla/hlo/pass/hlo_pass_filter.h"
 #include "xla/parse_flags_from_env.h"
@@ -226,6 +225,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_autotune_max_solutions(0);
   opts.set_xla_gpu_blas_max_algorithms(0);
   opts.set_xla_gpu_fusion_autotune_top_k_configs(1);
+  opts.set_xla_cpu_all_gather_combine_threshold_bytes(0);
   opts.set_xla_cpu_multi_thread_eigen(true);
   opts.set_xla_enable_hlo_modules_upload(true);
   opts.set_xla_gpu_cuda_data_dir("./cuda_sdk_lib");
@@ -272,7 +272,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
       DebugOptions::LIBRARY_FUSION_TYPE_REDUCE);
 
   opts.set_xla_cpu_parallel_codegen_split_count(32);
-  opts.set_xla_cpu_copy_insertion_use_region_analysis(false);
+  opts.set_xla_cpu_aot_emit_shared_object(false);
   opts.set_xla_cpu_scheduler_type(DebugOptions::CPU_SCHEDULER_TYPE_DEFAULT);
   opts.set_xla_cpu_prefer_vector_width(256);
   opts.set_xla_cpu_max_isa("");
@@ -311,9 +311,12 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.add_xla_gpu_unsupported_use_cross_host_one_shot_kernel(
       DebugOptions::ALLCOLLECTIVES);
   opts.set_xla_gpu_graph_min_graph_size(5);
+  opts.set_xla_gpu_graph_max_graph_size(0);
   opts.set_xla_gpu_command_buffer_scheduling_mode(DebugOptions::LHS);
   opts.set_xla_gpu_command_buffer_unroll_loops(false);
-  opts.set_xla_gpu_command_buffer_keep_collectives_out_of_outputs(false);
+  // `xla_gpu_command_buffer_keep_collectives_out_of_outputs` is left unset on
+  // purpose: unset means automatic (see the flag description), and an explicit
+  // value always takes priority.
   opts.set_xla_cmd_buffer_trace_cache_size(16);
 
   // Despite the name, fast min/max on GPUs does not seem to be any faster, and
@@ -363,7 +366,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_enable_allocator_spatial_partitioning(true);
   opts.set_xla_gpu_memory_fraction_policy("");
   opts.set_xla_gpu_experimental_enable_nccl_symmetric_buffers(false);
-  opts.set_xla_gpu_experimental_nccl_window_symmetric(false);
+  opts.set_xla_gpu_experimental_cache_nccl_window_in_communicator(true);
   opts.set_xla_gpu_experimental_vmm_disabled(false);
   opts.set_xla_gpu_experimental_emit_collective_reduce(false);
   opts.set_xla_gpu_enable_nccl_comm_splitting(true);
@@ -371,6 +374,8 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
 
   opts.set_xla_gpu_temp_buffer_use_separate_color(false);
   opts.set_xla_gpu_temp_buffer_use_collective_color(true);
+  opts.set_xla_gpu_experimental_temp_buffer_mode(
+      DebugOptions::ISOLATE_TEMPS_FROM_NON_DONATED_OUTPUTS);
   opts.set_xla_gpu_require_exclusive_lock(false);
 
   opts.set_xla_gpu_redzone_padding_bytes(8 * 1024 * 1024);
@@ -405,6 +410,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
       DebugOptions::PIPELINE_PARALLELISM_OPT_LEVEL_DISABLE);
 
   opts.set_xla_gpu_experimental_collective_cse_distance_threshold(0);
+  opts.set_xla_gpu_experimental_collective_peer_op_rewrites(false);
 
   opts.set_xla_gpu_experimental_enable_subchannel_dequantisation_fusion(false);
   opts.set_xla_partitioning_algorithm(
@@ -415,9 +421,9 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_experimental_enable_same_shape_multi_output_fusion(false);
   opts.set_xla_gpu_enable_cudnn_int8x32_convolution_reordering(true);
   opts.set_xla_gpu_triton_gemm_any(true);
-  opts.set_xla_gpu_experimental_gemm_fusion_v2(true);
   opts.set_xla_gpu_verify_triton_fusion_numerics(false);
   opts.set_xla_gpu_experimental_cost_model_gemm_tiling_default(false);
+  opts.set_xla_gpu_experimental_triton_ragged_dot(false);
 
   // Moving reduce-scatter out of while loops can increase memory footprint, so
   // turning it off by default.
@@ -432,7 +438,6 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_auto_spmd_partitioning_memory_budget_gb(0);
   opts.set_xla_gpu_auto_spmd_partitioning_memory_budget_ratio(1.1);
 
-  opts.set_xla_gpu_copy_insertion_use_region_analysis(false);
   opts.set_xla_gpu_collect_cost_model_stats(false);
   opts.set_xla_gpu_cublas_fallback(true);
   opts.set_xla_gpu_cudnn_gemm_fusion_level(0);
@@ -447,6 +452,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_topology_filename("");
   opts.set_xla_gpu_enable_cub_radix_sort(true);
   opts.set_xla_gpu_enable_cudnn_layer_norm(false);
+  opts.set_xla_gpu_enable_miopen_fused_convs(true);
   opts.set_xla_gpu_threshold_for_windowed_einsum_mib(100000);
   opts.set_xla_gpu_operand_bytes_threshold_for_windowed_einsum(-1);
 
@@ -528,6 +534,8 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_executable_warn_stuck_timeout_seconds(10);
   opts.set_xla_gpu_execution_terminate_timeout("inf");
   opts.set_xla_gpu_device_execution_terminate_timeout("inf");
+  opts.set_xla_gpu_execution_warn_stuck_timeout("");
+  opts.set_xla_gpu_device_execution_warn_stuck_timeout("");
   opts.set_xla_gpu_execution_progress_tracking(0);
 
   opts.set_xla_gpu_first_collective_call_warn_stuck_timeout_seconds(20);
@@ -537,7 +545,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_experimental_matmul_perf_table_path("");
   // TODO(b/366475196): Create XLA GPU without cuDNN, cuBLAS.
   opts.set_xla_gpu_experimental_disable_binary_libraries(false);
-  opts.set_xla_gpu_experimental_enable_conv_fusion(false);
+  opts.set_xla_gpu_experimental_enable_conv_fusion(true);
   opts.set_xla_gpu_dot_merger_threshold_mb(64);
   opts.set_xla_enable_fast_math(false);
   opts.set_xla_gpu_experimental_parallel_collective_overlap_limit(1);
@@ -591,7 +599,8 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_allow_ragged_all_to_all_nccl_send_recv_fallback(false);
   opts.set_xla_gpu_experimental_use_ragged_dot_grouped_gemm(true);
   opts.set_xla_gpu_native_emitter_tune_unroll_factor_for_loops(false);
-  opts.set_xla_gpu_experimental_use_ragged_dot_fusion(false);
+  opts.set_xla_gpu_experimental_explicit_launch_ordering(false);
+  opts.set_xla_gpu_experimental_use_ragged_dot_fusion(true);
 
 #if defined(ABSL_HAVE_ADDRESS_SANITIZER) ||   \
     defined(ABSL_HAVE_HWADDRESS_SANITIZER) || \
@@ -620,8 +629,12 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_enable_persistent_symmetric_memory(false);
   opts.set_xla_gpu_experimental_enable_raft_for_stable_topk(true);
   opts.set_xla_gpu_experimental_enable_tensor_ir(false);
-  opts.set_xla_gpu_experimental_enable_triton_scan(true);
-  opts.set_xla_gpu_experimental_multi_phase_fusion(false);
+  opts.set_xla_gpu_experimental_enable_reduction_dimension_tiling(true);
+  opts.set_xla_gpu_experimental_dot_reduce_scatter_rewrite(false);
+  opts.set_xla_gpu_experimental_multi_phase_fusion(true);
+  opts.set_xla_gpu_enable_nontemporal_hints(false);
+  opts.set_xla_gpu_disable_layout_normalization(false);
+  opts.set_xla_gpu_experimental_while_loop_sink_broadcast_constants(false);
   opts.set_xla_gpu_async_copy_min_bytes(-1);
 
   // Disable float checks.
@@ -638,8 +651,6 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_enable_pdl_launch(true);
   opts.set_xla_gpu_command_buffer_update_mode(DebugOptions::ALWAYS_UPDATE);
 
-  opts.set_xla_gpu_deviceless_cub_mode(
-      DebugOptions::DEVICELESS_CUB_WITH_FALLBACK);
   opts.set_xla_gpu_cudnn_deviceless_compilation_mode(
       DebugOptions::CUDNN_DEVICELESS_COMPILATION_DISABLED);
   opts.set_xla_gpu_experimental_deterministic_ops_triton(
@@ -759,12 +770,15 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         };
       };
 
-  // Custom setter that checks that argument is a valid `absl::Duration`.
+  // Custom setter that checks that argument is a valid non-negative
+  // `absl::Duration` (or empty).
   auto duration_setter_for =
       [debug_options](
           void (DebugOptions::*member_setter)(const std::string& value)) {
         return [debug_options, member_setter](const std::string& value) {
-          if (absl::Duration duration; !absl::ParseDuration(value, &duration)) {
+          if (absl::Duration duration;
+              !value.empty() && (!absl::ParseDuration(value, &duration) ||
+                                 duration < absl::ZeroDuration())) {
             return false;
           }
           (debug_options->*member_setter)(value);
@@ -780,17 +794,6 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
           return false;
         }
         debug_options->set_xla_gpu_shape_checks(shape_checks);
-        return true;
-      };
-
-  // Custom "sub-parser" lambda for xla_gpu_deviceless_cub_mode.
-  auto setter_for_xla_gpu_deviceless_cub_mode =
-      [debug_options](const std::string& value) {
-        DebugOptions::DevicelessCubMode mode;
-        if (!DebugOptions::DevicelessCubMode_Parse(value, &mode)) {
-          return false;
-        }
-        debug_options->set_xla_gpu_deviceless_cub_mode(mode);
         return true;
       };
 
@@ -887,8 +890,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
       };
 
   // Custom "sub-parser" lambda for
-  // xla_enable_nccl_symmetric_buffers_for_collectives.
-  auto setter_for_xla_enable_nccl_symmetric_buffers_for_collectives =
+  // xla_gpu_use_symmetric_memory_for_collectives.
+  auto setter_for_xla_gpu_use_symmetric_memory_for_collectives =
       [debug_options](std::string comma_separated_values) {
         for (const absl::string_view& token :
              absl::StrSplit(comma_separated_values, ',')) {
@@ -903,10 +906,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
           }
 
           std::string op_name = absl::AsciiStrToUpper(parts[0]);
-          op_name.erase(std::remove(op_name.begin(), op_name.end(), '-'),
-                        op_name.end());
-          op_name.erase(std::remove(op_name.begin(), op_name.end(), '_'),
-                        op_name.end());
+          std::erase(op_name, '-');
+          std::erase(op_name, '_');
           if (op_name == "ALL") {
             op_name = "ALLCOLLECTIVES";
           }
@@ -918,8 +919,7 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
           }
 
           auto* filter =
-              debug_options
-                  ->add_xla_enable_nccl_symmetric_buffers_for_collectives();
+              debug_options->add_xla_gpu_use_symmetric_memory_for_collectives();
           filter->set_collective(op_type);
 
           // If max_size_bytes is specified, only collectives with size <=
@@ -1011,6 +1011,19 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
           return false;
         }
         debug_options->set_xla_gpu_command_buffer_update_mode(mode);
+        return true;
+      };
+
+  // Custom "sub-parser" lambda for `xla_gpu_experimental_temp_buffer_mode`.
+  auto setter_for_xla_gpu_experimental_temp_buffer_mode =
+      [debug_options](const std::string& value) {
+        DebugOptions::TempBufferMode mode;
+        if (!DebugOptions::TempBufferMode_Parse(absl::AsciiStrToUpper(value),
+                                                &mode) ||
+            mode == DebugOptions::TEMP_BUFFER_MODE_UNSPECIFIED) {
+          return false;
+        }
+        debug_options->set_xla_gpu_experimental_temp_buffer_mode(mode);
         return true;
       };
 
@@ -1774,11 +1787,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "Split LLVM module into at most this many parts before codegen to "
         "enable parallel compilation for the CPU backend."));
     flag_list->push_back(tsl::Flag(
-        "xla_cpu_copy_insertion_use_region_analysis",
-        bool_setter_for(
-            &DebugOptions::set_xla_cpu_copy_insertion_use_region_analysis),
-        debug_options->xla_cpu_copy_insertion_use_region_analysis(),
-        "Use region based analysis in copy insertion pass."));
+        "xla_cpu_aot_emit_shared_object",
+        bool_setter_for(&DebugOptions::set_xla_cpu_aot_emit_shared_object),
+        debug_options->xla_cpu_aot_emit_shared_object(),
+        "When true, XLA:CPU bundles all compiled kernels into a single shared "
+        "object."));
+    flag_list->push_back(tsl::Flag("xla_cpu_copy_insertion_use_region_analysis",
+                                   noop_flag_setter<bool>, false,
+                                   "[Deprecated, do not use]."));
     flag_list->push_back(tsl::Flag(
         "xla_cpu_enable_concurrency_optimized_scheduler",
         setter_for_xla_cpu_enable_concurrency_optimized_scheduler,
@@ -1874,8 +1890,10 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "xla_gpu_autotune_num_timed_runs",
         int32_setter_for(&DebugOptions::set_xla_gpu_autotune_num_timed_runs),
         debug_options->xla_gpu_autotune_num_timed_runs(),
-        "Number of timed runs of each candidate during GPU autotuning. The "
-        "mean run time is used to rank the candidates."));
+        "Maximum number of timed runs of each candidate during GPU "
+        "autotuning. Clearly dominated or long-running candidates may stop "
+        "after the first timed run; the mean run time over executed passes "
+        "ranks the candidates."));
     flag_list->push_back(tsl::Flag(
         "xla_force_host_platform_device_count",
         int32_setter_for(
@@ -2082,7 +2100,7 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "xla_allow_excess_precision",
         bool_setter_for(&DebugOptions::set_xla_allow_excess_precision),
         debug_options->xla_allow_excess_precision(),
-        "Allow xla to increase the output precision of an instruction."));
+        "Allow xla to increase output precision for floating point only."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_force_conv_nchw",
                   bool_setter_for(&DebugOptions::set_xla_gpu_force_conv_nchw),
@@ -2103,7 +2121,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "xla_gpu_use_runtime_fusion",
         bool_setter_for(&DebugOptions::set_xla_gpu_use_runtime_fusion),
         debug_options->xla_gpu_use_runtime_fusion(),
-        "For using cuDNN runtime compiled fusion kernels."));
+        "Enable cuDNN runtime-compiled fusion kernels and autotuning across "
+        "all runtime-compiled plans of cuDNN fusions."));
     flag_list->push_back(tsl::Flag(
         "xla_tpu_detect_nan",
         bool_setter_for(&DebugOptions::set_xla_tpu_detect_nan),
@@ -2150,8 +2169,11 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
 
     flag_list->push_back(tsl::Flag(
         "xla_gpu_default_to_alg_dot_bf16_bf16_f32",
-        bool_setter_for(
-            &DebugOptions::set_xla_gpu_default_to_alg_dot_bf16_bf16_f32),
+        [debug_options](bool value) {
+          debug_options->set_xla_gpu_default_to_alg_dot_bf16_bf16_f32(value);
+          debug_options->set_xla_gpu_unsupported_explicit_bf16_default(true);
+          return true;
+        },
         debug_options->xla_gpu_default_to_alg_dot_bf16_bf16_f32(),
         "Use the dot precision algorithm `ALG_DOT_BF16_BF16_F32 by default for "
         "f32 dots."));
@@ -2305,6 +2327,12 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         bool_setter_for(&DebugOptions::set_xla_gpu_enable_cudnn_layer_norm),
         debug_options->xla_gpu_enable_cudnn_layer_norm(),
         "Rewrite layer norm patterns into cuDNN library call."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_enable_miopen_fused_convs",
+        bool_setter_for(&DebugOptions::set_xla_gpu_enable_miopen_fused_convs),
+        debug_options->xla_gpu_enable_miopen_fused_convs(),
+        "If false, the MIOpen does not offer fused convolution algorithms "
+        "and only considers unfused convolution algorithms."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_enable_cublaslt",
                   bool_setter_for(&DebugOptions::set_xla_gpu_enable_cublaslt),
@@ -2372,6 +2400,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_graph_min_graph_size(),
         "Capture a region as a function to be launched as cuda graph if the "
         "number of moved instructions reaches this threshold."));
+
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_graph_max_graph_size",
+        int32_setter_for(&DebugOptions::set_xla_gpu_graph_max_graph_size),
+        debug_options->xla_gpu_graph_max_graph_size(),
+        "Split a region captured as cuda graph when the number of moved "
+        "instructions reaches this threshold. 0 means no limit; otherwise it "
+        "must be at least xla_gpu_graph_min_graph_size."));
 
     flag_list->push_back(
         tsl::Flag("xla_gpu_graph_enable_concurrent_region",
@@ -2505,7 +2541,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
             &DebugOptions::
                 set_xla_gpu_experimental_enable_nccl_symmetric_buffers),
         debug_options->xla_gpu_experimental_enable_nccl_symmetric_buffers(),
-        "Enables NCCL symmetric buffer registration."));
+        "Deprecated, same as "
+        "--xla_gpu_use_symmetric_memory_for_collectives=all."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_nccl_window_symmetric",
         bool_setter_for(
@@ -2513,6 +2550,16 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_experimental_nccl_window_symmetric(),
         "Registers NCCL windows with NCCL_WIN_COLL_SYMMETRIC instead of "
         "NCCL_WIN_DEFAULT."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_cache_nccl_window_in_communicator",
+        bool_setter_for(
+            &DebugOptions::
+                set_xla_gpu_experimental_cache_nccl_window_in_communicator),
+        debug_options->xla_gpu_experimental_cache_nccl_window_in_communicator(),
+        "Caches NCCL symmetric windows on the GPU communicator, registered "
+        "once for the whole underlying device allocation, instead of per "
+        "executable and per buffer. All executables in a process must use the "
+        "same value."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_emit_collective_reduce",
         bool_setter_for(
@@ -2524,10 +2571,9 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "rolled out."));
     flag_list->push_back(tsl::Flag(
         "xla_enable_nccl_symmetric_buffers_for_collectives",
-        setter_for_xla_enable_nccl_symmetric_buffers_for_collectives,
+        setter_for_xla_gpu_use_symmetric_memory_for_collectives,
         absl::StrJoin(
-            debug_options->xla_enable_nccl_symmetric_buffers_for_collectives(),
-            ",",
+            debug_options->xla_gpu_use_symmetric_memory_for_collectives(), ",",
             [](std::string* out, const DebugOptions::CollectiveFilter& filter) {
               absl::StrAppend(out, DebugOptions::CollectiveOpType_Name(
                                        filter.collective()));
@@ -2538,9 +2584,16 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
                 absl::StrAppend(out, ":", PrimitiveType_Name(filter.op_type()));
               }
             }),
-        "Enables NCCL symmetric buffer registration for specific collectives "
-        "and sizes. Format: op:size:op_type or op. E.g. "
-        "AllReduce:1024:F32,AllGather:2048,ReduceScatter,all."));
+        "Deprecated, use --xla_gpu_use_symmetric_memory_for_collectives, the "
+        "same list."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_use_symmetric_memory_for_collectives",
+        setter_for_xla_gpu_use_symmetric_memory_for_collectives, "",
+        "Collectives that run on NCCL symmetric memory, as "
+        "Kind[:max_result_bytes[:operand_type]] or all. Their buffers are "
+        "placed in collective memory and registered as NCCL windows. Only with "
+        "the value all and NCCL 2.32.6 or later the windows have the symmetric "
+        "type, which lets NCCL select its symmetric kernels."));
 
     flag_list->push_back(tsl::Flag(
         "xla_gpu_temp_buffer_use_separate_color",
@@ -2832,9 +2885,6 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_enable_cudnn_int8x32_convolution_reordering(),
         "Enable cuDNN frontend for int8x32 convolutions with reordered "
         "filter."));
-    flag_list->push_back(tsl::Flag("xla_gpu_experimental_gemm_fusion_v2",
-                                   noop_flag_setter<bool>, true,
-                                   "Deprecated, do not use."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_triton_gemm_any",
                   bool_setter_for(&DebugOptions::set_xla_gpu_triton_gemm_any),
@@ -2994,24 +3044,37 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
             &DebugOptions::
                 set_xla_gpu_command_buffer_keep_collectives_out_of_outputs),
         debug_options->xla_gpu_command_buffer_keep_collectives_out_of_outputs(),
-        "With COLLECTIVES in xla_gpu_enable_command_buffer and the SKIP_TEMP "
-        "or SKIP_PROFILED update mode, keeps buffers of collectives that may "
-        "be recorded into command buffers out of output allocations, so the "
-        "collectives are not re-recorded on every execution. Costs temp "
-        "memory."));
+        "Keeps buffers of collectives that may be recorded into command "
+        "buffers out of output allocations, so the collectives are not "
+        "re-recorded on every execution. Costs temp memory. Default: auto. "
+        "When not set, it is enabled if COLLECTIVES is in "
+        "xla_gpu_enable_command_buffer and the update mode is SKIP_TEMP or "
+        "SKIP_PROFILED, and disabled otherwise. An explicit value always "
+        "takes priority in every configuration."));
     flag_list->push_back(tsl::Flag(
-        "xla_gpu_copy_insertion_use_region_analysis",
-        bool_setter_for(
-            &DebugOptions::set_xla_gpu_copy_insertion_use_region_analysis),
-        debug_options->xla_gpu_copy_insertion_use_region_analysis(),
-        "If true, use the new fine-grain region-based live range interference"
-        " analysis in the copy insertion optimization pass."));
+        "xla_gpu_experimental_temp_buffer_mode",
+        setter_for_xla_gpu_experimental_temp_buffer_mode,
+        DebugOptions::TempBufferMode_Name(
+            debug_options->xla_gpu_experimental_temp_buffer_mode()),
+        "Controls whether temporary buffers may share maybe_live_out output "
+        "allocations: TEMPS_MAY_SHARE_OUTPUTS, ISOLATE_TEMPS_FROM_ALL_OUTPUTS, "
+        "or ISOLATE_TEMPS_FROM_NON_DONATED_OUTPUTS. Output buffers change "
+        "addresses across executions, so keeping temporaries in the temp heap "
+        "avoids unnecessary command buffer (CUDA graph) updates and "
+        "child-graph re-captures. May increase peak device memory usage."));
+    flag_list->push_back(tsl::Flag("xla_gpu_copy_insertion_use_region_analysis",
+                                   noop_flag_setter<bool>, false,
+                                   "[Deprecated, do not use]."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_collect_cost_model_stats",
         bool_setter_for(&DebugOptions::set_xla_gpu_collect_cost_model_stats),
         debug_options->xla_gpu_collect_cost_model_stats(),
-        "If true, each fusion instruction will have a cost model runtime "
-        "estimate in backend config after compilation."));
+        "If true, each fusion instruction will have cost model runtime "
+        "estimates in its backend config after compilation, and each "
+        "instruction scheduled by the latency hiding scheduler will have the "
+        "cost estimate that the scheduler used, and the estimator that "
+        "produced it, in the `scheduler_cost_us` and `scheduler_cost_source` "
+        "fields of its metadata."));
 
     flag_list->push_back(tsl::Flag("xla_gpu_enable_nccl_clique_optimization",
                                    noop_flag_setter<bool>, false,
@@ -3099,13 +3162,9 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_enable_cub_radix_sort(),
         "Enable radix sort using CUB for simple shapes"));
     flag_list->push_back(tsl::Flag(
-        "xla_gpu_deviceless_cub_mode", setter_for_xla_gpu_deviceless_cub_mode,
-        DebugOptions::DevicelessCubMode_Name(
-            debug_options->xla_gpu_deviceless_cub_mode()),
-        "Control CUB behavior during deviceless compilation. "
-        "Available options: DEVICELESS_CUB_DISABLED, "
-        "DEVICELESS_CUB_WITH_FALLBACK, DEVICELESS_CUB_NO_FALLBACK, "
-        "DEVICELESS_CUB_FORCE_ON_NO_FALLBACK."));
+        "xla_gpu_deviceless_cub_mode", noop_flag_setter<std::string>, "",
+        "Deprecated (no-op): CUDA CUB sorts no longer rely on deviceless "
+        "scratch size lookup tables."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_threshold_for_windowed_einsum_mib",
         int64_setter_for(
@@ -3231,14 +3290,15 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         collectives_mode_setter_for(
             &DebugOptions::set_xla_gpu_collective_permute_mode),
         absl::StrCat(debug_options->xla_gpu_collective_permute_mode()),
-        "Memory mode for collective-permute: private, symmetric, "
-        "peer. See CollectivesMode for details."));
+        "Memory mode for collective-permute: private, symmetric, peer. "
+        "symmetric is deprecated, same as --xla_gpu_use_symmetric_"
+        "memory_for_collectives=collectivepermute."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_all_gather_mode",
         collectives_mode_setter_for(&DebugOptions::set_xla_gpu_all_gather_mode),
         absl::StrCat(debug_options->xla_gpu_all_gather_mode()),
-        "Memory mode for all-gather: private, symmetric, peer. "
-        "See CollectivesMode for details."));
+        "Deprecated, symmetric is the same as "
+        "--xla_gpu_use_symmetric_memory_for_collectives=allgather."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_dump_autotune_logs_to",
         string_setter_for(&DebugOptions::set_xla_dump_autotune_logs_to),
@@ -3289,6 +3349,12 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "get reused in further compilations; not yet cached kernels "
         "are compiled as usual and get appended to the cache file "
         "whenever possible."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_compileiq_db_path",
+        string_setter_for(&DebugOptions::set_xla_gpu_compileiq_db_path),
+        debug_options->xla_gpu_compileiq_db_path(),
+        "Path to a CompileIqDb proto file with per-kernel ptxas "
+        "advanced control files."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_per_fusion_autotune_cache_dir",
         string_setter_for(
@@ -3578,6 +3644,24 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "complete after host dispatch (inf to disable)"));
 
     flag_list->push_back(tsl::Flag(
+        "xla_gpu_execution_warn_stuck_timeout",
+        duration_setter_for(
+            &DebugOptions::set_xla_gpu_execution_warn_stuck_timeout),
+        debug_options->xla_gpu_execution_warn_stuck_timeout(),
+        "Set timeout to log a warning if host-side XLA:GPU execution does not "
+        "complete (empty or inf to disable); does not wait for asynchronous "
+        "device work or terminate the process"));
+
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_device_execution_warn_stuck_timeout",
+        duration_setter_for(
+            &DebugOptions::set_xla_gpu_device_execution_warn_stuck_timeout),
+        debug_options->xla_gpu_device_execution_warn_stuck_timeout(),
+        "Set timeout to log a warning if enqueued XLA:GPU device work does not "
+        "complete after host dispatch (empty or inf to disable); does not "
+        "terminate the process"));
+
+    flag_list->push_back(tsl::Flag(
         "xla_gpu_execution_progress_tracking",
         int32_setter_for(
             &DebugOptions::set_xla_gpu_execution_progress_tracking),
@@ -3656,6 +3740,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "+ALL_REDUCE,-ALL_GATHER). The deprecated "
         "--xla_gpu_unsupported_use_all_reduce_one_shot_kernel flag also adds "
         "ALL_REDUCE to this filter for legacy compatibility."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_collective_peer_op_rewrites",
+        bool_setter_for(
+            &DebugOptions::
+                set_xla_gpu_experimental_collective_peer_op_rewrites),
+        debug_options->xla_gpu_experimental_collective_peer_op_rewrites(),
+        "Experimental: rewrite supported Triton collective fusions into "
+        "generic peer ops."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_parallel_collective_overlap_limit",
         int32_setter_for(
@@ -3984,9 +4076,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
                   collectives_mode_setter_for(
                       &DebugOptions::set_xla_gpu_ragged_all_to_all_mode),
                   absl::StrCat(debug_options->xla_gpu_ragged_all_to_all_mode()),
-                  "Memory mode for ragged-all-to-all: private, symmetric, "
-                  "peer. In symmetric mode, the put/signal path is used. See "
-                  "CollectivesMode for details."));
+                  "Deprecated, symmetric is the same as --xla_gpu_use_"
+                  "symmetric_memory_for_collectives=raggedalltoall."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_enable_gxl_ragged_all_to_all",
                   bool_setter_for(
@@ -4013,6 +4104,9 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
                 set_xla_gpu_experimental_enable_raft_for_stable_topk),
         debug_options->xla_gpu_experimental_enable_raft_for_stable_topk(),
         "If true, enables RAFT for stable TopK."));
+    flag_list->push_back(tsl::Flag("xla_gpu_experimental_enable_raft_u64_radix",
+                                   noop_flag_setter<bool>, true,
+                                   "Deprecated, do not use."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_enable_tensor_ir",
         bool_setter_for(
@@ -4021,13 +4115,9 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "If true, the GPU autotuner may assign fusions to the experimental "
         "TensorIR (CUDA Tile) emitter. Requires sm_90+ and CUDA 13.3+ "
         "(tileiras)."));
-    flag_list->push_back(tsl::Flag(
-        "xla_gpu_experimental_enable_triton_scan",
-        bool_setter_for(
-            &DebugOptions::set_xla_gpu_experimental_enable_triton_scan),
-        debug_options->xla_gpu_experimental_enable_triton_scan(),
-        "If true, lowers eligible associative kScan instructions to Triton "
-        "fusions (ScanRewriterTriton)."));
+    flag_list->push_back(tsl::Flag("xla_gpu_experimental_enable_triton_scan",
+                                   noop_flag_setter<bool>, true,
+                                   "Deprecated, do not use."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_multi_phase_fusion",
         bool_setter_for(
@@ -4037,6 +4127,16 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "fusions are emitted as a sequence of phases of a single kernel. "
         "Phases exchange data via HBM or caches and synchronize with block "
         "cluster barriers."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_while_loop_sink_broadcast_constants",
+        bool_setter_for(
+            &DebugOptions::
+                set_xla_gpu_experimental_while_loop_sink_broadcast_constants),
+        debug_options
+            ->xla_gpu_experimental_while_loop_sink_broadcast_constants(),
+        "If true, WhileLoopConstantSinking in the GPU optimization pipeline "
+        "also sinks loop-invariant broadcasts of constants into while loops, "
+        "unless no use in the loop body can fuse the broadcast."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_ragged_all_to_all_use_device_kernel",
         bool_setter_for(
@@ -4090,6 +4190,13 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "Experimental: If set, autotune the unroll factor for loop fusions in "
         "native emitter."));
     flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_explicit_launch_ordering",
+        bool_setter_for(
+            &DebugOptions::set_xla_gpu_experimental_explicit_launch_ordering),
+        debug_options->xla_gpu_experimental_explicit_launch_ordering(),
+        "If true, kernels issued after a collective wait until the collective "
+        "kernel is dispatched. Needs NCCL 2.32 and CUDA driver 12.3."));
+    flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_use_ragged_dot_fusion",
         bool_setter_for(
             &DebugOptions::set_xla_gpu_experimental_use_ragged_dot_fusion),
@@ -4126,6 +4233,13 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         int32_setter_for(&DebugOptions::set_xla_cpu_collective_timeout_seconds),
         debug_options->xla_cpu_collective_timeout_seconds(),
         "Set timeout for CPU collectives"));
+    flag_list->push_back(tsl::Flag(
+        "xla_cpu_all_gather_combine_threshold_bytes",
+        int64_setter_for(
+            &DebugOptions::set_xla_cpu_all_gather_combine_threshold_bytes),
+        debug_options->xla_cpu_all_gather_combine_threshold_bytes(),
+        "Maximum result bytes for CPU all-gather combining. Zero disables "
+        "it."));
     flag_list->push_back(tsl::Flag(
         "xla_keep_shardings_after_spmd",
         bool_setter_for(&DebugOptions::set_xla_keep_shardings_after_spmd),
@@ -4212,9 +4326,6 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_rocm_max_trace_events(),
         "Maximum number of ROCm trace events (applies to callback/activity/"
         "annotation). Set as high as memory allows; up to 1e9."));
-    flag_list->push_back(
-        tsl::Flag("xla_gpu_experimental_enable_tiling_propagation",
-                  noop_flag_setter<bool>, true, "Deprecated, do not use."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_enable_reduction_dimension_tiling",
         bool_setter_for(
@@ -4223,6 +4334,15 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_experimental_enable_reduction_dimension_tiling(),
         "If true, the block-level (Triton) tiling search also enumerates tile "
         "sizes for reduction dimensions."));
+
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_triton_ragged_dot",
+        bool_setter_for(
+            &DebugOptions::set_xla_gpu_experimental_triton_ragged_dot),
+        debug_options->xla_gpu_experimental_triton_ragged_dot(),
+        "If true, lower supported kRaggedDot ops not handled by cuDNN or "
+        "hipBLASLt through the experimental Triton (XTile) backend instead of "
+        "expanding them to dense dots."));
 
     auto setter_for_xla_gpu_detect_nan =
         [debug_options, detection_mode](const std::string& value) {
@@ -4358,12 +4478,37 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "described by BlasLtMatmulAlgorithmProto rather than falling back to "
         "the heuristic algorithm index."));
     flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_dot_reduce_scatter_rewrite",
+        bool_setter_for(
+            &DebugOptions::set_xla_gpu_experimental_dot_reduce_scatter_rewrite),
+        debug_options->xla_gpu_experimental_dot_reduce_scatter_rewrite(),
+        "Exchange BF16, F16, F32, or F64 batched-dot operands to produce a "
+        "gradient shard directly, including across NVLink domains, when the "
+        "estimated traffic savings are at least 75% and 128 MiB per partition. "
+        "Reassociating the dot and collective sum can change floating-point "
+        "rounding and overflow."));
+    flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_enable_horizontal_fusion",
         bool_setter_for(
             &DebugOptions::set_xla_gpu_experimental_enable_horizontal_fusion),
         debug_options->xla_gpu_experimental_enable_horizontal_fusion(),
         "Enable experimental thread-block specialized horizontal fusion of "
         "independent small-grid GPU kernels."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_enable_nontemporal_hints",
+        bool_setter_for(&DebugOptions::set_xla_gpu_enable_nontemporal_hints),
+        debug_options->xla_gpu_enable_nontemporal_hints(),
+        "Non-temporal cache hints for MLIR kernels on gfx942 (MI300) and "
+        "gfx950 (MI350)."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_disable_layout_normalization",
+        bool_setter_for(
+            &DebugOptions::set_xla_gpu_disable_layout_normalization),
+        debug_options->xla_gpu_disable_layout_normalization(),
+        "Do not run the LayoutNormalization pass, and the passes that only "
+        "prepare for it or clean up after it, in the GPU compilation "
+        "pipeline. This is experimental: compilation may fail or produce "
+        "slower code."));
   }();
 }  // NOLINT(readability/fn_size)
 
@@ -4426,6 +4571,19 @@ bool ParseFlagsFromDebugOptionsFile(absl::string_view filename) {
   return true;
 };
 
+std::vector<DebugOptions::CollectiveFilter> SymmetricMemoryFilters(
+    const DebugOptions& opts) {
+  std::vector<DebugOptions::CollectiveFilter> filters(
+      opts.xla_gpu_use_symmetric_memory_for_collectives().begin(),
+      opts.xla_gpu_use_symmetric_memory_for_collectives().end());
+  for (const auto& filter :
+       // NOLINTNEXTLINE(clang-diagnostic-deprecated-declarations)
+       opts.xla_enable_nccl_symmetric_buffers_for_collectives()) {
+    filters.push_back(filter);
+  }
+  return filters;
+}
+
 void ResetFlagValues() {
   if (flag_values != nullptr) {
     *flag_values = DefaultDebugOptionsIgnoringFlags();
@@ -4446,6 +4604,110 @@ xla::DebugOptions GetDebugOptionsFromFlags() {
                                      /*reset_envvar=*/true);
   }
   return *flag_values;
+}
+
+void ApplyLoadTimeDebugOptionsOverrides(
+    const DebugOptions& load_time_debug_options,
+    DebugOptions& target_debug_options) {
+  // Any field overridden here must also be registered in `kRuntimeFields` in
+  // `debug_options_runtime_fields.cc`.
+  // Skip redundant writes when `target_debug_options` already matches
+  // `load_time_debug_options` to avoid mutating shared `HloModule` configs on
+  // default-to-default loads.
+
+  // `xla_dump_to` is left unset by `DefaultDebugOptionsIgnoringFlags()`, so it
+  // only overrides when explicitly configured.
+  if (load_time_debug_options.has_xla_dump_to() &&
+      (!target_debug_options.has_xla_dump_to() ||
+       target_debug_options.xla_dump_to() !=
+           load_time_debug_options.xla_dump_to())) {
+    target_debug_options.set_xla_dump_to(load_time_debug_options.xla_dump_to());
+  }
+
+  // Enable when true, or copy an explicit false when the target did not set the
+  // field so load-time flags can disable auto-enabled symmetric windows.
+  if (load_time_debug_options.xla_gpu_experimental_nccl_window_symmetric() &&
+      !target_debug_options.xla_gpu_experimental_nccl_window_symmetric()) {
+    target_debug_options.set_xla_gpu_experimental_nccl_window_symmetric(true);
+  } else if (load_time_debug_options
+                 .has_xla_gpu_experimental_nccl_window_symmetric() &&
+             !load_time_debug_options
+                  .xla_gpu_experimental_nccl_window_symmetric() &&
+             !target_debug_options
+                  .has_xla_gpu_experimental_nccl_window_symmetric()) {
+    target_debug_options.set_xla_gpu_experimental_nccl_window_symmetric(false);
+  }
+  if (load_time_debug_options.xla_gpu_experimental_explicit_launch_ordering() &&
+      !target_debug_options.xla_gpu_experimental_explicit_launch_ordering()) {
+    target_debug_options.set_xla_gpu_experimental_explicit_launch_ordering(
+        true);
+  }
+
+  // Override the remaining timeout and progress-tracking fields whenever
+  // present in `load_time_debug_options` (which is always true for
+  // flag-derived options from `GetDebugOptionsFromFlags()` /
+  // `DefaultDebugOptionsIgnoringFlags()`).
+  if (load_time_debug_options.has_xla_gpu_execution_warn_stuck_timeout() &&
+      (!target_debug_options.has_xla_gpu_execution_warn_stuck_timeout() ||
+       target_debug_options.xla_gpu_execution_warn_stuck_timeout() !=
+           load_time_debug_options.xla_gpu_execution_warn_stuck_timeout())) {
+    target_debug_options.set_xla_gpu_execution_warn_stuck_timeout(
+        load_time_debug_options.xla_gpu_execution_warn_stuck_timeout());
+  }
+  if (load_time_debug_options.has_xla_gpu_execution_terminate_timeout() &&
+      (!target_debug_options.has_xla_gpu_execution_terminate_timeout() ||
+       target_debug_options.xla_gpu_execution_terminate_timeout() !=
+           load_time_debug_options.xla_gpu_execution_terminate_timeout())) {
+    target_debug_options.set_xla_gpu_execution_terminate_timeout(
+        load_time_debug_options.xla_gpu_execution_terminate_timeout());
+  }
+  if (load_time_debug_options
+          .has_xla_gpu_device_execution_warn_stuck_timeout() &&
+      (!target_debug_options
+            .has_xla_gpu_device_execution_warn_stuck_timeout() ||
+       target_debug_options.xla_gpu_device_execution_warn_stuck_timeout() !=
+           load_time_debug_options
+               .xla_gpu_device_execution_warn_stuck_timeout())) {
+    target_debug_options.set_xla_gpu_device_execution_warn_stuck_timeout(
+        load_time_debug_options.xla_gpu_device_execution_warn_stuck_timeout());
+  }
+  if (load_time_debug_options
+          .has_xla_gpu_device_execution_terminate_timeout() &&
+      (!target_debug_options.has_xla_gpu_device_execution_terminate_timeout() ||
+       target_debug_options.xla_gpu_device_execution_terminate_timeout() !=
+           load_time_debug_options
+               .xla_gpu_device_execution_terminate_timeout())) {
+    target_debug_options.set_xla_gpu_device_execution_terminate_timeout(
+        load_time_debug_options.xla_gpu_device_execution_terminate_timeout());
+  }
+  if (load_time_debug_options.has_xla_gpu_execution_progress_tracking() &&
+      (!target_debug_options.has_xla_gpu_execution_progress_tracking() ||
+       target_debug_options.xla_gpu_execution_progress_tracking() !=
+           load_time_debug_options.xla_gpu_execution_progress_tracking())) {
+    target_debug_options.set_xla_gpu_execution_progress_tracking(
+        load_time_debug_options.xla_gpu_execution_progress_tracking());
+  }
+  if (load_time_debug_options
+          .has_xla_gpu_executable_warn_stuck_timeout_seconds() &&
+      (!target_debug_options
+            .has_xla_gpu_executable_warn_stuck_timeout_seconds() ||
+       target_debug_options.xla_gpu_executable_warn_stuck_timeout_seconds() !=
+           load_time_debug_options
+               .xla_gpu_executable_warn_stuck_timeout_seconds())) {
+    target_debug_options.set_xla_gpu_executable_warn_stuck_timeout_seconds(
+        load_time_debug_options
+            .xla_gpu_executable_warn_stuck_timeout_seconds());
+  }
+  if (load_time_debug_options
+          .has_xla_gpu_executable_terminate_timeout_seconds() &&
+      (!target_debug_options
+            .has_xla_gpu_executable_terminate_timeout_seconds() ||
+       target_debug_options.xla_gpu_executable_terminate_timeout_seconds() !=
+           load_time_debug_options
+               .xla_gpu_executable_terminate_timeout_seconds())) {
+    target_debug_options.set_xla_gpu_executable_terminate_timeout_seconds(
+        load_time_debug_options.xla_gpu_executable_terminate_timeout_seconds());
+  }
 }
 
 DebugOptions GetDebugOptionsFromProtoAndFlags(

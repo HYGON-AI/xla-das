@@ -18,6 +18,7 @@ limitations under the License.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -43,6 +44,7 @@ namespace xla {
 namespace {
 
 using ::absl_testing::StatusIs;
+using ::testing::IsSupersetOf;
 using ::testing::Optional;
 using ::testing::Property;
 using ::testing::UnorderedElementsAre;
@@ -95,6 +97,41 @@ TEST(GpuTopologyTest, FromProto) {
   // But original value is not set.
   EXPECT_EQ(topology->num_devices_per_process_opt(), std::nullopt);
   EXPECT_THAT(topology->ToProto(), EqualsProto(gpu_topology_proto));
+}
+
+TEST(GpuTopologyTest, MemoryBusWidthPresenceSurvivesSerialization) {
+  for (std::optional<int64_t> width :
+       {std::optional<int64_t>(), std::optional<int64_t>(0),
+        std::optional<int64_t>(5120)}) {
+    SCOPED_TRACE(width.has_value() ? std::to_string(*width) : "absent");
+    GpuTopologyProto proto;
+    proto.set_platform_version("some_platform_version");
+    proto.set_num_partitions(1);
+    proto.set_num_hosts_per_partition(1);
+    proto.set_num_devices_per_host(1);
+    auto* device = proto.mutable_gpu_target_config()->mutable_gpu_device_info();
+    device->mutable_cuda_compute_capability()->set_major(9);
+    device->set_dnn_version("9.0.0");
+    if (width.has_value()) {
+      device->set_memory_bus_width(*width);
+    }
+
+    // Legacy metadata must remain decodable without inventing a width.
+    GpuTopologyProto parsed;
+    ASSERT_TRUE(parsed.ParseFromString(proto.SerializeAsString()));
+    ASSERT_OK_AND_ASSIGN(auto topology, GpuTopology::FromProto(parsed));
+    ASSERT_TRUE(topology->has_gpu_target_config());
+    EXPECT_EQ(
+        topology->gpu_target_config().device_description.memory_bus_width(),
+        width);
+    const auto output = topology->ToProto();
+    ASSERT_TRUE(output.has_gpu_target_config());
+    const auto& output_device = output.gpu_target_config().gpu_device_info();
+    EXPECT_EQ(output_device.has_memory_bus_width(), width.has_value());
+    if (width.has_value()) {
+      EXPECT_EQ(output_device.memory_bus_width(), *width);
+    }
+  }
 }
 
 TEST(GpuTopologyTest, FromProtoWithNumDevicesPerProcess) {
@@ -189,6 +226,25 @@ TEST(GpuTopologyTest, GetGpuTopologyForPlatformOberonB300) {
                                 "aarch64-unknown-linux-gnu")));
 }
 
+TEST(GpuTopologyTest, GetGpuTopologyForPlatformVelorumR200) {
+  ASSERT_OK_AND_ASSIGN(GpuTopology topology,
+                       GetGpuTopologyForPlatform("velorum_r200", 1, 2, 4));
+  EXPECT_EQ(topology.platform_version(), "velorum_r200");
+  EXPECT_EQ(topology.num_partitions(), 1);
+  EXPECT_EQ(topology.num_hosts_per_partition(), 2);
+  EXPECT_EQ(topology.num_devices_per_host(), 4);
+  EXPECT_TRUE(topology.has_gpu_target_config());
+  EXPECT_THAT(topology.host_target_machine_options(),
+              Optional(Property(&cpu::TargetMachineOptions::triple,
+                                "aarch64-unknown-linux-gnu")));
+  EXPECT_THAT(
+      topology.host_target_machine_options(),
+      Optional(Property(&cpu::TargetMachineOptions::cpu, "neoverse-n1")));
+  EXPECT_THAT(topology.host_target_machine_options(),
+              Optional(Property(&cpu::TargetMachineOptions::disabled_features,
+                                IsSupersetOf({"sme", "sme2"}))));
+}
+
 TEST(GpuTopologyTest, GetGpuTopologyForPlatformInvalid) {
   EXPECT_THAT(GetGpuTopologyForPlatform("invalid_gpu", 1, 1, 1),
               StatusIs(absl::StatusCode::kInvalidArgument));
@@ -225,6 +281,17 @@ TEST(GpuTopologyTest, ParseGpuTopologyShorthand) {
   EXPECT_EQ(with_platform_2d.num_devices_per_host(), 4);
   EXPECT_TRUE(with_platform_2d.has_gpu_target_config());
   EXPECT_THAT(with_platform_2d.host_target_machine_options(),
+              Optional(Property(&cpu::TargetMachineOptions::triple,
+                                "aarch64-unknown-linux-gnu")));
+
+  ASSERT_OK_AND_ASSIGN(GpuTopology vr200_2d,
+                       ParseGpuTopology("velorum_r200:2x4"));
+  EXPECT_EQ(vr200_2d.platform_version(), "velorum_r200");
+  EXPECT_EQ(vr200_2d.num_partitions(), 1);
+  EXPECT_EQ(vr200_2d.num_hosts_per_partition(), 2);
+  EXPECT_EQ(vr200_2d.num_devices_per_host(), 4);
+  EXPECT_TRUE(vr200_2d.has_gpu_target_config());
+  EXPECT_THAT(vr200_2d.host_target_machine_options(),
               Optional(Property(&cpu::TargetMachineOptions::triple,
                                 "aarch64-unknown-linux-gnu")));
 }
@@ -326,6 +393,9 @@ TEST(GpuTopologyTest, GetGpuTopologyForSliceSpec) {
   EXPECT_EQ(vr200_mnnvl.num_partitions(), 1);
   EXPECT_EQ(vr200_mnnvl.num_hosts_per_partition(), 2);
   EXPECT_EQ(vr200_mnnvl.num_devices_per_host(), 4);
+  EXPECT_THAT(vr200_mnnvl.host_target_machine_options(),
+              Optional(Property(&cpu::TargetMachineOptions::triple,
+                                "aarch64-unknown-linux-gnu")));
 
   EXPECT_THAT(GetGpuTopologyForSliceSpec("h100", "4x2"),
               StatusIs(absl::StatusCode::kInvalidArgument));

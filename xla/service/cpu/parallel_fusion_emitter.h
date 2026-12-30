@@ -24,6 +24,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/synchronization/mutex.h"
+#include "xla/backends/cpu/codegen/device_spec.h"
 #include "xla/backends/cpu/codegen/fusion_compiler.h"
 #include "xla/codegen/kernel_definition.h"
 #include "xla/codegen/kernel_spec.h"
@@ -69,6 +70,7 @@ class ParallelFusionEmitter {
   tsl::thread::ThreadPool& thread_pool_;
   std::unique_ptr<FusionCompilerPool> fusion_compiler_pool_;
   const BufferAssignment* buffer_assignment_;
+  DeviceSpec device_spec_;
   bool use_unique_c_name_;
   bool enable_tiled_emitter_;
 

@@ -5,8 +5,8 @@
   * `TF_NEED_ROCM`: Whether to enable building with ROCm.
   * `TF_SYSROOT`: The sysroot to use when compiling.
   * `TF_ROCM_AMDGPU_TARGETS`: The AMDGPU targets.
-  * `TF_ROCM_MULTIPLE_PATHS`: Colon-separated list of ROCm installation paths to merge.
-  * `LLVM_PATH`: Path to LLVM installation (used with TF_ROCM_MULTIPLE_PATHS).
+  * `TF_ROCM_CUSTOM_RPATHS`: Colon-separated directories added as rpaths to
+    binaries linked against ROCm, exposed as `rocm_info().rocm_custom_rpaths`.
   * `TF_ROCM_RBE_DOCKER_IMAGE`: Docker image to be used in rbe worker to execute the action
   * `TF_ROCM_RBE_SINGLE_GPU_POOL`: The name of the rbe pool used to execute single gpu tests
   * `TF_ROCM_RBE_MULTI_GPU_POOL`: The name of the rbe pool used to execute multi gpu tests
@@ -24,7 +24,6 @@ load(
     "config_repo_label",
     "err_out",
     "execute",
-    "files_exist",
     "get_bash_bin",
     "get_cpu_value",
     "get_host_environ",
@@ -41,8 +40,8 @@ load(
 
 _TF_ROCM_AMDGPU_TARGETS = "TF_ROCM_AMDGPU_TARGETS"
 _TF_ROCM_CONFIG_REPO = "TF_ROCM_CONFIG_REPO"
-_TF_ROCM_MULTIPLE_PATHS = "TF_ROCM_MULTIPLE_PATHS"
-_LLVM_PATH = "LLVM_PATH"
+_TF_ROCM_CUSTOM_RPATHS = "TF_ROCM_CUSTOM_RPATHS"
+_GCC_HOST_COMPILER_PREFIX = "GCC_HOST_COMPILER_PREFIX"
 _DISTRIBUTION_PATH = "rocm/rocm_dist"
 _ROCM_DISTRO_VERSION = "ROCM_DISTRO_VERSION"
 _ROCM_DISTRO_URL = "ROCM_DISTRO_URL"
@@ -69,7 +68,7 @@ _DEFAULT_TF_ROCM_RBE_SINGLE_GPU_POOL = "linux_x64_gpu"
 _DEFAULT_TF_ROCM_RBE_MULTI_GPU_POOL = "linux_x64_multigpu"
 
 # rocm/tensorflow-build:latest-jammy-python3.11-rocm7.0.2
-_DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE = "rocm/tensorflow-build@sha256:a2672ff2510b369b4a5f034272a518dc93c2e492894e3befaeef19649632ccaa"
+_DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE = "ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f"
 
 def auto_configure_fail(msg):
     """Output failure message when rocm configuration fails."""
@@ -292,7 +291,8 @@ def _create_dummy_repository(repository_ctx):
             "%{rocm_root}": _remove_root_dir(_DISTRIBUTION_PATH, "rocm"),
             "%{hyhal_root}": "",
             "%{rocm_toolkit_path}": "/opt/rocm",
-            "%{rocm_lib_paths}": "",
+            "%{rocm_install_path}": "/opt/rocm",
+            "%{rocm_custom_rpaths}": "[]",
             "%{rocm_rbe_docker_image}": repository_ctx.os.environ.get(_TF_ROCM_RBE_DOCKER_IMAGE, _DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE),
             "%{rocm_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_POOL, _DEFAULT_TF_ROCM_RBE_POOL),
         },
@@ -308,9 +308,7 @@ def _create_dummy_repository(repository_ctx):
     _tpl(
         repository_ctx,
         "rocm:rocm_config.h",
-        {
-            "%{rocm_toolkit_path}": "/opt/rocm",
-        },
+        {},
         "rocm/rocm_config/rocm_config.h",
     )
 
@@ -447,17 +445,14 @@ def _hyhal_compile_flags(repository_ctx):
         flags += ["-isystem", include_dir]
     return flags
 
-def _rocm_lib_paths(repository_ctx):
-    """Returns the host library directories of a multi-path ROCm installation.
+def _rocm_custom_rpaths(repository_ctx):
+    """Returns the directories listed in TF_ROCM_CUSTOM_RPATHS.
 
-    The directories of TF_ROCM_MULTIPLE_PATHS are merged into a single tree of
-    symlinks, so binaries need an rpath pointing back at the original installs.
-    Returns an empty string if TF_ROCM_MULTIPLE_PATHS is not set.
+    Empty entries are dropped and trailing slashes are stripped. Returns an
+    empty list if the variable is not set.
     """
-    multiple_paths = repository_ctx.os.environ.get(_TF_ROCM_MULTIPLE_PATHS)
-    if not multiple_paths:
-        return ""
-    return ":".join([path + "/lib" for path in multiple_paths.split(":")])
+    rpaths = repository_ctx.os.environ.get(_TF_ROCM_CUSTOM_RPATHS, "")
+    return [p.strip().rstrip("/") for p in rpaths.split(":") if p.strip().rstrip("/")]
 
 def _remove_root_dir(path, root_dir):
     if path.startswith(root_dir + "/"):
@@ -479,31 +474,7 @@ def _setup_rocm_distro_dir(repository_ctx):
         _link_runtime_rocm_smi(repository_ctx, rocm_path)
         return _get_rocm_config(repository_ctx, bash_bin, _DISTRIBUTION_PATH, rocm_path)
 
-    # Check for multiple paths support (second priority)
-    multiple_paths = repository_ctx.os.environ.get(_TF_ROCM_MULTIPLE_PATHS)
-    if multiple_paths:
-        repository_ctx.file("rocm/.index")
-        paths_list = multiple_paths.split(":")
-        for rocm_custom_path in paths_list:
-            cmd = "find " + rocm_custom_path + "/* \\( -type f -o -type l \\)"
-            result = execute(repository_ctx, [bash_bin, "-c", cmd])
-            result_files = result.stdout.strip().split("\n") if result.stdout.strip() else []
-            for file_path in result_files:
-                relative_path = file_path[len(rocm_custom_path):]
-                symlink_path = _DISTRIBUTION_PATH + relative_path
-                if files_exist(repository_ctx, [symlink_path], bash_bin)[0]:
-                    fail("File already present: " + relative_path)
-                else:
-                    repository_ctx.symlink(file_path, symlink_path)
-        llvm_path = repository_ctx.os.environ.get(_LLVM_PATH)
-        if llvm_path:
-            repository_ctx.symlink(llvm_path, _DISTRIBUTION_PATH + "/llvm")
-            repository_ctx.symlink(llvm_path, _DISTRIBUTION_PATH + "/lib/llvm")
-            repository_ctx.symlink(llvm_path + "/amdgcn", _DISTRIBUTION_PATH + "/amdgcn")
-        repository_ctx.report_progress("Using ROCm from multiple paths: {}".format(multiple_paths))
-        return _get_rocm_config(repository_ctx, bash_bin, _DISTRIBUTION_PATH, _DISTRIBUTION_PATH)
-
-    # Check for custom URL-based distro (third priority)
+    # Check for custom URL-based distro (second priority)
     rocm_distro_url = repository_ctx.os.environ.get(_ROCM_DISTRO_URL)
     if rocm_distro_url:
         rocm_distro_hash = repository_ctx.os.environ.get(_ROCM_DISTRO_HASH)
@@ -556,6 +527,52 @@ def _link_runtime_rocm_smi(repository_ctx, rocm_path):
         if repository_ctx.path(source).exists and not repository_ctx.path(target).exists:
             repository_ctx.symlink(source, target)
 
+def _parse_clang_version(version_name):
+    """Returns a comparable key for numeric-aware sorting of clang versions."""
+    return [
+        (1, int(part), "") if part.isdigit() else (0, 0, part)
+        for part in version_name.split(".")
+    ]
+
+def _hipcc_resource_include_dirs(repository_ctx, rocm_toolkit_path):
+    """Returns builtin include directories for the distribution's clang.
+
+    hipcc compiles device code with them, so the crosstool has to declare them
+    as builtin includes when present. Their directory is named after the clang
+    version.
+    """
+    rocm_toolkit_rel = _remove_root_dir(rocm_toolkit_path, "rocm")
+    for clang_rel_dir in ("lib/llvm/lib/clang", "llvm/lib/clang"):
+        clang_dir = repository_ctx.path("{}/{}".format(rocm_toolkit_path, clang_rel_dir))
+        if not clang_dir.exists or not clang_dir.is_dir:
+            continue
+        candidates = []
+        for entry in clang_dir.readdir():
+            if not entry.is_dir:
+                continue
+            include_dir = entry.get_child("include")
+            if include_dir.exists and include_dir.is_dir:
+                candidates.append(include_dir)
+        if candidates:
+            include_dir = sorted(
+                candidates,
+                key = lambda path: _parse_clang_version(path.dirname.basename),
+            )[-1]
+            version = include_dir.dirname.basename
+            include_dirs = [
+                "%package(@local_config_rocm//rocm)%/{}/{}/{}/include".format(
+                    rocm_toolkit_rel,
+                    clang_rel_dir,
+                    version,
+                ),
+                str(include_dir),
+                # A dependency file can name the headers by the resolved path of
+                # a distribution that is symlinked into the repository.
+                str(include_dir.realpath),
+            ]
+            return list({d: None for d in include_dirs}.keys())
+    return []
+
 def _create_local_rocm_repository(repository_ctx):
     """Creates the repository containing files set up to build with ROCm."""
 
@@ -593,8 +610,9 @@ def _create_local_rocm_repository(repository_ctx):
             "%{rocm_version_number}": str(rocm_version_number),
             "%{rocm_root}": rocm_toolkit_path,
             "%{rocm_toolkit_path}": str(repository_ctx.path(rocm_config.rocm_toolkit_path)),
-            "%{rocm_lib_paths}": _rocm_lib_paths(repository_ctx),
             "%{hyhal_root}": str(repository_ctx.path(_hyhal_path(repository_ctx))),
+            "%{rocm_install_path}": rocm_config.install_path,
+            "%{rocm_custom_rpaths}": str(_rocm_custom_rpaths(repository_ctx)),
             "%{rocm_rbe_docker_image}": repository_ctx.os.environ.get(_TF_ROCM_RBE_DOCKER_IMAGE, _DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE),
             "%{rocm_rbe_pool}": repository_ctx.os.environ.get(_TF_ROCM_RBE_POOL, _DEFAULT_TF_ROCM_RBE_POOL),
         },
@@ -609,6 +627,10 @@ def _create_local_rocm_repository(repository_ctx):
     rocm_path = str(repository_ctx.path(rocm_config.rocm_toolkit_path).realpath)
 
     # Only expand template variables in the BUILD file
+    hipcc_resource_include_dirs = _hipcc_resource_include_dirs(
+        repository_ctx,
+        rocm_config.rocm_toolkit_path,
+    )
     repository_ctx.template(
         "crosstool/BUILD",
         tpl_paths["crosstool:BUILD.rocm"],
@@ -618,6 +640,12 @@ def _create_local_rocm_repository(repository_ctx):
             "%{rocm_path}": rocm_path,
             "%{rocm_host_include_directories}": str(
                 _rocm_host_include_directories(repository_ctx, rocm_path, rocm_version_number),
+            ),
+            "%{hipcc_resource_include_dirs}": str(hipcc_resource_include_dirs),
+            "%{host_compiler_prefix}": get_host_environ(
+                repository_ctx,
+                _GCC_HOST_COMPILER_PREFIX,
+                "/usr/bin",
             ),
         },
     )
@@ -647,7 +675,6 @@ def _create_local_rocm_repository(repository_ctx):
         "rocm/rocm_config/rocm_config.h",
         tpl_paths["rocm:rocm_config.h"],
         {
-            "%{rocm_toolkit_path}": rocm_config.install_path,
             "%{rocm_version_number}": rocm_config.rocm_version_number,
             "%{miopen_version_number}": rocm_config.miopen_version_number,
             "%{hipruntime_version_number}": rocm_config.hipruntime_version_number,
@@ -660,7 +687,6 @@ def _create_local_rocm_repository(repository_ctx):
         "rocm/rocm_config_hermetic/rocm_config.h",
         tpl_paths["rocm:rocm_config.h"],
         {
-            "%{rocm_toolkit_path}": str(repository_ctx.path(rocm_config.rocm_toolkit_path)),
             "%{rocm_version_number}": rocm_config.rocm_version_number,
             "%{miopen_version_number}": rocm_config.miopen_version_number,
             "%{hipruntime_version_number}": rocm_config.hipruntime_version_number,
@@ -727,8 +753,8 @@ _ENVIRONS = [
     "TF_NEED_CUDA",  # Needed by the `if_gpu_is_configured` macro
     "ROCM_PATH",
     _TF_ROCM_AMDGPU_TARGETS,
-    _TF_ROCM_MULTIPLE_PATHS,
-    _LLVM_PATH,
+    _TF_ROCM_CUSTOM_RPATHS,
+    _GCC_HOST_COMPILER_PREFIX,
     _TF_ROCM_RBE_DOCKER_IMAGE,
     _TF_ROCM_RBE_POOL,
     _TF_ROCM_RBE_SINGLE_GPU_POOL,

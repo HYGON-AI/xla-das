@@ -30,10 +30,13 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "xla/backends/cpu/alignment.h"
+#include "xla/backends/cpu/runtime/parallel_for_runner.h"
 #include "xla/backends/cpu/runtime/thread_pool_task_runner.h"
+#include "xla/custom_options.h"
 #include "xla/ffi/execution_context.h"
 #include "xla/runtime/device_id.h"
 #include "xla/service/cpu/executable.pb.h"
+#include "xla/service/cpu/function_library_loader.h"
 #include "xla/service/device_assignment.h"
 #include "xla/service/executable.h"
 #include "xla/shape.h"
@@ -55,9 +58,10 @@ class NanoRtExecutable {
       std::optional<ProgramShape> program_shape = std::nullopt);
 
   // Creates a new instance of the NanoRtExecutable from an AOT compilation
-  // result.
+  // result using `function_library_loader` to load compiled kernels.
   static absl::StatusOr<std::unique_ptr<NanoRtExecutable>> Create(
       CompilationResultProto aot_compilation_result,
+      FunctionLibraryLoader function_library_loader,
       std::optional<ProgramShape> program_shape = std::nullopt);
 
   // NanoRtExecutable can be asynchronous and return unavailable async value
@@ -70,6 +74,7 @@ class NanoRtExecutable {
    public:
     ExecuteOptions()
         : intra_op_thread_pool_(nullptr),
+          parallel_for_runner_(nullptr),
           task_runner_(nullptr),
           local_device_id_(0),
           global_device_id_(0),
@@ -87,7 +92,18 @@ class NanoRtExecutable {
     ExecuteOptions& set_intra_op_thread_pool(
         const Eigen::ThreadPoolDevice* intra_op_thread_pool);
 
+    // Sets an optional fork-join parallel runner for intra-op work. Does not
+    // take ownership.
+    ExecuteOptions& set_parallel_for_runner(
+        ParallelForRunner* parallel_for_runner) {
+      parallel_for_runner_ = parallel_for_runner;
+      return *this;
+    }
+
     ExecuteOptions& set_ffi_context(const ffi::ExecutionContext* ffi_context);
+
+    ExecuteOptions& set_custom_options(
+        std::shared_ptr<const CustomOptions> custom_options);
 
     ExecuteOptions& set_launch_id(int32_t launch_id);
 
@@ -97,6 +113,9 @@ class NanoRtExecutable {
     ExecuteOptions& set_device_assignment(DeviceAssignment* device_assignment);
 
     const Eigen::ThreadPoolDevice* intra_op_thread_pool() const;
+    ParallelForRunner* parallel_for_runner() const {
+      return parallel_for_runner_;
+    }
     ThreadPoolTaskRunner* task_runner() const;
 
     LocalDeviceId local_device_id() const { return local_device_id_; }
@@ -104,9 +123,13 @@ class NanoRtExecutable {
     DeviceAssignment* device_assignment() const { return device_assignment_; }
     int32_t launch_id() const { return launch_id_; }
     const ffi::ExecutionContext* ffi_context() const { return ffi_context_; }
+    const std::shared_ptr<const CustomOptions>& custom_options() const {
+      return custom_options_;
+    }
 
    private:
     const Eigen::ThreadPoolDevice* intra_op_thread_pool_;
+    ParallelForRunner* parallel_for_runner_;
     std::unique_ptr<ThreadPoolTaskRunner> task_runner_;
 
     LocalDeviceId local_device_id_;
@@ -119,6 +142,7 @@ class NanoRtExecutable {
     // hosts, the launch IDs may be used by the runtime to detect the mismatch.
     int32_t launch_id_;
     const ffi::ExecutionContext* ffi_context_;
+    std::shared_ptr<const CustomOptions> custom_options_;
   };
 
   // A non-owning read-only view into the XLA executable's argument buffer.
@@ -165,7 +189,6 @@ class NanoRtExecutable {
    public:
     explicit ManagedTemp(size_t size)
         : data_(CeilOfRatio(size, Align())), size_(size) {
-      ABSL_ANNOTATE_MEMORY_IS_INITIALIZED(data_.data(), data_.memsize());
       // Keep the rounded chunk tail inaccessible beyond the requested size.
       AnnotateMemory(data_.memsize(), size_);
     }

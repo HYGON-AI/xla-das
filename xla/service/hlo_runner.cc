@@ -35,11 +35,14 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/escaping.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
+#include "google/protobuf/descriptor.h"
 #include "google/protobuf/message.h"
 #include "tsl/platform/fingerprint.h"
 #include "tsl/platform/path.h"
@@ -49,6 +52,7 @@ limitations under the License.
 #include "xla/hlo/builder/xla_computation.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_print_options.h"
+#include "xla/hlo/ir/hlo_sharding.h"
 #include "xla/layout.h"
 #include "xla/literal.h"
 #include "xla/literal_util.h"
@@ -59,6 +63,7 @@ limitations under the License.
 #include "xla/runtime/device_id.h"
 #include "xla/service/computation_layout.h"
 #include "xla/service/device_assignment.h"
+#include "xla/service/hlo_module_config.h"
 #include "xla/service/hlo_runner_interface.h"
 #include "xla/shape_layout.h"
 #include "xla/shape_util.h"
@@ -68,10 +73,13 @@ limitations under the License.
 #include "xla/tsl/lib/io/zlib_compression_options.h"
 #include "xla/tsl/lib/io/zlib_inputstream.h"
 #include "xla/tsl/lib/io/zlib_outputbuffer.h"
+#include "xla/tsl/lib/strings/proto_serialization.h"
 #include "xla/tsl/platform/env.h"
+#include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/file_system.h"
 #include "xla/tsl/platform/threadpool.h"
 #include "xla/util.h"
+#include "xla/xla.pb.h"
 
 namespace xla {
 
@@ -229,7 +237,7 @@ class HloRunnerExecutable : public OpaqueExecutable {
   // Construct an internal executable with a PjRt executable that requires
   // loading prior to execution.
   HloRunnerExecutable(const HloRunner* absl_nonnull creator,
-                      std::unique_ptr<PjRtExecutable> executable)
+                      PjRtExecutableRef executable)
       : OpaqueExecutable(creator), executable_(std::move(executable)) {}
   // Construct an internal executable with a pre-loaded PjRt executable. This
   // only exists to support PjRt clients that do not implement Compile() and
@@ -239,7 +247,7 @@ class HloRunnerExecutable : public OpaqueExecutable {
       : OpaqueExecutable(creator),
         loaded_executable_(std::move(loaded_executable)) {}
 
-  PjRtExecutable* executable() const {
+  PjRtExecutableInterface* executable() const {
     if (executable_ != nullptr) {
       return executable_.get();
     }
@@ -269,7 +277,7 @@ class HloRunnerExecutable : public OpaqueExecutable {
   // If the executable is loaded, executable_ is null and loaded_executable_ is
   // non-null. The executable is loaded if and only if required, and is cached
   // thereafter.
-  std::unique_ptr<PjRtExecutable> executable_;
+  PjRtExecutableRef executable_;
   std::unique_ptr<PjRtLoadedExecutable> loaded_executable_;
 };
 
@@ -506,7 +514,7 @@ absl::StatusOr<std::unique_ptr<OpaqueExecutable>> HloRunner::CreateExecutable(
 
   // Attempt to compile without loading. If that fails, fall back to compile +
   // load functionality instead.
-  absl::StatusOr<std::unique_ptr<PjRtExecutable>> pjrt_executable =
+  absl::StatusOr<PjRtExecutableRef> pjrt_executable =
       pjrt_client_->Compile(computation, compile_options);
   if (pjrt_executable.ok()) {
     return std::make_unique<HloRunnerExecutable>(this,
@@ -531,7 +539,7 @@ HloRunner::DeserializeExecutable(const absl::string_view serialized) const {
   // handling the default case where it is not present. The options are
   // serialized with the executable and we can read them from there.
   // Remove this comment once the bug is closed.
-  absl::StatusOr<std::unique_ptr<PjRtExecutable>> pjrt_executable =
+  absl::StatusOr<PjRtExecutableRef> pjrt_executable =
       pjrt_client_->DeserializeExecutable(serialized, /*options=*/std::nullopt);
   if (pjrt_executable.ok()) {
     return std::make_unique<HloRunnerExecutable>(this,
@@ -670,13 +678,29 @@ absl::StatusOr<std::vector<Literal>> HloRunner::ExecuteReplicated(
         }
         // Aggregate results.
         std::vector<std::vector<std::unique_ptr<PjRtBuffer>>> results;
+        std::vector<std::string> failure_messages;
+        absl::Status first_failure_status = absl::OkStatus();
         for (int64_t i = 0; i < options.num_devices; ++i) {
           absl::StatusOr<std::vector<std::unique_ptr<PjRtBuffer>>>&
               replica_result = per_replica_results[i];
           if (!replica_result.ok()) {
-            return replica_result.status();
+            first_failure_status.Update(replica_result.status());
+            failure_messages.push_back(
+                absl::StrFormat("%s: %s", id_to_device_ptr[i]->DebugString(),
+                                replica_result.status().message()));
+          } else {
+            results.push_back(*std::move(replica_result));
           }
-          results.push_back(*std::move(replica_result));
+        }
+        if (!failure_messages.empty()) {
+          if (failure_messages.size() == 1) {
+            return first_failure_status;
+          }
+          return tsl::errors::CreateWithUpdatedMessage(
+              first_failure_status,
+              absl::StrCat("Execution failed on ", failure_messages.size(),
+                           " devices:\n\n",
+                           absl::StrJoin(failure_messages, "\n\n")));
         }
         return results;
       },
@@ -989,37 +1013,71 @@ absl::StatusOr<DeviceAssignment> HloRunner::GetDefaultDeviceAssignment(
 namespace {
 
 std::string SerializeDeterministically(const tsl::protobuf::Message& message) {
-  const size_t size = message.ByteSizeLong();
   std::string buffer;
-  buffer.resize(size);
-  tsl::protobuf::io::StringOutputStream string_stream(&buffer);
-  tsl::protobuf::io::CodedOutputStream coded_stream(&string_stream);
-  coded_stream.SetSerializationDeterministic(true);
-  message.SerializeWithCachedSizes(&coded_stream);
+  CHECK(tsl::SerializeToStringDeterministic(message, &buffer));
   return buffer;
 }
 
+void ClearNonSemanticDebugOptions(DebugOptions* debug_options) {
+  const tsl::protobuf::Descriptor* descriptor = debug_options->GetDescriptor();
+  const tsl::protobuf::Reflection* reflection = debug_options->GetReflection();
+  for (int i = 0; i < descriptor->field_count(); ++i) {
+    const tsl::protobuf::FieldDescriptor* field = descriptor->field(i);
+    if (absl::StartsWith(field->name(), "xla_dump_")) {
+      reflection->ClearField(debug_options, field);
+    }
+  }
+}
+
 std::string MakeFilename(const HloModule& module, const bool run_hlo_passes) {
-  // Fingerprint the HLO module, including its names.
+  // Stream HLO text (including large and tuple constants) directly through
+  // HighwayHashPrinter without materializing the full module string.
+  HloPrintOptions print_options = HloPrintOptions::Default();
+  print_options.set_print_large_constants(true);
   tsl::Fprint128 fingerprint =
-      tsl::Fingerprint128(module.ToString(HloPrintOptions::Default()));
+      tsl::Fingerprint128(module.GetFingerprint128(print_options));
   // Fingerprint the run_hlo_passes flag, as this is an input from the test.
   fingerprint = tsl::FingerprintCat128(
       fingerprint, tsl::Fingerprint128(run_hlo_passes ? "true" : "false"));
-  // Fingerprint the HLO module's compilation environment, as this is not
-  // captured in the HLO module fingerprint.
   fingerprint = tsl::FingerprintCat128(
       fingerprint, tsl::Fingerprint128(SerializeDeterministically(
                        module.comp_envs().ToProto())));
-
-  if (module.config().has_static_device_assignment()) {
-    // Test cases may compile the same module with different device assignments
-    // (for example, to test different topologies). We include the device
-    // assignment in the fingerprint to tell them apart.
+  // Fingerprint the full HloModuleConfig (including DebugOptions, SPMD flags,
+  // FDO profile, and static device assignment), clearing non semantic dump
+  // options so test time dump flags do not cause AOT misses.
+  HloModuleConfigProto config_proto = module.config().ToProto();
+  // HloModuleConfig::ToProto() omits page_size_kib_ and
+  // pre_simulation_device_assignment_; populate/fingerprint both explicitly.
+  config_proto.set_page_size_kib(module.config().page_size_kib());
+  ClearNonSemanticDebugOptions(config_proto.mutable_debug_options());
+  fingerprint = tsl::FingerprintCat128(
+      fingerprint,
+      tsl::Fingerprint128(SerializeDeterministically(config_proto)));
+  if (module.config().has_pre_simulation_device_assignment()) {
     DeviceAssignmentProto da_proto;
-    module.config().static_device_assignment().Serialize(&da_proto);
+    module.config().pre_simulation_device_assignment().Serialize(&da_proto);
+    fingerprint = tsl::FingerprintCat128(
+        fingerprint, tsl::Fingerprint128("pre_simulation_device_assignment"));
     fingerprint = tsl::FingerprintCat128(
         fingerprint, tsl::Fingerprint128(SerializeDeterministically(da_proto)));
+  }
+  // Fingerprint module level SPMD shardings, which HloModule::ToString omits.
+  if (module.has_spmd_output_sharding()) {
+    fingerprint = tsl::FingerprintCat128(
+        fingerprint, tsl::Fingerprint128("spmd_output_sharding"));
+    fingerprint = tsl::FingerprintCat128(
+        fingerprint, tsl::Fingerprint128(SerializeDeterministically(
+                         module.spmd_output_sharding().ToProto())));
+  }
+  if (module.has_spmd_parameters_shardings()) {
+    fingerprint = tsl::FingerprintCat128(
+        fingerprint, tsl::Fingerprint128("spmd_parameters_shardings"));
+    for (const HloSharding& param_sharding :
+         module.spmd_parameters_shardings()) {
+      fingerprint = tsl::FingerprintCat128(
+          fingerprint, tsl::Fingerprint128(SerializeDeterministically(
+                           param_sharding.ToProto())));
+    }
   }
 
   // Convert the fingerprint into a hex string and concatenate it with the

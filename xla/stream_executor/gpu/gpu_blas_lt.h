@@ -200,10 +200,6 @@ struct GroupedGemmConfig {
   xla::GroupedGemmConfigProto ToProto() const;
 };
 
-// Bit set in a BlasLt::Epilogue value to request the auxiliary output (the
-// pre-activation values) of the epilogue.
-inline constexpr int kEpilogueAuxFlag = 1024;
-
 struct BlasLt {
   enum class Epilogue {
     kDefault = 1,                   // No special postprocessing
@@ -212,20 +208,13 @@ struct BlasLt {
     kBiasThenReLU = kBias | kReLU,  // Apply bias and then ReLU transform
     kGELU = 32,  // Apply GELU point-wise transform to the results
     kSILU = 64,  // Apply swish point-wise transform to the results
-    kSILUWithAux =
-        kSILU | kEpilogueAuxFlag,          // Apply swish with auxiliary output
-    kGELUWithAux = 32 | kEpilogueAuxFlag,  // Apply GELU with auxiliary output.
+    kSILUWithAux = kSILU | 1024,    // Apply swish with auxiliary output
+    kGELUWithAux = 32 | 1024,       // Apply GELU with auxiliary output.
     kBiasThenGELU = kBias | kGELU,  // Apply bias and then approximate GELU.
     kBiasThenSILU = kBias | kSILU,  // Apply bias and then approximate Swish.
-    kBiasThenGELUWithAux = kBiasThenGELU | kEpilogueAuxFlag,
-    kBiasThenSILUWithAux = kBiasThenSILU | kEpilogueAuxFlag,
+    kBiasThenGELUWithAux = kBiasThenGELU | 1024,
+    kBiasThenSILUWithAux = kBiasThenSILU | 1024,
   };
-
-  // Returns true if the epilogue writes an auxiliary output (the pre-activation
-  // values), i.e. it carries kEpilogueAuxFlag.
-  static bool IsAuxEpilogue(Epilogue epilogue) {
-    return (static_cast<int>(epilogue) & kEpilogueAuxFlag) != 0;
-  }
 
   static absl::StatusOr<Epilogue> EpilogueFromProto(
       const xla::BlasLtEpilogueProto& proto);

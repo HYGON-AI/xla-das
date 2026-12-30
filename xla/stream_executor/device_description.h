@@ -54,13 +54,7 @@ class ExecutionUnitDescription {
     // need to multiply this number by 2 in their calculations.
     int32_t ops_per_clock = 0;
 
-    bool operator==(const RateInfo& rhs) const {
-      return units_per_core == rhs.units_per_core &&
-             clock_rate_ghz == rhs.clock_rate_ghz &&
-             ops_per_clock == rhs.ops_per_clock;
-    }
-
-    bool operator!=(const RateInfo& rhs) const { return !(*this == rhs); }
+    friend bool operator==(const RateInfo&, const RateInfo&) = default;
   };
 
   // Sets or overwrites the `RateInfo` for a specific `dtype`.
@@ -83,13 +77,8 @@ class ExecutionUnitDescription {
   static absl::StatusOr<ExecutionUnitDescription> FromProto(
       const ExecutionUnitDescriptionProto& proto);
 
-  bool operator==(const ExecutionUnitDescription& other) const {
-    return rate_infos_ == other.rate_infos_;
-  }
-
-  bool operator!=(const ExecutionUnitDescription& other) const {
-    return !(*this == other);
-  }
+  friend bool operator==(const ExecutionUnitDescription&,
+                         const ExecutionUnitDescription&) = default;
 
  private:
   absl::flat_hash_map<xla::PrimitiveType, RateInfo> rate_infos_;
@@ -148,6 +137,17 @@ class GpuComputeCapability {
     return std::get_if<OneAPIComputeCapability>(&compute_capability_);
   }
 
+  // Returns true if kernels can be launched with cluster dimensions.
+  bool SupportsClusterLaunch() const {
+    if (auto ptr = cuda_compute_capability()) {
+      return ptr->IsAtLeastHopper();
+    }
+    if (auto ptr = rocm_compute_capability()) {
+      return ptr->has_cluster_support();
+    }
+    return false;
+  }
+
   std::string ToString() const {
     if (auto ptr = cuda_compute_capability()) {
       return ptr->ToString();
@@ -163,15 +163,8 @@ class GpuComputeCapability {
   static absl::StatusOr<GpuComputeCapability> FromProto(
       const GpuComputeCapabilityProto& proto);
 
-  friend bool operator==(const GpuComputeCapability& lhs,
-                         const GpuComputeCapability& rhs) {
-    return lhs.compute_capability_ == rhs.compute_capability_;
-  }
-
-  friend bool operator!=(const GpuComputeCapability& lhs,
-                         const GpuComputeCapability& rhs) {
-    return !(lhs == rhs);
-  }
+  friend bool operator==(const GpuComputeCapability&,
+                         const GpuComputeCapability&) = default;
 
  private:
   std::variant<CudaComputeCapability, RocmComputeCapability,
@@ -193,13 +186,8 @@ struct DeviceInterconnectInfo {
            cluster_uuid != "00000000-0000-0000-0000-000000000000";
   }
 
-  bool operator==(const DeviceInterconnectInfo& other) const {
-    return active_links == other.active_links &&
-           cluster_uuid == other.cluster_uuid && clique_id == other.clique_id;
-  }
-  bool operator!=(const DeviceInterconnectInfo& other) const {
-    return !(*this == other);
-  }
+  friend bool operator==(const DeviceInterconnectInfo&,
+                         const DeviceInterconnectInfo&) = default;
 
   DeviceInterconnectInfoProto ToProto() const {
     DeviceInterconnectInfoProto proto;
@@ -355,6 +343,10 @@ class DeviceDescription {
   // host and device.)
   int64_t memory_bandwidth() const { return memory_bandwidth_; }
 
+  // Returns the memory bus width in bits. Absent when it was not discovered or
+  // is missing from an older target description. A reported zero is preserved.
+  std::optional<int64_t> memory_bus_width() const { return memory_bus_width_; }
+
   // Returns the device's memory clock rate in GHz.
   float mem_clock_ghz() const { return mem_clock_ghz_; }
 
@@ -489,9 +481,6 @@ class DeviceDescription {
       const GpuDeviceInfoProto& proto);
 
   bool operator==(const DeviceDescription& other) const;
-  bool operator!=(const DeviceDescription& other) const {
-    return !(*this == other);
-  }
 
   // For string values that are not available via the underlying platform, this
   // value will be provided.
@@ -551,6 +540,9 @@ class DeviceDescription {
   void set_device_memory_size(int64_t value) { device_memory_size_ = value; }
   void set_l2_cache_size(int64_t value) { l2_cache_size_ = value; }
   void set_memory_bandwidth(int64_t value) { memory_bandwidth_ = value; }
+  void set_memory_bus_width(std::optional<int64_t> value) {
+    memory_bus_width_ = value;
+  }
   void set_pcie_bandwidth(int64_t value) { pcie_bandwidth_ = value; }
   void set_mem_clock_ghz(float value) { mem_clock_ghz_ = value; }
 
@@ -660,6 +652,7 @@ class DeviceDescription {
   int64_t l2_cache_size_ = kUninitialized<int64_t>;
 
   int64_t memory_bandwidth_ = kUninitialized<int64_t>;
+  std::optional<int64_t> memory_bus_width_;
   int64_t pcie_bandwidth_ = kUninitialized<int64_t>;
   float mem_clock_ghz_ = kUninitialized<float>;
 

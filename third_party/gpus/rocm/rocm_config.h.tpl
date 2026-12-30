@@ -1,5 +1,5 @@
 /* Copyright 2015 The TensorFlow Authors. All Rights Reserved.
-   Modified by Hygon Information Technology Co., Ltd., 2026.
+
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -15,8 +15,6 @@ limitations under the License.
 
 #ifndef ROCM_ROCM_CONFIG_H_
 #define ROCM_ROCM_CONFIG_H_
-
-#define TF_ROCM_TOOLKIT_PATH "%{rocm_toolkit_path}"
 
 #define TF_ROCM_VERSION %{rocm_version_number}
 #define TF_MIOPEN_VERSION %{miopen_version_number}

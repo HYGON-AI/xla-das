@@ -60,7 +60,7 @@ std::vector<std::string> GetRocmPassNames(absl::string_view gfx,
   CreateTritonPipeline(
       &pm, stream_executor::GpuComputeCapability(std::move(rocm_cc)),
       /*num_warps=*/4, /*num_ctas=*/1, /*num_stages=*/2, /*mfma_size=*/0,
-      tuning);
+      /*kpack=*/1, tuning);
   return GetPassNames(pm);
 }
 

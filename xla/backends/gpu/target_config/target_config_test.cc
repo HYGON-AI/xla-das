@@ -18,6 +18,8 @@ limitations under the License.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <optional>
 #include <string>
 
 #include "absl/status/status.h"
@@ -106,6 +108,62 @@ TEST(TargetConfigTest, CompareEqualFromSameProto) {
   EXPECT_THAT(config1, ::testing::Eq(config2));
 }
 
+TEST(TargetConfigTest, MatchesTargetConfigMemoryBusWidth) {
+  const struct {
+    std::optional<int64_t> local_width;
+    std::optional<int64_t> target_width;
+    bool matches;
+  } cases[] = {
+      {std::nullopt, std::nullopt, true},
+      {5120, std::nullopt, true},
+      {0, std::nullopt, true},
+      {std::nullopt, 5120, false},
+      {std::nullopt, 0, false},
+      {5120, 5120, true},
+      {5120, 4096, false},
+      {5120, 0, false},
+      {0, 5120, false},
+      {0, 0, true},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "local=" << ::testing::PrintToString(test_case.local_width)
+                 << ", target="
+                 << ::testing::PrintToString(test_case.target_width));
+    ASSERT_OK_AND_ASSIGN(auto local, GpuTargetConfig::FromProto({}));
+    local.device_description.set_memory_bus_width(test_case.local_width);
+    auto target = local;
+    target.device_description.set_memory_bus_width(test_case.target_width);
+    const auto local_before = local;
+    const auto target_before = target;
+
+    EXPECT_EQ(local.MatchesTargetConfig(target), test_case.matches);
+    EXPECT_EQ(local, local_before);
+    EXPECT_EQ(target, target_before);
+    EXPECT_EQ(local == target, test_case.local_width == test_case.target_width);
+  }
+}
+
+TEST(TargetConfigTest, LegacyTargetStillRequiresOtherFieldsToMatch) {
+  ASSERT_OK_AND_ASSIGN(auto local, GpuTargetConfig::FromProto({}));
+  local.device_description.set_memory_bus_width(5120);
+  local.device_description.set_core_count(80);
+  local.platform_name = "CUDA";
+  local.device_description_str = "test GPU";
+  auto target = local;
+  target.device_description.set_memory_bus_width(std::nullopt);
+  ASSERT_TRUE(local.MatchesTargetConfig(target));
+
+  target.device_description.set_core_count(81);
+  EXPECT_FALSE(local.MatchesTargetConfig(target));
+  target.device_description.set_core_count(80);
+  target.platform_name = "ROCM";
+  EXPECT_FALSE(local.MatchesTargetConfig(target));
+  target.platform_name = "CUDA";
+  target.device_description_str = "different GPU";
+  EXPECT_FALSE(local.MatchesTargetConfig(target));
+}
+
 TEST(TargetConfigTest, GetTargetConfigFromFile) {
   std::string filename =
       tsl::io::JoinPath(testing::TempDir(), "target_config.textproto");
@@ -120,6 +178,73 @@ TEST(TargetConfigTest, GetTargetConfigFromFile) {
                        GetTargetConfigFromFile(filename));
   EXPECT_EQ(config.platform_name, "platform");
   EXPECT_EQ(config.device_description.threads_per_block_limit(), 5);
+}
+
+TEST(TargetConfigTest, FromProtoPreservesExplicitDeviceName) {
+  stream_executor::GpuTargetConfigProto config_proto;
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        platform_name: "CUDA"
+        gpu_device_info { name: "NVIDIA B300 SXM6 AC" }
+        device_description_str: "NVIDIA B300"
+      )pb",
+      &config_proto));
+
+  ASSERT_OK_AND_ASSIGN(GpuTargetConfig config,
+                       GpuTargetConfig::FromProto(config_proto));
+  EXPECT_EQ(config.device_description.name(), "NVIDIA B300 SXM6 AC");
+  EXPECT_EQ(config.device_description_str, "NVIDIA B300");
+
+  stream_executor::GpuTargetConfigProto round_trip = config.ToProto();
+  EXPECT_EQ(round_trip.gpu_device_info().name(), "NVIDIA B300 SXM6 AC");
+  EXPECT_EQ(round_trip.device_description_str(), "NVIDIA B300");
+}
+
+TEST(TargetConfigTest, EmbeddedB300SpecPreservesGpuDeviceInfoName) {
+  ASSERT_OK_AND_ASSIGN(stream_executor::GpuTargetConfigProto config_proto,
+                       GetGpuTargetConfig(GpuModel::B300));
+  ASSERT_FALSE(config_proto.gpu_device_info().name().empty());
+  ASSERT_NE(config_proto.gpu_device_info().name(), "<undefined>");
+
+  ASSERT_OK_AND_ASSIGN(GpuTargetConfig config,
+                       GpuTargetConfig::FromProto(config_proto));
+  EXPECT_EQ(config.device_description.name(),
+            config_proto.gpu_device_info().name());
+  EXPECT_EQ(config.device_description_str,
+            config_proto.device_description_str());
+}
+
+TEST(TargetConfigTest, FromProtoFallsBackToDeviceDescriptionStrWhenNameEmpty) {
+  stream_executor::GpuTargetConfigProto config_proto;
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        platform_name: "CUDA"
+        gpu_device_info { threads_per_block_limit: 1024 }
+        device_description_str: "NVIDIA A100 80GB PCIe"
+      )pb",
+      &config_proto));
+
+  ASSERT_OK_AND_ASSIGN(GpuTargetConfig config,
+                       GpuTargetConfig::FromProto(config_proto));
+  EXPECT_EQ(config.device_description.name(), "NVIDIA A100 80GB PCIe");
+  EXPECT_EQ(config.device_description_str, "NVIDIA A100 80GB PCIe");
+}
+
+TEST(TargetConfigTest,
+     FromProtoFallsBackToDeviceDescriptionStrWhenNameUndefined) {
+  stream_executor::GpuTargetConfigProto config_proto;
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        platform_name: "CUDA"
+        gpu_device_info { name: "<undefined>" }
+        device_description_str: "NVIDIA H100 80GB HBM3"
+      )pb",
+      &config_proto));
+
+  ASSERT_OK_AND_ASSIGN(GpuTargetConfig config,
+                       GpuTargetConfig::FromProto(config_proto));
+  EXPECT_EQ(config.device_description.name(), "NVIDIA H100 80GB HBM3");
+  EXPECT_EQ(config.device_description_str, "NVIDIA H100 80GB HBM3");
 }
 
 }  // namespace

@@ -135,13 +135,14 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
   pm->addPass(mt::gpu::createTritonGPUReorderInstructions());
   pm->addPass(mt::createTritonLoopAwareCSE());
   pm->addPass(mlir::createSymbolDCEPass());
-  pm->addPass(ttng::createTritonGPUFenceInsertion({cuda_cc_as_int}));
   pm->addPass(ttng::createTritonNvidiaGPUMMALoweringPass());
   pm->addPass(
       ttng::createTritonNvidiaGPUHoistMBarrierLifecyclePass({cuda_cc_as_int}));
   pm->addPass(mlir::createSCCPPass());
   pm->addPass(mlir::createCSEPass());
   pm->addPass(mlir::createCanonicalizerPass());
+  pm->addPass(ttng::createTritonNvidiaGPUInsertRemoteSharedStoreBarriersPass(
+      {cuda_cc_as_int}));
   // Corresponds to "mod.get_tensordesc_metadata()"
   // in @triton//:third_party/nvidia/backend/compiler.py
   pm->addPass(mt_xla::createExtractTmaInfoPass());

@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include "xla/backends/gpu/transforms/horizontal_fusion.h"
+#include "xla/backends/gpu/hlo/transforms/fusion/horizontal_fusion.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -609,7 +609,7 @@ ENTRY main {
 
   MatchOptimizedHlo(kHloText, R"(
 // CHECK: %horizontal_fusion_computation
-// CHECK: ((f32[16]{0}, s32[16]{0}), (f32[16]{0}, s32[16]{0})) fusion({{.*}}), kind=kInput
+// CHECK: ((f32[16]{0}, s32[16]{0}), (f32[16]{0}, s32[16]{0})) fusion({{.*}}), kind={{kInput|kCustom}}
 // CHECK: ENTRY %main
 // CHECK: fusion({{.*}}), kind=kCustom, calls=%horizontal_fusion_computation
 )");

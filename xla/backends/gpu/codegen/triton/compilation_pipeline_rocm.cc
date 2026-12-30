@@ -16,8 +16,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
-// TODO(ROCm): Enable and include ROCm Triton passes when ROCm Triton is
-// included in build.
 
 #include <cstdlib>
 #include <string>
@@ -134,7 +132,7 @@ static bool is_in_thread_transpose_enabled(
 static void MakeTTGIR(mlir::OpPassManager* pm,
                       const stream_executor::RocmComputeCapability& rocm_cc,
                       int num_warps, int num_ctas, int num_stages,
-                      int mfma_size, const TritonHcuTuning& hcu_tuning) {
+                      int mfma_size, int kpack, const TritonHcuTuning& hcu_tuning) {
   const bool is_hcu = IsHcuRocmTarget(rocm_cc);
   pm->addPass(mt::createConvertTritonToTritonGPU(
       {absl::StrCat("hip:", rocm_cc.gfx_version()), num_warps,
@@ -152,6 +150,7 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
     mlir::TritonAMDGPUAccelerateMatmulOptions accelerate_matmul_options;
     accelerate_matmul_options.gfxArch = rocm_cc.gfx_version();
     accelerate_matmul_options.matrixInstructionSize = mfma_size;
+    accelerate_matmul_options.kPack = rocm_cc.gfx9_mi350() ? 1 : kpack;
     pm->addPass(
         mlir::createTritonAMDGPUAccelerateMatmul(accelerate_matmul_options));
   }
@@ -177,7 +176,6 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
   pm->addPass(mlir::createCanonicalizerPass());
 
   // TODO(ROCm) Modify when corresponding run time flags are introduced.
-  std::string schedule_hint = "none";
 
   bool use_async_copy = is_async_copy_enabled(rocm_cc);
   bool use_block_pingpong =
@@ -216,8 +214,6 @@ static void MakeTTGIR(mlir::OpPassManager* pm,
         mlir::createTritonAMDGPUInThreadTranspose());
     pm->addPass(mt::gpu::createTritonGPURemoveLayoutConversions());
   }
-  pm->addNestedPass<mlir::triton::FuncOp>(
-      mlir::createTritonAMDGPUMoveUpPrologueLoads());
   if (use_block_pingpong && num_stages > 1) {
     pm->addPass(mlir::createTritonAMDGPUBlockPingpong({num_stages}));
   }
@@ -314,11 +310,11 @@ static void MakeLLIR(mlir::OpPassManager* pm,
 void CreateTritonRocmPipeline(
     mlir::OpPassManager* pm,
     const stream_executor::RocmComputeCapability& rocm_cc, int num_warps,
-    int num_ctas, int num_stages, int mfma_size,
+    int num_ctas, int num_stages, int mfma_size, int kpack,
     const TritonHcuTuning& hcu_tuning) {
   const TritonHcuTuning tuning = ApplyHcuTuningEnvOverrides(hcu_tuning);
   MakeTTIR(pm, rocm_cc);
-  MakeTTGIR(pm, rocm_cc, num_warps, num_ctas, num_stages, mfma_size, tuning);
+  MakeTTGIR(pm, rocm_cc, num_warps, num_ctas, num_stages, mfma_size, kpack, tuning);
   MakeLLIR(pm, rocm_cc, num_stages, tuning);
 }
 

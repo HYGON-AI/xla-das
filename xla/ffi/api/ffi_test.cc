@@ -49,6 +49,9 @@ limitations under the License.
 #include "xla/ffi/invoke.h"
 #include "xla/ffi/type_registry.h"
 #include "xla/primitive_util.h"
+#include "xla/runtime/device_id.h"
+#include "xla/runtime/logical_device_id.h"
+#include "xla/service/device_assignment.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/device_address_allocator.h"
 #include "xla/tsl/concurrency/async_value_ref.h"
@@ -186,6 +189,7 @@ TEST(FfiTest, DataTypeEnumValue) {
   EXPECT_EQ(encoded(PrimitiveType::F8E4M3FNUZ), encoded(DataType::F8E4M3FNUZ));
   EXPECT_EQ(encoded(PrimitiveType::F8E3M4), encoded(DataType::F8E3M4));
   EXPECT_EQ(encoded(PrimitiveType::F8E8M0FNU), encoded(DataType::F8E8M0FNU));
+  EXPECT_EQ(encoded(PrimitiveType::F8E5M3FNU), encoded(DataType::F8E5M3FNU));
 }
 
 TEST(FfiTest, DataTypeByteWidth) {
@@ -258,6 +262,74 @@ TEST(FfiTest, DataTypeByteWidth) {
             ByteWidth(DataType::F8E3M4));
   EXPECT_EQ(primitive_util::ByteWidth(PrimitiveType::F8E8M0FNU),
             ByteWidth(DataType::F8E8M0FNU));
+  EXPECT_EQ(primitive_util::ByteWidth(PrimitiveType::F8E5M3FNU),
+            ByteWidth(DataType::F8E5M3FNU));
+}
+
+TEST(FfiTest, DataTypeStorageBitWidth) {
+  EXPECT_EQ(0, StorageBitWidth(DataType::TOKEN));
+  EXPECT_EQ(0, StorageBitWidth(DataType::INVALID));
+
+  std::pair<PrimitiveType, DataType> types[] = {
+      {PrimitiveType::PRED, DataType::PRED},
+      {PrimitiveType::S1, DataType::S1},
+      {PrimitiveType::S2, DataType::S2},
+      {PrimitiveType::S4, DataType::S4},
+      {PrimitiveType::S8, DataType::S8},
+      {PrimitiveType::S16, DataType::S16},
+      {PrimitiveType::S32, DataType::S32},
+      {PrimitiveType::S64, DataType::S64},
+      {PrimitiveType::U1, DataType::U1},
+      {PrimitiveType::U2, DataType::U2},
+      {PrimitiveType::U4, DataType::U4},
+      {PrimitiveType::U8, DataType::U8},
+      {PrimitiveType::U16, DataType::U16},
+      {PrimitiveType::U32, DataType::U32},
+      {PrimitiveType::U64, DataType::U64},
+      {PrimitiveType::F16, DataType::F16},
+      {PrimitiveType::F32, DataType::F32},
+      {PrimitiveType::F64, DataType::F64},
+      {PrimitiveType::BF16, DataType::BF16},
+      {PrimitiveType::C64, DataType::C64},
+      {PrimitiveType::C128, DataType::C128},
+      {PrimitiveType::F4E2M1FN, DataType::F4E2M1FN},
+      {PrimitiveType::F8E5M2, DataType::F8E5M2},
+      {PrimitiveType::F8E4M3, DataType::F8E4M3},
+      {PrimitiveType::F8E4M3FN, DataType::F8E4M3FN},
+      {PrimitiveType::F8E4M3B11FNUZ, DataType::F8E4M3B11FNUZ},
+      {PrimitiveType::F8E5M2FNUZ, DataType::F8E5M2FNUZ},
+      {PrimitiveType::F8E4M3FNUZ, DataType::F8E4M3FNUZ},
+      {PrimitiveType::F8E3M4, DataType::F8E3M4},
+      {PrimitiveType::F8E8M0FNU, DataType::F8E8M0FNU},
+      {PrimitiveType::F8E5M3FNU, DataType::F8E5M3FNU},
+  };
+  for (auto [primitive_type, data_type] : types) {
+    EXPECT_EQ(primitive_util::StorageBitWidth(primitive_type),
+              StorageBitWidth(data_type))
+        << primitive_util::LowercasePrimitiveTypeName(primitive_type);
+  }
+}
+
+TEST(FfiTest, BufferSizeBytes) {
+  std::vector<uint8_t> storage(16);
+  std::vector<int64_t> dims = {3};
+  auto size_bytes = [&](DataType dtype) {
+    XLA_FFI_Buffer buffer =
+        MakeBuffer(dtype, absl::MakeSpan(storage), absl::MakeSpan(dims));
+    return AnyBuffer(&buffer).size_bytes();
+  };
+
+  EXPECT_EQ(size_bytes(DataType::F32), 12);
+  EXPECT_EQ(size_bytes(DataType::PRED), 3);
+  EXPECT_EQ(size_bytes(DataType::S4), 2);
+  EXPECT_EQ(size_bytes(DataType::U2), 1);
+  EXPECT_EQ(size_bytes(DataType::TOKEN), 0);
+
+  // The header-only API has no native types for sub-byte dtypes, so typed
+  // buffers can only be checked for byte-sized dtypes.
+  XLA_FFI_Buffer pred =
+      MakeBuffer(DataType::PRED, absl::MakeSpan(storage), absl::MakeSpan(dims));
+  EXPECT_EQ(Buffer<DataType::PRED>(&pred).size_bytes(), 3);
 }
 
 TEST(FfiTest, ErrorEnumValue) {
@@ -534,6 +606,174 @@ TEST(FfiTest, DeviceOrdinal) {
 
   TF_ASSERT_OK(status);
 }
+
+namespace {
+
+static_assert(!internal::IsStageCompatibleCtx<
+              LogicalDeviceInfo, ExecutionStage::kInstantiate>::value);
+static_assert(internal::IsStageCompatibleCtx<LogicalDeviceInfo,
+                                             ExecutionStage::kPrepare>::value);
+static_assert(internal::IsStageCompatibleCtx<
+              LogicalDeviceInfo, ExecutionStage::kInitialize>::value);
+static_assert(internal::IsStageCompatibleCtx<LogicalDeviceInfo,
+                                             ExecutionStage::kExecute>::value);
+static_assert(internal::IsStageCompatibleCtx<LogicalDeviceInfo,
+                                             ExecutionStage::kRecord>::value);
+
+TEST(FfiTest, LogicalDeviceInfo) {
+  auto call_frame = CallFrameBuilder(/*num_args=*/0, /*num_rets=*/0).Build();
+  int handler_calls = 0;
+  auto handler = Ffi::Bind().Ctx<LogicalDeviceInfo>().Ctx().To(
+      [&](LogicalDeviceInfo info, Context ctx) {
+        ++handler_calls;
+        EXPECT_EQ(info.replica_id, 1);
+        EXPECT_EQ(info.partition_id, 2);
+        EXPECT_EQ(info.replica_count, 2);
+        EXPECT_EQ(info.partition_count, 3);
+        auto from_context = ctx.get<LogicalDeviceInfo>();
+        EXPECT_TRUE(from_context.has_value());
+        if (from_context.has_value()) {
+          EXPECT_EQ(from_context->replica_id, info.replica_id);
+          EXPECT_EQ(from_context->partition_id, info.partition_id);
+          EXPECT_EQ(from_context->replica_count, info.replica_count);
+          EXPECT_EQ(from_context->partition_count, info.partition_count);
+        }
+        return Error::Success();
+      });
+
+  DeviceAssignment assignment(/*replica_count=*/2, /*computation_count=*/3);
+  assignment(1, 2) = 7;
+  const DevicePlacement placement(assignment, GlobalDeviceId(7),
+                                  LogicalDeviceId{1, 2});
+  InvokeContext context;
+  context.device_placement = &placement;
+  ASSERT_OK(Invoke(Api(), *handler, call_frame, context));
+  EXPECT_EQ(handler_calls, 1);
+}
+
+TEST(FfiTest, LogicalDeviceInfoUnavailableAtInstantiate) {
+  auto call_frame = CallFrameBuilder(/*num_args=*/0, /*num_rets=*/0).Build();
+  auto handler = Ffi::BindInstantiate().Ctx().To([](Context ctx) {
+    auto info = ctx.get<LogicalDeviceInfo>();
+    return info.has_value() ? Error::Success() : info.error();
+  });
+  EXPECT_THAT(
+      Invoke(Api(), *handler, call_frame, {}, ExecutionStage::kInstantiate),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("requires an execution device assignment")));
+}
+
+TEST(FfiTest, LogicalDeviceInfoNullContext) {
+  XLA_FFI_LogicalDeviceInfo_Get_Args args = {};
+  args.struct_size = XLA_FFI_LogicalDeviceInfo_Get_Args_STRUCT_SIZE;
+  XLA_FFI_Error* error = Api()->XLA_FFI_LogicalDeviceInfo_Get(&args);
+  ASSERT_NE(error, nullptr);
+  Error status = internal::ErrorPolicy::TakeError(Api(), error);
+  EXPECT_EQ(status.errc(), ErrorCode::kInvalidArgument);
+  EXPECT_THAT(status.message(), HasSubstr("invocation context is null"));
+}
+
+XLA_FFI_Error* ExpectLogicalDeviceInfoError(
+    XLA_FFI_CallFrame* frame, XLA_FFI_LogicalDeviceInfo_Get_Args* args,
+    XLA_FFI_Error_Code expected) {
+  args->ctx = frame->ctx;
+  XLA_FFI_Error* error = frame->api->XLA_FFI_LogicalDeviceInfo_Get(args);
+  EXPECT_NE(error, nullptr);
+  if (error != nullptr) {
+    XLA_FFI_Error_GetDetails_Args details = {};
+    details.struct_size = XLA_FFI_Error_GetDetails_Args_STRUCT_SIZE;
+    details.error = error;
+    frame->api->XLA_FFI_Error_GetDetails(&details);
+    EXPECT_EQ(details.errc, expected);
+  }
+  return error;
+}
+
+TEST(FfiTest, LogicalDeviceInfoMissingAssignment) {
+  auto call_frame = CallFrameBuilder(/*num_args=*/0, /*num_rets=*/0).Build();
+  auto handler = [](XLA_FFI_CallFrame* frame) {
+    XLA_FFI_LogicalDeviceInfo_Get_Args args = {};
+    args.struct_size = XLA_FFI_LogicalDeviceInfo_Get_Args_STRUCT_SIZE;
+    return ExpectLogicalDeviceInfoError(frame, &args,
+                                        XLA_FFI_Error_Code_FAILED_PRECONDITION);
+  };
+  EXPECT_THAT(Invoke(Api(), handler, call_frame),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("requires an execution device assignment")));
+}
+
+TEST(FfiTest, LogicalDeviceInfoReportsAssignmentErrors) {
+  auto call_frame = CallFrameBuilder(/*num_args=*/0, /*num_rets=*/0).Build();
+  auto handler = [](XLA_FFI_CallFrame* frame) {
+    XLA_FFI_LogicalDeviceInfo_Get_Args args = {};
+    args.struct_size = XLA_FFI_LogicalDeviceInfo_Get_Args_STRUCT_SIZE;
+    return ExpectLogicalDeviceInfoError(frame, &args,
+                                        XLA_FFI_Error_Code_INTERNAL);
+  };
+  DeviceAssignment assignment(/*replica_count=*/2, /*computation_count=*/1);
+  assignment.Fill(4);
+  const DevicePlacement missing(assignment, GlobalDeviceId(7), std::nullopt);
+  const DevicePlacement duplicate(assignment, GlobalDeviceId(4), std::nullopt);
+  auto query = [&](const DevicePlacement& placement) {
+    InvokeContext context;
+    context.device_placement = &placement;
+    return Invoke(Api(), handler, call_frame, context);
+  };
+  absl::Status missing_status = query(missing);
+  absl::Status duplicate_status = query(duplicate);
+  EXPECT_THAT(missing_status, StatusIs(absl::StatusCode::kInternal,
+                                       HasSubstr("Device 7 doesn't appear")));
+  EXPECT_THAT(duplicate_status, StatusIs(absl::StatusCode::kInternal,
+                                         HasSubstr("Device 4 not unique")));
+
+  // A fresh lookup would now succeed for both devices.
+  assignment(0, 0) = 7;
+  EXPECT_EQ(query(missing), missing_status);
+  EXPECT_EQ(query(duplicate), duplicate_status);
+}
+
+TEST(FfiTest, LogicalDeviceInfoRejectsUndersizedArgs) {
+  auto call_frame = CallFrameBuilder(/*num_args=*/0, /*num_rets=*/0).Build();
+  auto handler = [](XLA_FFI_CallFrame* frame) {
+    XLA_FFI_LogicalDeviceInfo_Get_Args args = {};
+    args.struct_size =
+        XLA_FFI_STRUCT_SIZE(XLA_FFI_LogicalDeviceInfo_Get_Args, replica_count);
+    args.partition_count = -1;  // First field outside the advertised size.
+    XLA_FFI_Error* error = ExpectLogicalDeviceInfoError(
+        frame, &args, XLA_FFI_Error_Code_INVALID_ARGUMENT);
+    EXPECT_EQ(args.partition_count, -1);
+    return error;
+  };
+  DeviceAssignment assignment(/*replica_count=*/1, /*computation_count=*/1);
+  assignment(0, 0) = 0;
+  const DevicePlacement placement(assignment, GlobalDeviceId(0),
+                                  LogicalDeviceId{0, 0});
+  InvokeContext context;
+  context.device_placement = &placement;
+  EXPECT_THAT(Invoke(Api(), handler, call_frame, context),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+TEST(FfiTest, LogicalDeviceInfoUnsupportedApi) {
+  auto call_frame = CallFrameBuilder(/*num_args=*/0, /*num_rets=*/0).Build();
+  auto handler = Ffi::Bind().Ctx<LogicalDeviceInfo>().To(
+      [](LogicalDeviceInfo) { return Error::Success(); });
+  for (bool truncated : {false, true}) {
+    SCOPED_TRACE(truncated);
+    XLA_FFI_Api api = *Api();
+    if (truncated) {
+      api.struct_size =
+          XLA_FFI_STRUCT_SIZE(XLA_FFI_Api, XLA_FFI_CustomOptions_Get);
+    } else {
+      api.XLA_FFI_LogicalDeviceInfo_Get = nullptr;
+    }
+    EXPECT_THAT(Invoke(&api, *handler, call_frame),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("not supported by this FFI API")));
+  }
+}
+
+}  // namespace
 
 TEST(FfiTest, AnyBufferArgument) {
   std::vector<float> storage(4, 0.0f);
