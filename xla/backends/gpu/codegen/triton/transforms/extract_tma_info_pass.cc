@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -75,7 +79,7 @@ std::optional<llvm::SmallVector<int64_t>> ComputePerCtaTileShape(
     return std::nullopt;
   }
   llvm::SmallVector<unsigned> split_num =
-      mlir::triton::gpu::getCTASplitNum(shared_layout, desc_shape);
+      mlir::triton::gpu::getCTASplitNum(shared_layout);
   if (static_cast<int64_t>(split_num.size()) != rank) {
     emitError(loc,
               "Unable to split the TMA tile shape across CTAs: "

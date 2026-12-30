@@ -394,7 +394,7 @@ LogicalResult PushSqueezeDimsUpThroughReduce(SqueezeDimsOp op,
 
   auto new_reduce =
       ReduceOp::create(rewriter, reduce.getLoc(), op.getType(), operands,
-                       reduce_axis, reduce.getInThreadReductionAttr());
+                       reduce_axis);
   rewriter.cloneRegionBefore(reduce->getRegion(0), new_reduce->getRegion(0),
                              new_reduce->getRegion(0).begin());
   ReplaceOpWithExpandDimsOf(rewriter, reduce, new_reduce->getResult(0),
@@ -435,7 +435,7 @@ LogicalResult SqueezeReduceToScalar(ReduceOp op, PatternRewriter& rewriter) {
   }
   auto new_reduce =
       ReduceOp::create(rewriter, op.getLoc(), op.getElementTypes(), operands,
-                       /*axis=*/uint32_t{0}, op.getInThreadReductionAttr());
+                       /*axis=*/uint32_t{0});
   rewriter.cloneRegionBefore(op->getRegion(0), new_reduce->getRegion(0),
                              new_reduce->getRegion(0).begin());
 
