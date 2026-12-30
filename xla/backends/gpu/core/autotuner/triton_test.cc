@@ -1320,13 +1320,15 @@ TEST_F(TritonBackendTest, EstimateConfigsReturnsErrorForUnsupportedInputs) {
 
   BackendConfig triton_config;
   triton_config.mutable_triton()->set_block_m(64);
-  // Fusions without a kDot (e.g. only kScaledDot) return UnimplementedError.
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> scaled_dot_module,
-                       ParseAndReturnVerifiedModule(kScaledDotHlo));
-  EXPECT_THAT(backend_.EstimateConfigs(
-                  *scaled_dot_module->entry_computation()->root_instruction(),
-                  {&triton_config}),
-              StatusIs(absl::StatusCode::kUnimplemented));
+  if (!IsHcuWithoutMx()) {
+    // Fusions without a kDot (e.g. only kScaledDot) return UnimplementedError.
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> scaled_dot_module,
+                         ParseAndReturnVerifiedModule(kScaledDotHlo));
+    EXPECT_THAT(backend_.EstimateConfigs(
+                    *scaled_dot_module->entry_computation()->root_instruction(),
+                    {&triton_config}),
+                StatusIs(absl::StatusCode::kUnimplemented));
+  }
 
   const HloInstruction* unsupported_instr = module->entry_computation()
                                                 ->root_instruction()
