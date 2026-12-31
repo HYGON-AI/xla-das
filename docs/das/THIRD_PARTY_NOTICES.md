@@ -7,7 +7,7 @@ and are ordered to match that directory listing.
 ## XLA
 
 - Source: https://github.com/ROCm/xla
-- Fixed source commit: `e64e58afaf8b489d66e49de0c937a356f9d04c93`
+- Fixed source commit: `34f9aac6d4f8d7e11fc8d57c33b1b3a2ba1939fb`
 - License: Apache License, Version 2.0
 - Original copyright: Copyright The OpenXLA Authors
 - Hygon modifications: HCU platform adaptations for the DTK toolchain, HCU codegen backend enablement, ROCm stream-executor and hipBLASLt runtime adjustments, Triton compilation-pipeline routing and IR-builder fixes for HCU targets, LLVM/Triton build-patch and workspace updates, and legacy HCU gfx9 target support.
@@ -19,17 +19,17 @@ and are ordered to match that directory listing.
 | FP16 | https://github.com/Maratyszcza/FP16 | `4dfe081cf6bcd15db339cf2680b9281b8451eeb3` | MIT License | `third_party/FP16` | — |
 | Abseil | https://github.com/abseil/abseil-cpp | `20260526.0` (LTS 20260526.0) | Apache License, Version 2.0 | `third_party/absl` | — |
 | Google Benchmark | https://github.com/google/benchmark | 1.9.4 | Apache License, Version 2.0 | `third_party/benchmark` | — |
-| BoringSSL | https://boringssl.googlesource.com/boringssl/ | 0.20250818.0 | OpenSSL License and ISC License | `third_party/boringssl.BUILD`, `third_party/boringssl.patch` | — |
+| BoringSSL | https://boringssl.googlesource.com/boringssl/ | 0.20261105.0 | Apache License, Version 2.0 (BSD-3-Clause for parts of the TLS test suite) | `MODULE.bazel`, `workspace2.bzl`, `third_party/boringssl.BUILD` | — |
 | Brotli | https://github.com/google/brotli | `7b93874da36fe4420a18fb105321e8c27d5ef078` | MIT License | `third_party/brotli` | — |
 | CCCL | https://github.com/NVIDIA/cccl | 2.8.5 / 3.4.0 | Apache License, Version 2.0 | `third_party/cccl` | — |
 | Clang Prebuilt Toolchain | https://commondatastorage.googleapis.com/chromium-browser-clang (prebuilt Clang releases from https://github.com/llvm/llvm-project) | `b4160cb94c54f0b31d0ce14694950dac7b6cd83f` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/clang_toolchain` | — |
 | Compute Library | https://github.com/ARM-software/ComputeLibrary | 52.8.0 | MIT License | `third_party/compute_library` | — |
-| cpuinfo | https://github.com/pytorch/cpuinfo | `731932997e55e84900e6f95aefb6edd167b0edcc` | BSD-2-Clause License | `third_party/cpuinfo` | — |
-| CUDA Tile IR | https://github.com/NVIDIA/cuda-tile | `e11729ed4e228af005dc8cc113d7b84157e9d654` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/cuda_tile` | — |
+| cpuinfo | https://github.com/pytorch/cpuinfo | `783a616b2197d7e48d6507210d1d0009fbf1f590` | BSD-2-Clause License | `third_party/cpuinfo` | — |
+| CUDA Tile IR | https://github.com/NVIDIA/cuda-tile | `25732e3308abd43c0aa9007a7b3b012598bbcf15` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/cuda_tile` | — |
 | cuDNN Frontend | https://github.com/NVIDIA/cudnn-frontend | 1.26.0 | MIT License | `third_party/cudnn_frontend` | — |
 | Curl | https://github.com/curl/curl | 8.22.0 | curl License | `third_party/curl.BUILD` | — |
 | CUTLASS | https://github.com/NVIDIA/cutlass | 3.8.0 | BSD-3-Clause License | `third_party/cutlass` | — |
-| CUTLASS CuTe DSL Runtime | https://github.com/NVIDIA/cutlass (prebuilt release artifacts) | 4.6.1 | NVIDIA Software License Agreement (Proprietary / Closed Source) | `third_party/cutlass_cutedsl_runtime` | — |
+| CUTLASS CuTe DSL Runtime | https://github.com/NVIDIA/cutlass (prebuilt release artifacts) | 4.8.1 | NVIDIA Software License Agreement (Proprietary / Closed Source) | `third_party/cutlass_cutedsl_runtime` | — |
 | Cython | https://github.com/cython/cython | 3.1.2 | Apache License, Version 2.0 | `third_party/cython.BUILD` | — |
 | DLPack | https://github.com/dmlc/dlpack | `77aafa4d3b0f80feffce9ad4c718dd26751ee0e4` | Apache License, Version 2.0 | `third_party/dlpack` | — |
 | DUCC | https://gitlab.mpcdf.mpg.de/mtr/ducc | `aa46a4c21e440b3d416c16eca3c96df19c74f316` | GNU General Public License v2.0 (with additional MIT-licensed components) | `third_party/ducc` | — |
@@ -43,37 +43,44 @@ and are ordered to match that directory listing.
 | GoogleTest | https://github.com/google/googletest | 1.18.0 | Apache License, Version 2.0 | `third_party/googletest` | — |
 | CUDA | https://developer.nvidia.com/cuda-toolkit | 13.4.1 (default hermetic) | NVIDIA CUDA Toolkit EULA (Proprietary / Closed Source) | `third_party/gpus/cuda` | — |
 | cuDNN | https://developer.nvidia.com/cudnn | 9.12.0 (default hermetic) | NVIDIA cuDNN Software License Agreement (Proprietary / Closed Source) | `third_party/gpus/cuda/hermetic` | — |
-| ROCm | https://github.com/ROCm/ROCm | 7.13.0  | MIT License | `third_party/gpus/rocm` | Yes |
+| ROCm | https://github.com/ROCm/ROCm | 10.2.0 (default hermetic) | Component-specific licenses (MPL-2.0, GPL-3.0, LGPL-3.0 and BSD-style licenses) | `third_party/gpus/rocm`, `third_party/gpus/rocm_configure.bzl`, `third_party/gpus/crosstool` | Yes |
 | HIP | https://github.com/ROCm/hip | bundled with ROCm  | MIT License | `third_party/gpus/rocm` | Yes |
 | oneAPI Level Zero | https://github.com/oneapi-src/level-zero | 1.21.10 | MIT License | `third_party/gpus/sycl/level_zero.bzl` | — |
 | Intel oneAPI Base Toolkit | https://www.intel.com/content/www/us/en/developer/tools/oneapi/base-toolkit.html | 2025.1.3.7 | Intel End User License Agreement for the Intel(R) oneAPI Base Toolkit (Proprietary / Closed Source redistributables) | `third_party/gpus/sycl/sycl_dl_essential.bzl` | — |
-| gRPC | https://github.com/grpc/grpc | 1.81.0 | Apache License, Version 2.0 | `third_party/grpc` | — |
+| gRPC | https://github.com/grpc/grpc | 1.83.2 | Apache License, Version 2.0 (with BSD-3-Clause and MPL-2.0 components) | `third_party/grpc`, `MODULE.bazel`, `workspace2.bzl` | — |
 | Highway | https://github.com/google/highway | 1.4.0 | Apache License, Version 2.0 or BSD-3-Clause License (dual-licensed) | `third_party/highway` | — |
 | Highwayhash | https://github.com/google/highwayhash | `c13d28517a4db259d738ea4886b1f00352a3cc33` | Apache License, Version 2.0 | `third_party/highwayhash` | — |
 | hwloc | https://github.com/open-mpi/hwloc | 2.13.0 | BSD-3-Clause License | `third_party/hwloc` | — |
 | Implib.so | https://github.com/yugr/Implib.so | `2cce6cab8ff2c15f9da858ea0b68646a8d62aef2` | MIT License | `third_party/implib_so` | — |
 | KleidiAI | https://gitlab.arm.com/kleidi/kleidiai | `0ec849c4ee7eecc8e79e6808d20bcdd10e8d137f` | Apache License, Version 2.0 | `third_party/kleidiai` | — |
 | libdrm | https://gitlab.freedesktop.org/mesa/drm | 2.4.120 | MIT License | `third_party/libdrm` | — |
-| LLVM Project | https://github.com/llvm/llvm-project | `c03c4571b1b00894a559a265baefe1924db73a27` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/llvm` | Yes |
+| libxml2 | https://gitlab.gnome.org/GNOME/libxml2 | 2.15.3 | MIT License | `MODULE.bazel` | — |
+| LLVM Project | https://github.com/llvm/llvm-project | `123342f4373a42ad9e4eaf34f3edcd689e97016f` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/llvm` | Yes |
 | LLVM OpenMP Runtime | https://github.com/llvm/llvm-project (openmp 10.0.1 release tarball) | 10.0.1 | Apache License, Version 2.0 with LLVM Exceptions | `third_party/llvm_openmp` | — |
+| LZ4 | https://github.com/lz4/lz4 | 1.10.0 (WORKSPACE) / 1.10.0.bcr.2 (Bzlmod) | BSD-2-Clause License (library) | `third_party/lz4`, `MODULE.bazel` | — |
 | Intel MKL | https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html | n/a (license-declaration stub) | BSD-3-Clause License (as declared by the vendored Bazel package) | `third_party/mkl` | — |
-| oneDNN (MKL-DNN) | https://github.com/oneapi-src/oneDNN | 3.7.3 (default) / 3.14.1 (async, Linux x86_64) / `706abccc1fd48aa65fac796deed278b65311e203` (async AArch64) / 3.11.3 (ACL) | Apache License, Version 2.0 | `third_party/mkl_dnn` | Yes (3.7.3 and 3.14.1) |
+| oneDNN (MKL-DNN) | https://github.com/oneapi-src/oneDNN | 3.7.3 (default) / 3.14.2 (async, Linux x86_64) / `706abccc1fd48aa65fac796deed278b65311e203` (async AArch64) / 3.11.3 (ACL) | Apache License, Version 2.0 | `third_party/mkl_dnn` | Yes (3.7.3 and 3.14.2) |
 | MPItrampoline | https://github.com/eschnett/mpitrampoline | `25efb0f7a4cd00ed82bafb8b1a6285fc50d297ed` | MIT License | `third_party/mpitrampoline` | — |
 | nanobind | https://github.com/wjakob/nanobind | `da42c8a5890eff09e672e7cfd953627655aa3e28` | BSD-3-Clause License | `third_party/nanobind` | — |
 | NASM | https://www.nasm.us/ | 2.14.02 | BSD-2-Clause License | `third_party/nasm` | — |
-| NCCL | https://github.com/NVIDIA/nccl | 2.30.7-1 | Apache License, Version 2.0 | `third_party/nccl` | — |
+| NCCL (source) | https://github.com/NVIDIA/nccl | 2.32.7-1 | Apache License, Version 2.0 (with BSD-3-Clause components) | `third_party/nccl/workspace.bzl`, `third_party/nccl/archive.BUILD` | — |
+| NCCL (hermetic redist) | https://developer.nvidia.com/nccl | 2.32.7 (default) | NVIDIA proprietary license (restricted) | `third_party/nccl/hermetic/cuda_nccl.BUILD.tpl`, `tensorflow.bazelrc` | — |
 | net_zstd (Zstandard) | https://github.com/facebook/zstd | 1.5.7 | BSD-3-Clause License + GPLv2 License | `third_party/net_zstd` | — |
-| NVSHMEM | https://github.com/NVIDIA/nvshmem | 3.1.7-1 | Apache License, Version 2.0 | `third_party/nvshmem` | — |
+| NVSHMEM (source) | https://developer.download.nvidia.com/compute/redist/nvshmem/3.1.7/source/nvshmem_src_3.1.7-1.txz | 3.1.7-1 | NVIDIA SDK License Agreement (with BSD-licensed components) | `third_party/nvshmem/workspace.bzl`, `third_party/nvshmem/nvshmem.BUILD` | — |
+| NVSHMEM (hermetic redist) | https://developer.download.nvidia.com/compute/nvshmem/redist/ | 3.3.20 (default) | NVIDIA proprietary license (restricted) | `third_party/nvshmem/hermetic/nvidia_nvshmem.BUILD.tpl`, `tensorflow.bazelrc` | — |
 | NVTX | https://github.com/NVIDIA/NVTX | 3.5.0 | Apache License, Version 2.0 (with LLVM Exception) | `third_party/nvtx` | — |
-| oneCCL | https://github.com/uxlfoundation/oneCCL | `4ceafd15c03ce46f11eeaf91781a92afebd3cecf` (v1) / 2022.0.0 (v2) | Apache License, Version 2.0 | `third_party/oneccl` | — |
+| oneCCL | https://github.com/uxlfoundation/oneCCL | 2022.2.0 (v1 and v2) | Apache License, Version 2.0 | `third_party/oneccl` | — |
 | oneDPL | https://github.com/uxlfoundation/oneDPL | oneDPL-release-2022.14.0 | Apache License, Version 2.0 with LLVM Exceptions | `third_party/onedpl` | — |
 | Google OR-Tools | https://github.com/google/or-tools | 9.12 | Apache License, Version 2.0 | `third_party/ortools` | — |
-| Protocol Buffers | https://github.com/protocolbuffers/protobuf | 33.6 | BSD-3-Clause License | `third_party/protobuf` | — |
-| PThreadpool | https://github.com/google/pthreadpool | `15a6644ba1c45f1acc16ac1e883efc3e56c6bed2` | BSD-2-Clause License | `third_party/pthreadpool` | — |
+| Protocol Buffers | https://github.com/protocolbuffers/protobuf | 33.6 (C++) / 6.33.6 (Python) | BSD-3-Clause License | `third_party/protobuf`, `requirements_lock_3_11.txt`, `requirements_lock_3_12.txt` | — |
+| PThreadpool | https://github.com/google/pthreadpool | `29d52fac2d329118e0223a9348c5ca761bceda5e` | BSD-2-Clause License | `third_party/pthreadpool` | — |
 | absl-py | https://github.com/abseil/abseil-py | 2.1.0 | Apache License, Version 2.0 | `third_party/py/absl_py` | — |
-| ml_dtypes | https://github.com/jax-ml/ml_dtypes | `00d98cd92ade342fef589c0470379abb27baebe9` | Apache License, Version 2.0 | `third_party/py/ml_dtypes` | — |
-| rules_ml_toolchain | https://github.com/google-ml-infra/rules_ml_toolchain | `9ff8598c6dfa182f4fd49f9af761c67bc2e50abd` | Apache License, Version 2.0 | `MODULE.bazel`, `third_party/py/hcu-adaptation.patch` | Yes |
-| NumPy | https://github.com/numpy/numpy | 2.4.6 (`requirements_lock_3_11.txt`) / 2.5.4 (`requirements_lock_3_12.txt`) | BSD-3-Clause License | `third_party/py/numpy` | — |
+| lit | https://github.com/llvm/llvm-project/tree/main/llvm/utils/lit | 23.1.7 | Apache License, Version 2.0 with LLVM Exceptions | `requirements_lock_3_11.txt`, `requirements_lock_3_12.txt` | — |
+| ml_dtypes | https://github.com/jax-ml/ml_dtypes | `cdf3a65e61de720c7da08df451894c8cbfdfd2ac` (source) / 0.7.0 (Python) | Apache License, Version 2.0 (with BSD-3-Clause components) | `third_party/py/ml_dtypes`, `requirements_lock_3_11.txt`, `requirements_lock_3_12.txt` | — |
+| rules_ml_toolchain | https://github.com/google-ml-infra/rules_ml_toolchain | `32f682250b7dec0dcce6fcfcd1b945f07cee9cb2` | Apache License, Version 2.0 | `MODULE.bazel`, `workspace3.bzl`, `third_party/py/hcu-adaptation.patch` | Yes |
+| NumPy | https://github.com/numpy/numpy | 2.4.6 (`requirements_lock_3_11.txt`) / 2.5.5 (`requirements_lock_3_12.txt`) | BSD-3-Clause License | `third_party/py/numpy`, `requirements_lock_3_11.txt`, `requirements_lock_3_12.txt` | — |
+| packaging | https://github.com/pypa/packaging | 26.4 | Apache License, Version 2.0 or BSD-2-Clause License | `requirements_lock_3_11.txt`, `requirements_lock_3_12.txt` | — |
+| TensorBoardX | https://github.com/lanpa/tensorboardX | 2.6.5 | MIT License | `requirements_lock_3_11.txt`, `requirements_lock_3_12.txt` | — |
 | pybind11 | https://github.com/pybind/pybind11 | 3.0.0 | BSD-3-Clause License | `third_party/pybind11.BUILD` | — |
 | Bazel pybind11_abseil | https://github.com/pybind/pybind11_abseil | 202402.0 | Apache License, Version 2.0 | `third_party/pybind11_abseil` | — |
 | Bazel pybind11_bazel | https://github.com/pybind/pybind11_bazel | 3.0.0 | Apache License, Version 2.0 | `third_party/pybind11_bazel` | — |
@@ -86,21 +93,22 @@ and are ordered to match that directory listing.
 | MORI | https://github.com/ROCm/mori | `92f6bfeeb03dd28f62685a25fed4e298da332267` | MIT License | `third_party/roc_mori` | Yes |
 | ROCm Device Libraries | https://github.com/ROCm/llvm-project (`amd/device-libs`) | `53996464fa8d94b182ac4aaa7dc3a109ab524f45` | University of Illinois/NCSA Open Source License | `third_party/rocm_device_libs` | — |
 | Bazel rules_python | https://github.com/bazelbuild/rules_python | 2.4.5 | Apache License, Version 2.0 | `third_party/rules_python` | — |
-| Shardy | https://github.com/openxla/shardy | `57fffc23dfdf139b80013ad681701cee59c22f96` | Apache License, Version 2.0 | `third_party/shardy` | — |
+| Shardy | https://github.com/openxla/shardy | `b0fe9487666f4827cd31699d2c08e30bec3e9ef5` | Apache License, Version 2.0 | `third_party/shardy` | — |
 | six | https://pypi.org/project/six/ | 1.16.0 | MIT License | `third_party/six.BUILD` | — |
 | Slinky | https://github.com/dsharlet/slinky | `713283a0e7c9968e15b33df80feba7337cb19de1` | Apache License, Version 2.0 | `third_party/slinky` | — |
 | Snappy | https://github.com/google/snappy | 1.2.2.bcr.3 | BSD-3-Clause License | `third_party/snappy.BUILD` | — |
 | spdlog | https://github.com/gabime/spdlog | 1.15.2 | MIT License | `third_party/spdlog` | — |
 | SPIRV-LLVM-Translator | https://github.com/KhronosGroup/SPIRV-LLVM-Translator | `dad1f0eaab8047a4f73c50ed5f3d1694b78aae97` | University of Illinois/NCSA Open Source License | `third_party/spirv_llvm_translator` | — |
 | SQLite | https://sqlite.org/ | 3.53.2 (amalgamation 3530200) | Public Domain | `third_party/sqlite` | — |
-| StableHLO | https://github.com/openxla/stablehlo | `dc47f8376b3f31b1009860083efe615ca7810928` | Apache License, Version 2.0 | `third_party/stablehlo` | — |
+| StableHLO | https://github.com/openxla/stablehlo | `0adc7ccf1168dca01f08876e7cc3810eea3977e8` | Apache License, Version 2.0 | `third_party/stablehlo` | — |
 | Tensor IR | https://github.com/NVIDIA/tensor-ir | `f6e7e8c6270b119cdcbcfc5e952cf9186bdf074e` | Apache License, Version 2.0 with LLVM Exceptions | `third_party/tensor_ir` | — |
 | TensorRT | https://github.com/NVIDIA/TensorRT | `9ec6eb6db39188c9f3d25f49c8ee3a9721636b56` | Apache License, Version 2.0 | `third_party/tensorrt` | — |
 | Transformer Engine | https://github.com/NVIDIA/TransformerEngine | 2.5 | Apache License, Version 2.0 | `third_party/transformer_engine` | — |
-| OpenAI Triton | https://github.com/triton-lang/triton | Upstream XLA 0.12.1 pin `f8cddb947b471d6902a39f62d0894d1e552e5e75` | MIT License | `third_party/triton` | Yes. HCU builds replace the upstream pin with [triton-das@16adea46](https://github.com/HYGON-AI/triton-das/commit/16adea467b6892a5625ccfbd38568f021326ea48), based on Triton `release/3.9.x`. |
-| TensorFlow Standard Library | https://github.com/openxla/xla/tree/main/xla/tsl | vendored with XLA `e64e58afaf8b489d66e49de0c937a356f9d04c93` | Apache License, Version 2.0 | `third_party/tsl`, `xla/tsl` | — |
+| OpenAI Triton | https://github.com/triton-lang/triton / https://github.com/HYGON-AI/triton-das | Upstream XLA 0.12.2 pin `c5af85793579a8e26e9224dc9182f56fa309a7ba` | MIT License | `third_party/triton` | Yes. HCU builds replace the upstream pin with [triton-das@c8bb5332](https://github.com/HYGON-AI/triton-das/commit/c8bb5332c36d3a45382b2f407ee767135f806244), based on Triton `release/3.9.x`. |
+| Intel XPU Backend for Triton | https://github.com/intel/intel-xpu-backend-for-triton | `9b92950d9abaf104c121ea0ba9cdde97d4dfd3d3` (optional) | MIT License | `third_party/triton/intel_xpu` | — |
+| TensorFlow Standard Library | https://github.com/openxla/xla/tree/main/xla/tsl | vendored with XLA `34f9aac6d4f8d7e11fc8d57c33b1b3a2ba1939fb` | Apache License, Version 2.0 | `third_party/tsl`, `xla/tsl` | — |
 | libuv | https://github.com/libuv/libuv | 1.38.0 | MIT License | `third_party/uv` | — |
-| XNNPACK | https://github.com/google/XNNPACK | `7baca675bedab9b8a835deb0a3148f9a3364788c` | BSD-3-Clause License | `third_party/xnnpack` | — |
+| XNNPACK | https://github.com/google/XNNPACK | `e445d90a182e292084e1dc6c6e6d28d4b8a133cb` | BSD-3-Clause License | `third_party/xnnpack` | — |
 | XZ Utils | https://github.com/tukaani-project/xz | 5.8.3 | 0BSD License (public domain dedication) | `third_party/xz` | — |
 | zlib | https://github.com/madler/zlib | 1.3.2 | zlib License (Permissive) | `third_party/zlib.BUILD` | — |
 
