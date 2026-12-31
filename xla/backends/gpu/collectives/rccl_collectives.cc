@@ -1,4 +1,7 @@
 /* Copyright 2024 The OpenXLA Authors.
+   Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+   SPDX-License-Identifier: Apache-2.0
+   Modified by Hygon Information Technology Co., Ltd., 2026.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -133,12 +136,6 @@ class RcclIdStore {
 //===----------------------------------------------------------------------===//
 // RcclCollectives
 //===----------------------------------------------------------------------===//
-
-static ncclComm_t Cast(const Communicator* comm) {
-  auto* rccl_communicator = absl::down_cast<const RcclCommunicator*>(comm);
-  CHECK(rccl_communicator != nullptr) << "Unsupported XLA communicator";
-  return rccl_communicator->comm();
-}
 
 absl::StatusOr<CliqueId> RcclCollectives::CreateUniqueCliqueId() const {
   VLOG(3) << "Create NCCL unique clique id";
@@ -284,27 +281,37 @@ RcclCollectives::SplitCommunicatorsWithCancel(
       "Split %d NCCL communicators using color %d and keys: [%s]", comms.size(),
       color, absl::StrJoin(keys, ",", rank_formatter));
 
-  if (keys.size() != comms.size()) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Comms and keys must have the same size, but %d != %d",
-                        comms.size(), keys.size()));
+  if (keys.size() != comms.size() || ranks.size() != comms.size()) {
+    return InvalidArgument(
+        "Comms, keys and ranks must have the same size, got %d, %d and %d",
+        comms.size(), keys.size(), ranks.size());
+  }
+  if (cancel != nullptr && cancel->IsCancelled()) {
+    return absl::CancelledError("RCCL communicator split cancelled");
+  }
+
+  // Check all parents before any rank enters the collective split.
+  for (size_t i = 0; i < comms.size(); ++i) {
+    if (comms[i] == nullptr || ranks[i].device == nullptr) {
+      return InvalidArgument("Null communicator or device at index %d", i);
+    }
+    const auto* parent = absl::down_cast<const RcclCommunicator*>(comms[i]);
+    if (parent->comm() == nullptr) {
+      return absl::FailedPreconditionError(
+          "Cannot split an aborted RCCL communicator");
+    }
   }
 
   const auto& gpu_config =
       absl::down_cast<const GpuCollectives::Config&>(config);
 
   auto make_comm = [&](int i) -> absl::StatusOr<ncclComm_t> {
-    auto* device = absl::down_cast<GpuCollectives::Device*>(ranks[i].device);
-    TF_RET_CHECK(device != nullptr);
-
     ABSL_ASSIGN_OR_RETURN(ncclConfig_t comm_config, AsRcclConfig(gpu_config));
 
     VLOG(1) << "Split NCCL communicator " << comms[i] << " with color " << color
             << " and key " << keys[i];
-    ncclComm_t split_comm;
-    XLA_RCCL_RETURN_IF_ERROR(ncclCommSplit(
-        Cast(comms[i]), color, keys[i].value(), &split_comm, &comm_config));
-    return split_comm;
+    const auto* parent = absl::down_cast<const RcclCommunicator*>(comms[i]);
+    return parent->Split(color, keys[i].value(), comm_config);
   };
 
   std::vector<std::unique_ptr<Communicator>> split_comms(comms.size());
