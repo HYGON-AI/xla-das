@@ -13,10 +13,7 @@
 # limitations under the License.
 # =============================================================================
 
-"""
-Provides the repository macro to import Shardy.
-Modified by Hygon Information Technology Co., Ltd., 2026.
-"""
+"""Provides the repository macro to import Shardy."""
 
 load("//third_party:repo.bzl", "tf_http_archive", "tf_mirror_urls")
 

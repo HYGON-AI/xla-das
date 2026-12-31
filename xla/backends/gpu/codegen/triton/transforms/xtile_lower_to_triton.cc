@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -421,8 +425,7 @@ class LowerScan : public mlir::OpRewritePattern<::xla::xtile::ScanOp> {
             ? int_type
             : mlir::RankedTensorType::get(reduced_shape, int_type);
     auto reduce_op =
-        ttir::ReduceOp::create(rewriter, loc, reduced_type, masked, axis,
-                               ttir::InThreadReductionAttr{});
+        ttir::ReduceOp::create(rewriter, loc, reduced_type, masked, axis);
     {
       mlir::OpBuilder::InsertionGuard guard(rewriter);
       mlir::Block* block = rewriter.createBlock(

@@ -20,9 +20,9 @@ load(
 package(
     # copybara:uncomment default_applicable_licenses = ["//tensorflow:license"],
     default_visibility = [
-        "//xla/core/autotuner:__subpackages__",
+        "//xla/backends/autotuner:__subpackages__",
         "//xla/backends/gpu:__pkg__",
-        "//xla/backends/gpu/core/autotuner:__subpackages__",
+        "//xla/backends/gpu/autotuner:__subpackages__",
         "//xla/backends/gpu/hlo/transforms:__subpackages__",
         "//xla/core/autotuner:__subpackages__",
         "//xla/service/gpu:__subpackages__",
@@ -739,8 +739,8 @@ cc_library(
         "//xla/hlo/ir:hlo",
         "//xla/service:compiler",
         "//xla/service/gpu:backend_configs_cc",
-        "//xla/service/gpu:cublas_cudnn",
-        "//xla/service/gpu:matmul_utils",
+        "//xla/backends/gpu/libraries/cublas:cublas_support_utils",
+        "//xla/backends/gpu/libraries/cublas:gemm_config",
         "//xla/stream_executor:blas",
         "//xla/stream_executor:device_address",
         "//xla/stream_executor:device_address_allocator",

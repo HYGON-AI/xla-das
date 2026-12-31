@@ -1,4 +1,7 @@
 /* Copyright 2026 The OpenXLA Authors.
+   Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+   SPDX-License-Identifier: Apache-2.0
+   Modified by Hygon Information Technology Co., Ltd., 2026.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -155,6 +158,10 @@ class AllGatherTest : public CollectiveOpsWithFlagsBase {
   }
 
   bool SetUpStrategyTest(int32_t num_replicas, Strategy strategy) {
+    if (strategy == kOneShot) {
+      RequireOneShotSupport();
+      if (IsSkipped()) return false;
+    }
     if (strategy == kTwoShot && !Capability().IsCuda()) {
       [&]() {
         GTEST_SKIP()

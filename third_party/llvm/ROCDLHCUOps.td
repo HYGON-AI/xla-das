@@ -11,6 +11,7 @@
 // ROCDL op definitions
 //===----------------------------------------------------------------------===//
 
+let partition = ROCDL_MfmaPartition in {
 //===----------------------------------------------------------------------===//
 // HCU Mmac intrinsics
 class HCU_Mfma_IntrOp<string mnemonic, list<Trait> traits = []> :
@@ -53,6 +54,9 @@ def ROCDL_mmac_i32_16x16x64u4       : HCU_Mfma_IntrOp<"mmac.i32.16x16x64.u4">;
 def ROCDL_mmac_scale_f32_16x16x32_f8f6f4  : HCU_Mfma_IntrOp<"mmac.scale.f32.16x16x32.f8f6f4">;
 def ROCDL_mmac_scale_f32_16x16x64_fp4     : HCU_Mfma_IntrOp<"mmac.scale.f32.16x16x64.fp4">;
 
+}
+
+let partition = ROCDL_MemoryPartition in {
 class ROCDL_DsScaleCopyIntrOp<string mnemonic, list<SideEffect> ldsEffects, list<Trait> traits = []> :
   LLVM_IntrOpBase<ROCDL_Dialect, mnemonic,
                   "hcu_" # !subst(".","_", mnemonic),
@@ -206,6 +210,8 @@ def ROCDL_hcu_ds_write_matrix_format : HCU_DsWriteMatrixFormat_IntrOp<"ds.write.
 
 
 
+}
+
 class ROCDL_HCU_IntrOp<string mnemonic, list<int> overloadedResults,
   list<int> overloadedOperands, list<Trait> traits, int numResults,
   int requiresAccessGroup = 0, int requiresAliasAnalysis = 0, list<int> immArgPositions = [],
@@ -216,6 +222,7 @@ class ROCDL_HCU_IntrOp<string mnemonic, list<int> overloadedResults,
     requiresAliasAnalysis, 0, 0, 0, immArgPositions, immArgAttrNames>;
 
 
+let partition = ROCDL_ConvertPartition in {
 //===----------------------------------------------------------------------===//
 // CVT definitions
 
@@ -546,6 +553,9 @@ def ROCDL_HCUCvtScalePkBf8F32Op :
   }];
 }
 
+}
+
+let partition = ROCDL_SyncPartition in {
 //===----------------------------------------------------------------------===//
 // ebarrier definitions
 // Available on gfx92a, gfx946, gfx948
@@ -1154,6 +1164,9 @@ def ROCDL_HCUAbarrierObjectOp :
   }];
 }
 
+}
+
+let partition = ROCDL_LanePartition in {
 //===----------------------------------------------------------------------===//
 // Get wave id
 //===----------------------------------------------------------------------===//
@@ -1217,6 +1230,9 @@ def ROCDL_HCUPermlane32SwapOp :
   }];
 }
 
+}
+
+let partition = ROCDL_SchedPartition in {
 def ROCDL_HCUSetVgprSizeOp :
     ROCDL_HCU_IntrOp<"s.set.vgpr.size", [], [], [], 0>,
     Arguments<(ins I16:$size)> {
@@ -1274,6 +1290,9 @@ def ROCDL_HCUWdraInitOp :
   }];
 }
 
+}
+
+let partition = ROCDL_ConvertPartition in {
 def ROCDL_HCUCvtScalePkF16Fp4Op :
     ROCDL_HCU_IntrOp<"cvt.scale.pk.f16.fp4", [], [], [Pure], 1,
                      /*requiresAccessGroup=*/0, /*requiresAliasAnalysis=*/0,
@@ -1330,4 +1349,5 @@ def ROCDL_HCUCvtPkBf16F32Op :
   let assemblyFormat = [{
     attr-dict $srcAModifier `,` $srcA `,` $srcBModifier `,` $srcB `,` $clamp `:` type($res)
   }];
+}
 }

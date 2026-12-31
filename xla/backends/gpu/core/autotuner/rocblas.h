@@ -75,7 +75,7 @@ class RocblasBackend : public GpuCodegenBackend {
  private:
   bool ShouldUseHipblasLt(const HloInstruction& instr);
 
-  bool IsSupported(const HloInstruction& instr);
+  bool IsSupported(const HloInstruction& instr) override;
   bool fp8_lt_fallback_;
 };
 

@@ -54,6 +54,7 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/LazyCallGraph.h"
@@ -637,16 +638,10 @@ absl::StatusOr<std::string> EmitModuleToHsaco(
 #if XLA_ROCM_ENABLE_HCU
 absl::Status ExecuteHcuClang(const std::string& clang_program,
                              const std::vector<std::string>& args) {
-  std::vector<llvm::StringRef> argv;
-  argv.reserve(args.size());
-  for (const std::string& arg : args) {
-    argv.push_back(llvm_ir::AsStringRef(arg));
-  }
-
+  const std::vector<llvm::StringRef> argv(args.begin(), args.end());
   std::string error_message;
   const int result = llvm::sys::ExecuteAndWait(
-      clang_program, llvm_ir::AsArrayRef(argv), std::nullopt, {}, 0, 0,
-      &error_message);
+      clang_program, argv, std::nullopt, {}, 0, 0, &error_message);
   if (result != 0) {
     return xla::Internal("HCU clang execution failed: %s, error code %d",
                          error_message, result);
@@ -663,8 +658,7 @@ absl::StatusOr<std::string> FindHcuClangProgram() {
       tsl::Env::Default()->FileExists(clang_path).ok()) {
     return clang_path;
   }
-  auto clang_program = llvm::sys::findProgramByName(
-      "clang", {llvm_ir::AsStringRef(clang_path)});
+  auto clang_program = llvm::sys::findProgramByName("clang", {clang_path});
   if (!clang_program) {
     return xla::Internal("Unable to find HCU clang in %s: %s", clang_path,
                          clang_program.getError().message());

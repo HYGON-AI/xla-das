@@ -1,4 +1,7 @@
 /* Copyright 2024 The OpenXLA Authors.
+   Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+   SPDX-License-Identifier: Apache-2.0
+   Modified by Hygon Information Technology Co., Ltd., 2026.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -154,6 +157,39 @@ RcclCommunicator::~RcclCommunicator() {
   if (absl::Status s = Execute(f).Await(); !s.ok()) {
     LOG(ERROR) << "RcclCommunicator::~RcclCommunicator: " << s;
   }
+}
+
+absl::StatusOr<ncclComm_t> RcclCommunicator::Split(int color, int key,
+                                                   ncclConfig_t config) const {
+  absl::MutexLock lock(comm_->mutex);
+  if (cancel_->IsCancelled() || comm_->comm == nullptr) {
+    return FailedPrecondition("Cannot split an aborted RCCL communicator");
+  }
+
+  if (config.blocking && IsBlocking()) {
+    ncclComm_t child = nullptr;
+    XLA_RCCL_RETURN_IF_ERROR(
+        ncclCommSplit(comm_->comm, color, key, &child, &config));
+    return child;
+  }
+
+  // RCCL may publish the child handle after a nonblocking split returns.
+  auto child = std::make_unique<ncclComm_t>(nullptr);
+  absl::Status status = XLA_RCCL_STATUS(
+      ncclCommSplit(comm_->comm, color, key, child.get(), &config));
+  if (status.ok()) {
+    status = ::xla::gpu::PollUntilDone(comm_->comm, *cancel_);
+  }
+  if (status.ok() && *child == nullptr && color != NCCL_SPLIT_NOCOLOR) {
+    status = Internal("RCCL split completed without a child communicator");
+  }
+  if (!status.ok()) {
+    // RCCL may still write to the output after cancellation or a failed poll.
+    LOG(WARNING) << "Retaining RCCL split output after failure: " << status;
+    (void)child.release();
+    return status;
+  }
+  return *child;
 }
 
 absl::Status RcclCommunicator::Abort() {

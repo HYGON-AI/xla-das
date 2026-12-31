@@ -1,7 +1,3 @@
-// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
-// SPDX-License-Identifier: Apache-2.0
-// Modified by Hygon Information Technology Co., Ltd., 2026.
-
 /* Copyright 2015 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -74,7 +70,7 @@ namespace {
 
 #define ROCBLAS_API_WRAPPER(__name)               \
   struct WrapperShim__##__name {                  \
-    constexpr static const char *kName = #__name; \
+    constexpr static const char* kName = #__name; \
     template <typename... Args>                   \
     rocblas_status operator()(Args... args) {     \
       return (::__name)(args...);                 \

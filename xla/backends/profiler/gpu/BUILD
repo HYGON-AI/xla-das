@@ -734,7 +734,10 @@ xla_test(
     size = "small",
     srcs = ["device_tracer_rocm_test.cc"],
     backends = AMD_GPU_DEFAULT_BACKENDS,
-    tags = ["rocm-only"],
+    tags = [
+        "rocm-only",
+        "skip_rocprofiler_sdk",
+    ],
     deps = [
         ":device_tracer_rocm",
         "//xla:debug_options_flags",

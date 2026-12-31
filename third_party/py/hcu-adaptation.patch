@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 diff --git a/build/requirements_lock_3_11.txt b/build/requirements_lock_3_11.txt
 index 388e91b..c01cca3 100644
 --- a/build/requirements_lock_3_11.txt
@@ -76,3 +77,12 @@ index 0701102..347b1f9 100644
  
  absl-py==2.3.1 \
      --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \
+diff --git a/gpu/rocm/hipcc_configure.bzl b/gpu/rocm/hipcc_configure.bzl
+--- a/gpu/rocm/hipcc_configure.bzl
++++ b/gpu/rocm/hipcc_configure.bzl
+@@ -93,3 +93,5 @@
+     clang = repository_ctx.path(_DISTRIBUTION_PATH + "/lib/llvm/bin/clang")
++    if not clang.exists:
++        clang = repository_ctx.path(_DISTRIBUTION_PATH + "/llvm/bin/clang")
+     if not clang.exists:
+         auto_configure_fail("clang not found in the ROCm distribution: %s" % clang)

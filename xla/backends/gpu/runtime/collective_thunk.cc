@@ -83,14 +83,14 @@ limitations under the License.
 namespace xla::gpu {
 namespace {
 
-// RCCL symmetric windows need ROCm 7.0 or newer; older runtimes use private memory.
+// Match RcclSymmetricMemory::Create to avoid requesting windows without peer pointer support.
 bool SupportsSymmetricBuffer(const se::StreamExecutor* executor) {
   if (executor == nullptr) {
     return false;
   }
   const se::DeviceDescription& device = executor->GetDeviceDescription();
   return !device.gpu_compute_capability().IsRocm() ||
-         device.runtime_version() >= se::SemanticVersion(7, 0, 0);
+         device.runtime_version() >= se::SemanticVersion(10, 0, 0);
 }
 
 bool IsTypeSupportedBy(PrimitiveType element_type, Thunk::Kind reduction_op) {

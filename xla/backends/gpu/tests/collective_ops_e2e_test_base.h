@@ -1,4 +1,7 @@
 /* Copyright 2025 The OpenXLA Authors.
+   Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+   SPDX-License-Identifier: Apache-2.0
+   Modified by Hygon Information Technology Co., Ltd., 2026.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -15,6 +18,8 @@ limitations under the License.
 
 #ifndef XLA_BACKENDS_GPU_TESTS_COLLECTIVE_OPS_E2E_TEST_BASE_H_
 #define XLA_BACKENDS_GPU_TESTS_COLLECTIVE_OPS_E2E_TEST_BASE_H_
+
+#include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +39,7 @@ limitations under the License.
 #include "xla/service/hlo_runner_interface.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
@@ -81,6 +87,18 @@ class CollectiveOpsE2ETestBase : public gpu::HloPjRtGpuTestBase {
 
   const se::GpuComputeCapability& Capability() const {
     return device_description().gpu_compute_capability();
+  }
+
+  void RequireOneShotSupport() const {
+    const se::RocmComputeCapability* rocm =
+        Capability().rocm_compute_capability();
+    if (rocm != nullptr && !rocm->has_peer_visible_atomics()) {
+      GTEST_SKIP() << "One-shot collectives require peer-visible atomics.";
+    }
+    if (rocm != nullptr && rocm->is_hcu_gfx9() &&
+        device_description().device_interconnect_info().active_links <= 0) {
+      GTEST_SKIP() << "One-shot collectives require active HSL links on HCU.";
+    }
   }
 
   bool IsHopperAndHigher() const {

@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 diff --git a/llvm/include/llvm/IR/Intrinsics.td b/llvm/include/llvm/IR/Intrinsics.td
 --- a/llvm/include/llvm/IR/Intrinsics.td
 +++ b/llvm/include/llvm/IR/Intrinsics.td
@@ -110,6 +111,36 @@ diff --git a/llvm/include/llvm/Object/ELFObjectFile.h b/llvm/include/llvm/Object
  
      return Triple::UnknownArch;
    }
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUOptions.td b/llvm/lib/Target/AMDGPU/AMDGPUOptions.td
+--- a/llvm/lib/Target/AMDGPU/AMDGPUOptions.td
++++ b/llvm/lib/Target/AMDGPU/AMDGPUOptions.td
+@@ -299,4 +299,6 @@
+ defm : BoolField<"amdgpu-unroll-runtime-local", "true",
+   "Allow runtime unroll for AMDGPU if local memory used in a loop">;
++defm : BoolField<"hcu-enable-runtime-unroll", "false",
++  "Enable general runtime loop unrolling on HCU">;
+ defm : ValueField<"amdgpu-unroll-threshold-if", "unsigned", "200",
+   "Unroll threshold increment for AMDGPU for each if statement inside loop">;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+@@ -78,7 +78,11 @@
+   UP.UnrollVectorizedLoop = true;
+-
+-  // Enable runtime unrolling for loops whose trip count is not known at
+-  // compile time.
+-  UP.Runtime = true;
+-
++
++  // Keep HCU runtime unrolling opt-in without changing the LDS heuristic.
++  StringRef CPU = ST->getCPU();
++  if (CLOpts.hcu_enable_runtime_unroll ||
++      (CPU != "gfx926" && CPU != "gfx928" && CPU != "gfx92a" &&
++       CPU != "gfx936" && CPU != "gfx938" && CPU != "gfx946")) {
++    UP.Runtime = true;
++  }
++
+   // Maximum alloca size than can fit registers. Reserve 16 registers.
 diff --git a/llvm/lib/Target/AMDGPU/GCNProcessors.td b/llvm/lib/Target/AMDGPU/GCNProcessors.td
 --- a/llvm/lib/Target/AMDGPU/GCNProcessors.td
 +++ b/llvm/lib/Target/AMDGPU/GCNProcessors.td
@@ -197,3 +228,21 @@ diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetP
      AMDGPUSubArch10_1,
      AMDGPUSubArch1010,
      AMDGPUSubArch1011,
+diff --git a/mlir/lib/Dialect/LLVMIR/IR/ROCDLSyncOps.cpp b/mlir/lib/Dialect/LLVMIR/IR/ROCDLSyncOps.cpp
+--- a/mlir/lib/Dialect/LLVMIR/IR/ROCDLSyncOps.cpp
++++ b/mlir/lib/Dialect/LLVMIR/IR/ROCDLSyncOps.cpp
+@@ -9,3 +9,4 @@
+ #include "mlir/Dialect/LLVMIR/ROCDLSyncOps.h"
+-
++#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
++
+ using namespace mlir;
+diff --git a/mlir/lib/Dialect/LLVMIR/IR/ROCDLSchedOps.cpp b/mlir/lib/Dialect/LLVMIR/IR/ROCDLSchedOps.cpp
+--- a/mlir/lib/Dialect/LLVMIR/IR/ROCDLSchedOps.cpp
++++ b/mlir/lib/Dialect/LLVMIR/IR/ROCDLSchedOps.cpp
+@@ -9,3 +9,4 @@
+ #include "mlir/Dialect/LLVMIR/ROCDLSchedOps.h"
+-
++#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
++
+ using namespace mlir;

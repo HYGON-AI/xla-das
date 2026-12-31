@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /* Copyright 2025 The OpenXLA Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -476,8 +480,7 @@ class LowerReduce : public mlir::OpRewritePattern<stablehlo::ReduceOp> {
       // single-input tt.reduce ops, as Triton's own argmax does (see
       // `_argminmax_index` in python/triton/language/standard.py).
       triton_reduce_op = ttir::ReduceOp::create(
-          rewriter, op.getLoc(), step_result_types, current_vals, axis,
-          ttir::InThreadReductionAttr{});
+          rewriter, op.getLoc(), step_result_types, current_vals, axis);
 
       BuildTritonReduceBlock(op, old_block, triton_reduce_op.getCombineOp(),
                              rewriter);

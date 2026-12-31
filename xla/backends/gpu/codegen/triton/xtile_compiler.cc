@@ -665,14 +665,14 @@ absl::StatusOr<TritonWrapperResult> CompileTritonToLLVM(
 
   auto llvm_context = std::make_unique<llvm::LLVMContext>();
   const se::GpuComputeCapability& gpu_cc = device_info.gpu_compute_capability();
-  // On ROCm, Triton allocates all shared memory (LDS) statically via an
-  // internal `global_smem` array in addrspace(3), so dynamic shared memory at
-  // kernel launch must be 0 to avoid double-allocating LDS.
+  // HCU Triton declares external global_smem and needs dynamic LDS at launch.
+  const auto* rocm_cc = gpu_cc.rocm_compute_capability();
   const int64_t shared_mem_bytes =
-      gpu_cc.IsRocm() ? 0
-                      : triton_source.module()
-                            ->getAttrOfType<mlir::IntegerAttr>("ttg.shared")
-                            .getInt();
+      rocm_cc && !rocm_cc->is_hcu_gfx9()
+          ? 0
+          : triton_source.module()
+                ->getAttrOfType<mlir::IntegerAttr>("ttg.shared")
+                .getInt();
   const HloModuleConfig& hlo_config = hlo_module.config();
 
   bool should_verify =
