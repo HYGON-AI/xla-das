@@ -89,4 +89,18 @@ test:hcu_mgpu -- \
 //xla/tools/multihost_hlo_runner:functional_hlo_runner_test \
 //xla/pjrt/distributed:topology_util_test \
 //xla/pjrt/distributed:client_server_test \
-//xla/backends/gpu/runtime:collective_reduce_thunk_multigpu_test_amdgpu_any
+//xla/backends/gpu/collectives:gpu_cliques_test_amdgpu_any \
+//xla/backends/gpu/collectives:gpu_collectives_test_amdgpu_any \
+//xla/backends/gpu/runtime:all_gather_thunk_multigpu_test_amdgpu_any \
+//xla/backends/gpu/runtime:all_reduce_thunk_multigpu_test_amdgpu_any \
+//xla/backends/gpu/runtime:all_to_all_thunk_multigpu_test_amdgpu_any \
+//xla/backends/gpu/runtime:collective_broadcast_thunk_multigpu_test_amdgpu_any \
+//xla/backends/gpu/runtime:collective_permute_thunk_multigpu_test_amdgpu_any \
+//xla/backends/gpu/runtime:collective_reduce_thunk_multigpu_test_amdgpu_any \
+//xla/backends/gpu/runtime:send_recv_thunk_multigpu_test_amdgpu_any \
+//xla/backends/gpu/tests:all_gather_e2e_test_amdgpu_any \
+//xla/backends/gpu/tests:all_reduce_e2e_test_amdgpu_any \
+//xla/backends/gpu/tests:all_to_all_e2e_test_amdgpu_any \
+//xla/backends/gpu/tests:collective_ops_sharded_unsharded_e2e_test_amdgpu_any \
+//xla/backends/gpu/tests:p2p_ops_e2e_test_amdgpu_any \
+//xla/backends/gpu/tests:reduce_scatter_e2e_test_amdgpu_any

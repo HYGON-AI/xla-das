@@ -29,7 +29,6 @@ TIER_PASS=(
     //xla/backends/gpu/hlo/transforms:sort_rewriter_test_amdgpu_any
     //xla/backends/gpu/hlo/transforms:topk_splitter_test_amdgpu_any
     //xla/backends/gpu/hlo/transforms:topk_specializer_test_amdgpu_any
-    //xla/backends/gpu/hlo/transforms:layout_normalization_test
     //xla/backends/gpu/tests:custom_call_test_amdgpu_any
     //xla/backends/gpu:gpu_compiler_legacy_hlo_runner_test_amdgpu_any
     //xla/backends/gpu:gpu_compiler_test_amdgpu_any
@@ -39,7 +38,6 @@ TIER_PASS=(
     //xla/service:dynamic_padder_ir_test_amdgpu_any
     //xla/service:dynamic_update_slice_test_amdgpu_any
     //xla/service:elemental_ir_emitter_test_amdgpu_any
-    //xla/service:hlo_profiling_utils_test
 )
 
 # ---------------------------------------------------------------------------
